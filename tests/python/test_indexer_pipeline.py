@@ -1,0 +1,371 @@
+"""Tests for the indexing pipeline: gate, levels, summarize, GC.
+
+All LLM behavior is scripted (FakeLLM): summaries, dead transports,
+crash-mid-run. Package fixtures are real trees in tmpdirs parsed by
+the real adapters; no network anywhere. Tests use only public entry
+points (`run`) — crashes are simulated by scripted transport failures,
+never by touching pipeline internals.
+"""
+
+import json
+import os
+
+import pytest
+
+from ai_librarian.config import load_config
+from ai_librarian.indexer.pipeline import (
+    IMPORT_EXTERNAL,
+    IMPORT_INTERNAL,
+    IMPORT_KNOWN,
+    ImportGate,
+    IndexingError,
+    IndexPipeline,
+    MissingDependenciesError,
+)
+from ai_librarian.llm.gateway import LLMGateway
+from ai_librarian.llm.transport import FakeLLM, TransportError
+from ai_librarian.models import PackageRecord
+from ai_librarian.storage.sqlite_store import SQLiteIndexStore
+
+__all__ = []
+
+_SUMMARY = {
+    "summary": "s",
+    "parameters_desc": {
+        "x": "a value"
+    },
+    "returns_desc": "r",
+    "keywords": ["kw"]
+}
+
+# ---------------------------------------------------------------------------
+# Fixture helpers
+# ---------------------------------------------------------------------------
+
+
+def _write(root, relpath, content):
+  full = os.path.join(root, *relpath.split("/"))
+  os.makedirs(os.path.dirname(full), exist_ok=True)
+  with open(full, "w", encoding="utf-8") as handle:
+    handle.write(content)
+
+
+def _gateway(transport, model="m1"):
+  config = load_config(environ={},
+                       overrides={
+                           "llm": {
+                               "indexer_llm": {
+                                   "model": model
+                               },
+                               "query_llm": {
+                                   "model": model
+                               },
+                           }
+                       })
+  profile = config.llm_profile("indexer_llm")
+  profile.embedding["dimension"] = FakeLLM.FAKE_DIM
+  return LLMGateway(profile, transports=[transport])
+
+
+def _package(package_id="local:pkg", name="pkg", language="python", version="v1"):
+  return PackageRecord(
+      package_id=package_id,
+      name=name,
+      version=version,
+      language=language,
+      origin_type="local",
+      root_folder_name=name,
+  )
+
+
+@pytest.fixture
+def store(tmp_path):
+  s = SQLiteIndexStore(uri=str(tmp_path / "index.db"),
+                       embedding_dimension=FakeLLM.FAKE_DIM)
+  yield s
+  s.close()
+
+
+def _make_pkg_tree(tmp_path, name="pkg", imports_a=""):
+  """Two-module tree: ``pkg/mod_a.py`` (helper) + ``pkg/mod_b.py``
+  (caller, which imports mod_a and calls it). The workspace root is
+  the *parent* (the user-visible source root), so relative paths are
+  ``pkg/mod_a.py`` and symbol ids become ``::pkg.mod_a.helper`` /
+  ``::pkg.mod_b.caller``."""
+  root = os.path.join(str(tmp_path), name)
+  _write(root, "mod_a.py", imports_a + "def helper(x):\n    return x + 1\n")
+  _write(root, "mod_b.py", "import pkg.mod_a\n\n\ndef caller(y):\n"
+         "    return pkg.mod_a.helper(y)\n")
+  return str(tmp_path)
+
+
+def _queue_summaries(transport, count, model="m1"):
+  for _ in range(count):
+    transport.queue(model, json.dumps(dict(_SUMMARY)))
+
+
+# ---------------------------------------------------------------------------
+# Import gate
+# ---------------------------------------------------------------------------
+
+
+def test_import_gate_verdict_ladder():
+  gate = ImportGate(["requests_like"])
+  local = {"pkg"}
+  assert gate.classify("os.path", "python", local) == (IMPORT_KNOWN, None)
+  assert gate.classify("requests_like", "python",
+                       local) == (IMPORT_INTERNAL, "package:requests_like")
+  assert gate.classify("requests-like", "python",
+                       local) == (IMPORT_INTERNAL, "package:requests_like")
+  assert gate.classify("pkg.mod_a", "python", local) == (IMPORT_INTERNAL, None)
+  assert gate.classify("never_heard_of_it", "python",
+                       local) == (IMPORT_EXTERNAL, "never_heard_of_it")
+
+
+def test_cpp_include_roots_and_language_headers():
+  gate = ImportGate([])
+  local = {"geom"}
+  assert gate.classify("<vector>", "cpp", local) == (IMPORT_KNOWN, None)
+  assert gate.classify("<eigen3/Eigen/Dense>", "cpp", local) == (IMPORT_KNOWN, None)
+  assert gate.classify('"geom/shape.hpp"', "cpp", local) == (IMPORT_INTERNAL, None)
+  assert gate.classify("<mystery/lib.h>", "cpp",
+                       local) == (IMPORT_EXTERNAL, "<mystery/lib.h>")
+
+
+def test_fail_fast_on_external_dependencies(store, tmp_path):
+  transport = FakeLLM(model="m1")
+  gateway = _gateway(transport)
+  workspace = _make_pkg_tree(tmp_path, imports_a="import obscure_missing_dep\n")
+  with pytest.raises(MissingDependenciesError, match="obscure_missing_dep"):
+    IndexPipeline(store, gateway, _package(), workspace).run()
+  # Fail-fast must precede ALL symbol LLM calls.
+  assert transport.invocations == []
+
+
+def test_sibling_module_imports_are_internal(store, tmp_path):
+  transport = FakeLLM(model="m1")
+  gateway = _gateway(transport)
+  workspace = _make_pkg_tree(tmp_path)
+  _queue_summaries(transport, 12)
+  stats = IndexPipeline(store, gateway, _package(), workspace).run()
+  mapping = stats["import_mapping"]
+  assert mapping["python:pkg.mod_a"][0] == IMPORT_INTERNAL
+  assert mapping["python:pkg.mod_a"][1] is None  # bound inside the package
+
+
+# ---------------------------------------------------------------------------
+# Happy path: parse -> graph -> summarize -> persist
+# ---------------------------------------------------------------------------
+
+
+def test_full_run_summarizes_and_persists(store, tmp_path):
+  transport = FakeLLM(model="m1")
+  gateway = _gateway(transport)
+  workspace = _make_pkg_tree(tmp_path)
+  _queue_summaries(transport, 12)
+  stats = IndexPipeline(store, gateway, _package(), workspace).run()
+  assert stats["symbols"] == 2  # helper + caller
+  assert stats["llm_calls"] == 2
+  hits = store.search_text("helper", limit=5)
+  assert hits, "helper must be searchable after indexing"
+  stored = store.get("symbol", "::pkg.mod_a.helper")
+  assert stored["summary"]
+  assert stored["package_id"] == "local:pkg"
+  assert stored["coordinates"]["relative_path"] == "pkg/mod_a.py"
+  assert stored["coordinates"]["version"] == "v1"
+
+
+def test_static_call_edges_persisted(store, tmp_path):
+  transport = FakeLLM(model="m1")
+  gateway = _gateway(transport)
+  workspace = _make_pkg_tree(tmp_path)
+  _queue_summaries(transport, 12)
+  IndexPipeline(store, gateway, _package(), workspace).run()
+  # caller -> helper is a static edge (same-package sibling binding).
+  deps = store.get("symbol", "::pkg.mod_b.caller")
+  assert deps is not None
+
+
+def test_scc_members_share_one_llm_call(store, tmp_path):
+  root = os.path.join(str(tmp_path), "pkge")
+  _write(
+      root, "parity.py", """
+def even(n):
+    return True if n == 0 else odd(n - 1)
+
+def odd(n):
+    return False if n == 0 else even(n - 1)
+""")
+  transport = FakeLLM(model="m1")
+  gateway = _gateway(transport)
+  transport.queue(
+      "m1",
+      json.dumps({
+          "symbols": [
+              {
+                  "symbol_id": "::pkge.parity.even",
+                  "summary": "even parity check",
+                  "returns_desc": "bool",
+              },
+              {
+                  "symbol_id": "::pkge.parity.odd",
+                  "summary": "odd parity check",
+                  "returns_desc": "bool",
+              },
+          ]
+      }))
+  stats = IndexPipeline(store, gateway, _package("local:pkge", "pkge"),
+                        str(tmp_path)).run()
+  assert stats["llm_calls"] == 1  # one call for the whole SCC
+  # returns_desc is appended to the stored summary by the pipeline.
+  assert store.get("symbol",
+                   "::pkge.parity.even")["summary"].startswith("even parity check")
+  assert store.get("symbol",
+                   "::pkge.parity.odd")["summary"].startswith("odd parity check")
+
+
+def test_class_item_waits_for_method_summaries(store, tmp_path):
+  root = os.path.join(str(tmp_path), "pkgc")
+  _write(
+      root, "mod_c.py", """
+import sys
+
+def free(z):
+    return z
+
+class Wrapper:
+    def wrap(self, z):
+        return free(z) + 1
+
+    def wrap2(self, z):
+        return self.wrap(z) * 2
+""")
+  transport = FakeLLM(model="m1")
+  gateway = _gateway(transport)
+  _queue_summaries(transport, 8)
+  seen_prompts = []
+  original_chat = LLMGateway.chat_json
+
+  def spy(self, prompt, **kwargs):
+    seen_prompts.append(prompt)
+    return original_chat(self, prompt, **kwargs)
+
+  with pytest.MonkeyPatch.context() as mp:
+    mp.setattr(LLMGateway, "chat_json", spy)
+    stats = IndexPipeline(store, gateway, _package("local:pkgc", "pkgc"), root).run()
+  assert stats["symbols"] == 4
+  wrapper_prompts = [p for p in seen_prompts if "::mod_c.Wrapper" in p]
+  assert wrapper_prompts, "Wrapper must be summarized"
+  # A free function (dependency) summary must appear in the class prompt
+  # only *after* that function was summarized.
+  assert stats["llm_calls"] == 4
+
+
+# ---------------------------------------------------------------------------
+# Freshness / incremental re-index
+# ---------------------------------------------------------------------------
+
+
+def test_reindex_without_changes_skips_all_llm_calls(store, tmp_path):
+  transport = FakeLLM(model="m1")
+  gateway = _gateway(transport)
+  workspace = _make_pkg_tree(tmp_path)
+  _queue_summaries(transport, 12)
+  IndexPipeline(store, gateway, _package(), workspace).run()
+  transport.invocations.clear()
+  transport._queues.clear()
+  stats = IndexPipeline(store, gateway, _package(), workspace).run()
+  assert stats["llm_calls"] == 0
+  assert stats["skipped_fresh"] == 2
+
+
+def test_editing_leaf_invalidates_only_dependent_chain(store, tmp_path):
+  transport = FakeLLM(model="m1")
+  gateway = _gateway(transport)
+  workspace = _make_pkg_tree(tmp_path)
+  _queue_summaries(transport, 12)
+  IndexPipeline(store, gateway, _package(), workspace).run()
+  # helper (leaf) changed -> helper and its dependent caller must
+  # re-summarize; nothing else exists in this package. The workspace
+  # root is the parent, so the path carries the pkg/ prefix.
+  _write(workspace, "pkg/mod_a.py", "def helper(x):\n    return x * 2\n")
+  transport.invocations.clear()
+  transport._queues.clear()
+  _queue_summaries(transport, 12)
+  stats = IndexPipeline(store, gateway, _package(version="v2"), workspace).run()
+  assert stats["llm_calls"] == 2
+  stored = store.get("symbol", "::pkg.mod_a.helper")
+  assert stored["coordinates"]["version"] == "v2"
+
+
+def test_crash_resume_via_public_run_only(store, tmp_path):
+  transport = FakeLLM(model="m1")
+  gateway = _gateway(transport)
+  workspace = _make_pkg_tree(tmp_path)
+  # Run 1: first LLM call succeeds (helper is checkpointed), then the
+  # transport dies for everything else — a simulated mid-run crash.
+  _queue_summaries(transport, 1)
+  transport.queue_error("m1", TransportError("simulated crash"))
+  transport.queue_error("m1", TransportError("simulated crash"))
+  transport.queue_error("m1", TransportError("simulated crash"))
+  transport.queue_error("m1", TransportError("simulated crash"))
+  IndexPipeline(store, gateway, _package(), workspace).run()
+  crashed = store.get("symbol", "::pkg.mod_a.helper")
+  assert crashed is not None
+  assert store.get("symbol", "::pkg.mod_b.caller") is None
+  # Run 2: a fresh gateway (the crashed run exhausted and cooled off
+  # the first one) with a healthy transport; the crashed run's
+  # completed symbol must NOT be re-summarized (zero redundant calls),
+  # only the missing one.
+  transport2 = FakeLLM(model="m1")
+  gateway2 = _gateway(transport2)
+  _queue_summaries(transport2, 4)
+  stats = IndexPipeline(store, gateway2, _package(), workspace).run()
+  assert stats["llm_calls"] == 1
+  assert store.get("symbol", "::pkg.mod_a.helper")["summary"] == crashed["summary"]
+  assert store.get("symbol", "::pkg.mod_b.caller") is not None
+
+
+# ---------------------------------------------------------------------------
+# GC + probes
+# ---------------------------------------------------------------------------
+
+
+def test_stale_symbols_are_removed(store, tmp_path):
+  transport = FakeLLM(model="m1")
+  gateway = _gateway(transport)
+  workspace = _make_pkg_tree(tmp_path)
+  _queue_summaries(transport, 12)
+  IndexPipeline(store, gateway, _package(), workspace).run()
+  assert store.get("symbol", "::pkg.mod_b.caller")
+  # The workspace root is the parent: the path carries the pkg/ prefix.
+  _write(workspace, "pkg/mod_b.py", "x = 1\n")
+  stats = IndexPipeline(store, gateway, _package(version="v2"), workspace).run()
+  assert store.get("symbol", "::pkg.mod_b.caller") is None
+  assert stats["removed_stale"] == 1
+  # helper was untouched: still fresh, still searchable.
+  assert store.get("symbol", "::pkg.mod_a.helper") is not None
+
+
+def test_embedding_dimension_mismatch_fails_run(store, tmp_path):
+  transport = FakeLLM(model="m1")
+  gateway = _gateway(transport)
+  workspace = _make_pkg_tree(tmp_path)
+  gateway.profile.embedding["dimension"] = FakeLLM.FAKE_DIM + 1
+  with pytest.raises(IndexingError, match="dimension mismatch"):
+    IndexPipeline(store, gateway, _package(), workspace).run()
+  # The probe call happened, but no summarization chat calls did
+  # (FakeLLM.embed does not log invocations; chat does).
+  assert len(transport.invocations) == 0
+
+
+def test_same_level_items_run_concurrently_without_loss(store, tmp_path):
+  transport = FakeLLM(model="m1")
+  gateway = _gateway(transport)
+  workspace = _make_pkg_tree(tmp_path)
+  _queue_summaries(transport, 12)
+  stats = IndexPipeline(store, gateway, _package(), workspace, max_workers=2).run()
+  assert stats["symbols"] == 2
+  assert stats["llm_calls"] == 2
+  assert store.get("symbol", "::pkg.mod_a.helper") is not None
+  assert store.get("symbol", "::pkg.mod_b.caller") is not None

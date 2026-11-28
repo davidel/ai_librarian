@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 
 import sqlite_vec
 
@@ -28,6 +29,11 @@ __all__ = ["SQLiteIndexStore"]
 
 _SCHEMA_VERSION = 1
 
+#: Default vec0 width; a store created without an explicit dimension
+#: (tests, tooling) uses it. The pipeline passes the transport-probed
+#: dimension so the store matches the embedding model exactly.
+_DEFAULT_DIM = 768
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
@@ -42,7 +48,7 @@ CREATE TABLE IF NOT EXISTS packages (
   root_folder_name TEXT NOT NULL,
   repo_subpath TEXT NOT NULL DEFAULT '',
   install_spec TEXT,
-  extra TEXT NOT NULL DEFAULT '{}'
+  extra TEXT NOT NULL DEFAULT '{{}}'
 );
 CREATE TABLE IF NOT EXISTS symbols (
   symbol_id TEXT PRIMARY KEY,
@@ -72,7 +78,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS symbols_fts
     tokenize='porter unicode61'
   );
 CREATE VIRTUAL TABLE IF NOT EXISTS symbols_vec
-  USING vec0(symbol_id TEXT PRIMARY KEY, embedding FLOAT[768]);
+  USING vec0(symbol_id TEXT PRIMARY KEY, embedding FLOAT[{dim}]);
 CREATE TABLE IF NOT EXISTS kv_symbol (
   key TEXT PRIMARY KEY,
   blob TEXT NOT NULL
@@ -104,7 +110,7 @@ class SQLiteIndexStore(IndexStore):
       CAP_ATOMIC_MULTI_KEY,
   })
 
-  def __init__(self, uri="", **_ignored):
+  def __init__(self, uri="", embedding_dimension=None, **_ignored):
     path = uri[2:] if uri.startswith("//") else uri
     self.path = _expand_user_path(path)
     if not self.path:
@@ -113,12 +119,20 @@ class SQLiteIndexStore(IndexStore):
           " (e.g. `sqlite://~/.ai_librarian/index.db`)")
     if self.path != ":memory:":
       os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
-    self._conn = sqlite3.connect(self.path)
+    # The pipeline drives upserts from worker threads; the single
+    # shared connection is therefore guarded by a lock instead of the
+    # default thread-affinity check. Every write path already enters
+    # `_write_scope`, which serializes transactions on that lock.
+    self._write_lock = threading.RLock()
+    self._conn = sqlite3.connect(self.path, check_same_thread=False)
     sqlite_vec.load(self._conn)
+    # The vec0 table's width must match the embedding transport's
+    # output; the pipeline probes that dimension and passes it here.
     # Depth of open explicit transactions (non-nestable).
     self._txn_depth = 0
     with self._conn:
-      self._conn.executescript(_SCHEMA)
+      self._conn.executescript(
+          _SCHEMA.format(dim=int(embedding_dimension or _DEFAULT_DIM)))
       self._conn.execute(
           "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
           ("schema_version", str(_SCHEMA_VERSION)),
@@ -126,17 +140,19 @@ class SQLiteIndexStore(IndexStore):
 
   @contextlib.contextmanager
   def _write_scope(self):
-    """Autocommit scope outside explicit transactions; no-op inside.
+    """Serialized autocommit scope outside explicit transactions.
 
     A nested `with self._conn:` would commit an enclosing transaction
     early; inside an explicit scope the transaction itself owns the
-    commit/rollback (transactional consistency).
+    commit/rollback. The lock makes the shared connection safe for the
+    pipeline's worker threads (writes only; reads are sqlite-safe).
     """
     if self._txn_depth > 0:
       yield
     else:
-      with self._conn:
-        yield
+      with self._write_lock:
+        with self._conn:
+          yield
 
   # ----------------------------------------------------------- KV core ---
   def _require_kind(self, kind):

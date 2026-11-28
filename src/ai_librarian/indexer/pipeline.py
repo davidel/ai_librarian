@@ -1,0 +1,698 @@
+"""The indexing pipeline: parse, classify imports, summarize, persist.
+
+Stage order (each stage feeds the next):
+
+1. **Parse** every source file through its language adapter. Per-file
+   errors are logged and skipped (the failure policy: skip+warn+tally,
+   never crash the run).
+2. **Import gate** — classify every import/include root: INTERNAL
+   (package-internal module or an already-indexed package), KNOWN
+   (ecosystem registry, Python stdlib, or C++ language headers), or
+   EXTERNAL. The default policy halts *before any symbol LLM call*
+   when unresolved externals remain; a later `--auto-index` converts
+   some of these into recursive indexing targets instead.
+3. **Graph** — build the SymbolGraph from CallEdge evidence, collapse
+   SCCs, compute topological levels so clusters summarize bottom-up.
+4. **Summarize** — level barriers with a thread pool *within* a level
+   (same-level clusters cannot depend on each other, so same-level
+   concurrency is race-free by construction). A whole SCC is one LLM
+   call; a class summarizes after its methods, with their summaries in
+   context. Every produced `SymbolMetadata` is upserted in a single
+   transaction immediately after its call, so a crash resumes without
+   redundant LLM spend.
+5. **GC** — symbols still stored for this package whose files no
+   longer parse out of the tree are removed.
+
+Design choices recorded for future archaeology:
+
+* *Why re-parse every run instead of trusting filestamps?* A stored
+  size/mtime stamp matches trees that changed under the same stamp
+  (``rsync -a``); more importantly the call graph needs `calls` data
+  that `SymbolMetadata` deliberately does not carry (it is a search
+  record, not a parse record). Parsing is cheap and deterministic;
+  *LLM calls* are what the freshness logic must avoid. Per-file
+  stamps (with content hash) are still written so a future watch mode
+  can short-circuit the walk.
+* *Why per-symbol side records (`index:<symbol_id>`)?* The freshness
+  decision needs a summary-input fingerprint (a dependency's summary
+  changes when its source changes) and `SymbolMetadata` is a frozen
+  contract; a side KV record adds bookkeeping without schema churn.
+* *Why is the import mapping not persisted across runs?* It is
+  derivable in milliseconds and depends on mutable configuration
+  (registry entries, newly indexed packages); persisting it would
+  trade a real staleness hazard for negligible savings. The verdict
+  for every raw import is returned in the run stats instead.
+* *Why do extension-less bracket includes classify as KNOWN?*
+  ``#include <vector>``-style headers are language-provided by
+  definition; path-prefixed system includes (``eigen3/Eigen/Dense``)
+  are checked against the ecosystem registry by their first segment.
+* *Why does the class summary input hash include method summaries?*
+  Editing a method body changes the method's summary; the class
+  summary must then be refreshed too, or the index drifts out of sync
+  with the code it describes.
+"""
+
+import concurrent.futures
+import hashlib
+import logging
+import os
+import sys
+
+from ai_librarian.indexer.graph import SymbolGraph
+from ai_librarian.llm import prompts
+from ai_librarian.llm.gateway import GatewayError
+from ai_librarian.models import (
+    SourceCoordinate,
+    SymbolMetadata,
+    content_digest,
+)
+
+# Importing the adapter modules performs their `register_adapter`
+# side effect; `get_adapter` dispatch stays empty without this.
+from ai_librarian.parsing import (
+    cpp_adapter,  # noqa: F401
+    python_adapter,  # noqa: F401
+)
+from ai_librarian.parsing.base import get_adapter
+from ai_librarian.parsing.registry import (
+    EcosystemClassification,
+    KnownEcosystemRegistry,
+)
+
+__all__ = [
+    "IndexingError",
+    "MissingDependenciesError",
+    "IndexPipeline",
+    "ImportGate",
+    "IMPORT_INTERNAL",
+    "IMPORT_KNOWN",
+    "IMPORT_EXTERNAL",
+]
+
+_LOG = logging.getLogger("ai_librarian.indexer.pipeline")
+
+#: Verdicts recorded in the run stats' import mapping.
+IMPORT_INTERNAL = "INTERNAL"
+IMPORT_KNOWN = "KNOWN"
+IMPORT_EXTERNAL = "EXTERNAL"
+
+_IGNORED_DIRS = frozenset([
+    ".git",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "node_modules",
+    "build",
+    "dist",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".hypothesis",
+    ".ruff_cache",
+])
+
+
+class IndexingError(Exception):
+  """Operator-visible indexing failure (bad inputs, config mismatch)."""
+
+
+class MissingDependenciesError(IndexingError):
+  """The import gate found EXTERNAL dependencies (fail-fast policy)."""
+
+
+def _normalized(name):
+  """Python import-name normalization: lowercase, ``-``≡``_``."""
+  return name.lower().replace("-", "_")
+
+
+def _walk_source_files(workspace):
+  """Package-root-relative paths of all files, sorted, caches skipped."""
+  for current, dirs, files in os.walk(workspace):
+    dirs[:] = sorted(d for d in dirs if d not in _IGNORED_DIRS)
+    for name in sorted(files):
+      full = os.path.join(current, name)
+      rel = os.path.relpath(full, workspace).replace(os.sep, "/")
+      yield rel, full
+
+
+def _file_stamp(full_path):
+  stat = os.stat(full_path)
+  return {"size": stat.st_size, "mtime": stat.st_mtime_ns}
+
+
+class ImportGate:
+  """Resolve raw imports to INTERNAL / KNOWN / EXTERNAL verdicts.
+
+  The mapping is built once per run (never persisted — module
+  docstring explains why) and returned in the run stats.
+  """
+
+  def __init__(self, indexed_names):
+    self._index = {_normalized(name): name for name in indexed_names}
+    self._stdlib = frozenset(sys.stdlib_module_names)
+    self.mapping = {}
+
+  def classify(self, raw_import, language, local_modules):
+    """Classify one raw import string; verdicts cached per run."""
+    cache_key = f"{language}:{raw_import}"
+    if cache_key not in self.mapping:
+      self.mapping[cache_key] = self._resolve(raw_import, language, local_modules)
+    return self.mapping[cache_key]
+
+  def _resolve(self, raw_import, language, local_modules):
+    if language == "cpp":
+      roots = self._cpp_roots(raw_import)
+      if not roots:
+        # Extension-less bracket includes with no path are language
+        # headers (``<vector>``): KNOWN by definition.
+        return (IMPORT_KNOWN, None)
+      for root in roots:
+        verdict, target = self._match(root, local_modules, raw_import)
+        if verdict != IMPORT_EXTERNAL:
+          return verdict, target
+      return (IMPORT_EXTERNAL, raw_import)
+    root = _normalized(raw_import.split(".")[0])
+    if root in self._stdlib:
+      return (IMPORT_KNOWN, None)
+    return self._match(root, local_modules, raw_import)
+
+  def _match(self, root, local_modules, raw_import):
+    """Ladder shared by both languages: local, indexed, registry."""
+    if root in local_modules or _normalized(root) in local_modules:
+      return (IMPORT_INTERNAL, None)
+    indexed = self._index.get(_normalized(root))
+    if indexed is not None:
+      return (IMPORT_INTERNAL, f"package:{indexed}")
+    if KnownEcosystemRegistry.classify(root) is EcosystemClassification.KNOWN:
+      return (IMPORT_KNOWN, None)
+    return (IMPORT_EXTERNAL, raw_import)
+
+  @staticmethod
+  def _cpp_roots(raw_import):
+    """Candidate include roots, most specific first.
+
+    ``<eigen3/Eigen/Dense>`` installs under a system prefix, so the
+    *second* path segment (``Eigen``) is the real ecosystem root; both
+    segments are candidates. ``..`` steps in quoted includes are
+    dropped before the first segment is read.
+    """
+    body = (raw_import[1:-1]
+            if raw_import.startswith("<") else raw_import.strip('"')).strip()
+    segments = [s for s in body.replace("\\", "/").split("/") if s and s != ".."]
+    if not segments:
+      return []
+    if raw_import.startswith("<") and len(segments) == 1:
+      return []  # language header, no anchor to check
+    candidates = [segments[0]]
+    if raw_import.startswith("<") and len(segments) >= 2:
+      candidates.append(segments[1])
+    return candidates
+
+
+class IndexPipeline:
+  """Drive one package through parse → gate → graph → summarize → GC."""
+
+  def __init__(self, store, gateway, package, workspace, max_workers=4):
+    self._store = store
+    self._gateway = gateway
+    self._package = package
+    self._workspace = workspace
+    self._max_workers = max(1, int(max_workers))
+    self._file_texts = {}
+    self._summaries = {}
+    self._graph_symbols = {}
+
+  # ------------------------------------------------------------------
+  # Public entry
+  # ------------------------------------------------------------------
+
+  def run(self):
+    """Index the package; returns a stats dict for logging/tests."""
+    parse_results = self._parse_stage()
+    gate = self._gate_stage(parse_results)
+    graph = self._graph_stage(parse_results)
+    stats = self._summarize_stage(parse_results, graph)
+    removed = self._gc_stage(parse_results)
+    self._store.upsert_package(self._package)
+    dep_tree_hash = graph.dependency_tree_hash()
+    self._store.set("symbol", f"pkg:{self._package.package_id}:dep_tree_hash",
+                    {"hash": dep_tree_hash})
+    self._store.set_completed(
+        f"package:{self._package.package_id}:{self._package.version}")
+    stats.update({
+        "removed_stale": removed,
+        "dep_tree_hash": dep_tree_hash,
+        "import_mapping": dict(gate.mapping),
+    })
+    _LOG.info("indexed %s: %s symbols, %s llm calls, %s fresh skips",
+              self._package.package_id, stats["symbols"], stats["llm_calls"],
+              stats["skipped_fresh"])
+    return stats
+
+  # ------------------------------------------------------------------
+  # Stage 1: parse
+  # ------------------------------------------------------------------
+
+  def _parse_stage(self):
+    """Parse every dispatchable file; errors skip with a warning."""
+    results = {}
+    parsed = 0
+    for rel, full in _walk_source_files(self._workspace):
+      adapter_cls = get_adapter(rel)
+      if adapter_cls is None:
+        continue  # non-source files (manifests, docs) are not errors
+      try:
+        with open(full, "rb") as handle:
+          source_bytes = handle.read()
+        source_text = source_bytes.decode("utf-8", errors="replace")
+        result = adapter_cls().extract_file(rel, source_text)
+      except Exception as error:  # parse failure never kills the run
+        _LOG.warning("parse failed for %s: %s", rel, error)
+        continue
+      results[rel] = result
+      self._file_texts[rel] = source_text
+      self._store.set(
+          "filestamp", f"{self._package.package_id}:{rel}", {
+              **_file_stamp(full),
+              "content_hash":
+                  "sha256:" + hashlib.sha256(source_bytes).hexdigest(),
+          })
+      parsed += 1
+    _LOG.info("parsed %s files", parsed)
+    return results
+
+  # ------------------------------------------------------------------
+  # Stage 2: import gate
+  # ------------------------------------------------------------------
+
+  def _gate_stage(self, parse_results):
+    indexed_names = []
+    for record in self._store.scan("package"):
+      name = record.get("root_folder_name") or ""
+      if name:
+        indexed_names.append(name)
+    package = self._package
+    local_modules = self._local_modules(parse_results)
+    gate = ImportGate(indexed_names)
+    externals = []
+    for rel, result in sorted(parse_results.items()):
+      imports = result.module_imports
+      for raw in imports.python:
+        if gate.classify(raw, "python", local_modules)[0] == IMPORT_EXTERNAL:
+          externals.append((rel, raw))
+      for raw in imports.cpp_system + imports.cpp_local:
+        if gate.classify(raw, "cpp", local_modules)[0] == IMPORT_EXTERNAL:
+          externals.append((rel, raw))
+    if externals:
+      raise MissingDependenciesError(
+          f"unresolved external dependencies in {package.package_id}: "
+          f"{externals} — index the providing packages first or extend the "
+          "known-ecosystem registry")
+    return gate
+
+  @staticmethod
+  def _local_modules(parse_results):
+    """Top-level importable names inside this package.
+
+    Sibling files at the package root (``import mod_a``) and nested
+    packages (``import sub.thing``) are intra-package wiring; the gate
+    must never flag them EXTERNAL. Derived from the parse, so both
+    whole-package layouts (``pkg/mod.py`` with ``import pkg.mod``) and
+    flat root layouts (``mod.py`` with ``import mod``) resolve.
+    """
+    modules = set()
+    for rel in parse_results:
+      if not rel.endswith(".py"):
+        continue
+      parts = rel[:-3].split("/")
+      if parts[-1] == "__init__":
+        parts = parts[:-1]
+      for depth in range(1, len(parts) + 1):
+        modules.add("/".join(parts[:depth]))
+    return modules
+
+  # ------------------------------------------------------------------
+  # Stage 3: graph
+  # ------------------------------------------------------------------
+
+  def _graph_stage(self, parse_results):
+    graph = SymbolGraph()
+    for result in parse_results.values():
+      graph.add_symbols(result.symbols)
+    return graph
+
+  # ------------------------------------------------------------------
+  # Stage 4: summarization
+  # ------------------------------------------------------------------
+
+  def _summarize_stage(self, parse_results, graph):
+    self._graph_symbols = graph.symbols
+    levels = graph.topological_levels()
+    clusters = graph.sccs()
+    items = self._build_work_items(graph, levels, clusters)
+    self._probe_embedding_dimension()
+    llm_calls = 0
+    skipped = 0
+    batched = {}
+    for item in items:
+      batched.setdefault(item["level"], []).append(item)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=self._max_workers) as pool:
+      for level in sorted(batched):
+        futures = [
+            pool.submit(self._process_item, item, graph) for item in batched[level]
+        ]
+        for future in futures:
+          calls, fresh = future.result()
+          llm_calls += calls
+          skipped += fresh
+    return {
+        "symbols": len(graph.symbols),
+        "llm_calls": llm_calls,
+        "skipped_fresh": skipped,
+    }
+
+  def _probe_embedding_dimension(self):
+    """One probe call pins the transport's vector dimension.
+
+    The store's vector table has a fixed width; a transport whose
+    output does not match the configured dimension would corrupt every
+    row, so the mismatch fails the run before any upsert.
+    """
+    expected = self._gateway.profile.embedding_dimension
+    probe = self._gateway.embed("ai-librarian:dimension-probe")
+    if len(probe) != expected:
+      raise IndexingError(
+          f"embedding dimension mismatch: transport produced {len(probe)} "
+          f"dimensions but the profile expects {expected} — fix the "
+          "[llm.*.embedding] dimension or switch the model, then reindex")
+    return expected
+
+  def _build_work_items(self, graph, levels, clusters):
+    """Ordered work items: cluster calls, then class calls.
+
+    A class inside a multi-symbol SCC is summarized by that cluster's
+    call and must not get its own item (no double-processing). Classes
+    outside clusters become class items forced *after* their methods'
+    level (containment ordering, not a graph edge).
+    """
+    class_ids = {
+        symbol_id for symbol_id, symbol in graph.symbols.items()
+        if symbol.kind in ("class", "struct")
+    }
+    items = []
+    covered = set()
+    for cluster in clusters:
+      members = list(cluster)
+      if all(member in class_ids for member in members):
+        continue  # pure-class clusters become class items below
+      covered.update(members)
+      items.append({
+          "kind": "cluster",
+          "members": members,
+          "level": min(levels[member] for member in members),
+      })
+    containment = {}
+    for method_id, class_id in graph.containment_pairs():
+      containment.setdefault(class_id, []).append(method_id)
+    for class_id in sorted(class_ids):
+      if class_id in covered:
+        continue
+      method_levels = [
+          levels[member] for member in containment.get(class_id, []) if member in levels
+      ]
+      level = (max(method_levels) + 1) if method_levels else 0
+      items.append({
+          "kind": "class",
+          "members": [class_id],
+          "level": level,
+          "methods": containment.get(class_id, []),
+      })
+    return items
+
+  def _process_item(self, item, graph):
+    """Failure policy wrapper: skip+warn on LLM errors, never crash."""
+    try:
+      return self._process_item_inner(item, graph)
+    except GatewayError as error:
+      _LOG.warning("summarization failed for %s: %s", item["members"], error)
+      return (0, 0)
+
+  def _process_item_inner(self, item, graph):
+    members = item["members"]
+    inputs = self._item_inputs(item, graph)
+    if self._item_is_fresh(members, inputs):
+      return (0, len(members))
+    prompt = self._build_prompt(item, inputs)
+    if len(members) == 1:
+      member = members[0]
+      raw = self._gateway.chat_json(
+          prompt,
+          system=prompts.SUMMARY_SYSTEM,
+          validate=_validate_flat_response,
+      )
+      entry = {
+          "symbol_id": member,
+          "summary": raw["summary"],
+          "returns_desc": raw["returns_desc"],
+          "parameters_desc": raw.get("parameters_desc") or {},
+      }
+      self._upsert_member(member, entry, inputs, graph)
+      return (1, 0)
+    raw = self._gateway.chat_json(
+        prompt,
+        system=prompts.SUMMARY_CLUSTER_SYSTEM,
+        validate=_validate_cluster_response(members),
+    )
+    by_id = {entry["symbol_id"]: entry for entry in raw["symbols"]}
+    for member in members:
+      self._upsert_member(member, by_id[member], inputs, graph)
+    return (1, len(members))
+
+  # -- freshness ------------------------------------------------------
+
+  def _item_is_fresh(self, members, inputs):
+    for member in members:
+      stored = self._store.get("symbol", member)
+      record = self._store.get("symbol", f"index:{member}") or {}
+      if stored is None:
+        return False
+      if stored["coordinates"]["ast_hash"] != inputs["member_hashes"][member]:
+        return False
+      if record.get("summary_input_hash") != inputs["input_hash"]:
+        return False
+    return True
+
+  def _item_inputs(self, item, graph):
+    """Everything the LLM sees and the freshness hash covers.
+
+    Context deps are the members' static callees plus, for class
+    items, the method summaries the class prompt is built from.
+    """
+    members = item["members"]
+    dep_ids = set(self._static_dependencies(members, graph))
+    dep_ids.update(item.get("methods", ()))
+    dep_context = [(dep_id, self._current_summary(dep_id)) for dep_id in sorted(dep_ids)
+                  ]
+    parts = []
+    member_hashes = {}
+    for member in members:
+      symbol = graph.symbols[member]
+      member_hashes[member] = symbol.ast_hash
+      parts.append([member, symbol.ast_hash])
+    for dep_id, _summary in dep_context:
+      dep_symbol = graph.symbols.get(dep_id)
+      parts.append([dep_id, dep_symbol.ast_hash if dep_symbol else "?"])
+    parts.append(["context", [text for _id, text in dep_context]])
+    return {
+        "member_hashes": member_hashes,
+        "dep_context": dep_context,
+        "input_hash": content_digest(parts),
+    }
+
+  @staticmethod
+  def _static_dependencies(members, graph):
+    deps = set()
+    for caller, callee in graph.edges():
+      if caller in members:
+        deps.add(callee)
+    return deps
+
+  def _current_summary(self, symbol_id):
+    """This run's summary when available, else the stored one."""
+    fresh = self._summaries.get(symbol_id)
+    if fresh is not None:
+      return fresh
+    stored = self._store.get("symbol", symbol_id)
+    if stored is not None:
+      return stored.get("summary") or ""
+    return ""
+
+  # -- prompt + LLM ---------------------------------------------------
+
+  def _build_prompt(self, item, inputs):
+    dep_lines = "\n".join(f"- {dep_id}: {summary or '(no summary yet)'}"
+                          for dep_id, summary in inputs["dep_context"])
+    blocks = [self._symbol_source_block(member) for member in item["members"]]
+    if len(item["members"]) == 1:
+      member = item["members"][0]
+      symbol = self._graph_symbols[member]
+      return prompts.SUMMARY_PROMPT.format(
+          qualified_name=symbol.qualified_name,
+          signature=symbol.signature or "(none)",
+          source_context="\n\n".join(blocks) +
+          f"\n\nDependency summaries:\n{dep_lines or '(none)'}",
+      )
+    return prompts.SUMMARY_CLUSTER_PROMPT.format(
+        cluster_context="\n\n".join(blocks),
+        dependency_summaries=dep_lines or "(none)",
+    )
+
+  def _symbol_source_block(self, symbol_id):
+    symbol = self._graph_symbols[symbol_id]
+    text = self._file_texts.get(symbol.relative_path, "")
+    lines = text.splitlines()
+    chunk = "\n".join(lines[max(symbol.start_line - 1, 0):symbol.end_line])
+    header = ""
+    if symbol.parent_symbol_id:
+      parent = self._graph_symbols.get(symbol.parent_symbol_id)
+      if parent is not None:
+        ptext = self._file_texts.get(parent.relative_path, "")
+        header = "\n".join(ptext.splitlines()[max(parent.start_line -
+                                                  1, 0):parent.start_line + 2]) + "\n"
+    return (f"### {symbol_id} ({symbol.kind})\n"
+            f"signature: {symbol.signature or '(none)'}\n"
+            f"{header}{chunk}")
+
+  def _upsert_member(self, member, entry, inputs, graph):
+    symbol = self._graph_symbols[member]
+    summary = entry["summary"]
+    if entry.get("returns_desc"):
+      summary = f"{summary} Returns: {entry['returns_desc']}"
+    package = self._package
+    coordinates = SourceCoordinate(
+        package_id=package.package_id,
+        version=package.version,
+        relative_path=symbol.relative_path,
+        start_line=symbol.start_line,
+        end_line=symbol.end_line,
+        ast_hash=symbol.ast_hash,
+    )
+    metadata = SymbolMetadata(
+        symbol_id=symbol.symbol_id,
+        package_id=package.package_id,
+        parent_symbol_id=symbol.parent_symbol_id,
+        kind=symbol.kind,
+        qualified_name=symbol.qualified_name,
+        signature=symbol.signature,
+        summary=summary,
+        parameters_desc=dict(entry.get("parameters_desc") or {}),
+        coordinates=coordinates,
+        decl_coordinates=symbol.decl_coordinates,
+    )
+    embedding = self._gateway.embed(self._embedding_text(metadata, symbol))
+    self._store.upsert_symbol(
+        metadata,
+        dependencies=sorted(self._static_dependencies([member], graph)),
+        embedding=embedding,
+    )
+    self._store.set("symbol", f"index:{member}", {
+        "summary_input_hash": inputs["input_hash"],
+        "updated_at_version": package.version,
+    })
+    self._summaries[member] = summary
+
+  @staticmethod
+  def _embedding_text(metadata, symbol):
+    keywords = " ".join(symbol.keywords or ())
+    return " ".join(part for part in (metadata.qualified_name, metadata.signature,
+                                      metadata.summary, keywords) if part)
+
+  # ------------------------------------------------------------------
+  # Stage 5: GC
+  # ------------------------------------------------------------------
+
+  def _gc_stage(self, parse_results):
+    current = set()
+    for result in parse_results.values():
+      current.update(symbol.symbol_id for symbol in result.symbols)
+    removed = 0
+    for record in list(self._store.scan("symbol")):
+      # Only real symbol records carry package_id; bookkeeping records
+      # (index:*, pkg:*:dep_tree_hash) do not and are skipped by this.
+      if record.get("package_id") != self._package.package_id:
+        continue
+      symbol_id = record.get("symbol_id")
+      if symbol_id and symbol_id not in current:
+        self._store.delete_symbol(symbol_id)
+        self._store.delete("symbol", f"index:{symbol_id}")
+        removed += 1
+    return removed
+
+
+# --------------------------------------------------------------------------
+# Response validation
+# --------------------------------------------------------------------------
+
+
+def _validate_flat_response(raw):
+  """Validator for the single-symbol summary schema.
+
+  ``summary``/``returns_desc``/``keywords`` are required (the prompt
+  asks for them); ``parameters_desc`` may be omitted when the symbol
+  has no parameters. LLM ``keywords`` are accepted but not stored —
+  `SymbolMetadata` carries no keywords field and parse-time keywords
+  (decorators, C++ specifiers) already feed the embedding text.
+  """
+  if not isinstance(raw, dict):
+    return "the response must be a JSON object"
+  allowed = {"summary", "parameters_desc", "returns_desc", "keywords"}
+  unknown = set(raw) - allowed
+  if unknown:
+    return f"unknown fields: {sorted(unknown)}"
+  for field in ("summary", "returns_desc", "keywords"):
+    if field not in raw:
+      return f"missing field: {field}"
+  if not isinstance(raw["summary"], str) or not raw["summary"].strip():
+    return "summary must be a non-empty string"
+  if not isinstance(raw["returns_desc"], str):
+    return "returns_desc must be a string"
+  if (not isinstance(raw["keywords"], list) or
+      not all(isinstance(k, str) for k in raw["keywords"])):
+    return "keywords must be a list of strings"
+  params = raw.get("parameters_desc")
+  if params is not None and not isinstance(params, dict):
+    return "parameters_desc must be an object"
+  return None
+
+
+def _validate_cluster_response(members):
+  """Validator bound to a cluster's member ids (corrective retry loop)."""
+
+  def validate(raw):
+    if not isinstance(raw, dict) or set(raw) != {"symbols"}:
+      return ('the response must be a JSON object with exactly the key '
+              '"symbols"')
+    entries = raw["symbols"]
+    if not isinstance(entries, list):
+      return '"symbols" must be a list'
+    seen = set()
+    for entry in entries:
+      if not isinstance(entry, dict):
+        return "every entry must be a JSON object"
+      symbol_id = entry.get("symbol_id")
+      if symbol_id not in members:
+        return f"unknown symbol_id {symbol_id!r}; expected {sorted(members)}"
+      if symbol_id in seen:
+        return f"duplicate entry for {symbol_id!r}"
+      seen.add(symbol_id)
+      for field in ("summary", "returns_desc"):
+        if not isinstance(entry.get(field), str):
+          return f"{field} must be a string for {symbol_id!r}"
+      params = entry.get("parameters_desc")
+      if params is not None and not isinstance(params, dict):
+        return f"parameters_desc must be an object for {symbol_id!r}"
+    missing = set(members) - seen
+    if missing:
+      return f"missing summaries for {sorted(missing)}"
+    return None
+
+  return validate

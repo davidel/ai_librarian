@@ -6,9 +6,11 @@ the callers. All templates request strict raw JSON (no code fences).
 
 __all__ = [
     "INSTALL_SPEC_SYSTEM",
+    "SUMMARY_CLUSTER_SYSTEM",
     "INSTALL_SPEC_PROMPT",
     "SUMMARY_SYSTEM",
     "SUMMARY_PROMPT",
+    "SUMMARY_CLUSTER_PROMPT",
     "QUERY_REWRITE_SYSTEM",
     "QUERY_REWRITE_PROMPT",
     "RERANK_SYSTEM",
@@ -33,6 +35,34 @@ Return STRICT raw JSON with exactly these fields:
   "import_snippet": "canonical import or include statement",
   "prerequisites": [system packages or notes],
   "derived_from": [file names the evidence came from]
+}}
+"""
+
+SUMMARY_CLUSTER_SYSTEM = ("You are a precise code reader. Summarize symbols for a"
+                          " search index. STRICT raw JSON only. No markdown, no"
+                          " code fences.")
+
+SUMMARY_CLUSTER_PROMPT = """\
+Summarize a mutually recursive cluster of symbols as one behavioral unit.
+Each member gets its own summary; the summaries must be consistent with
+each other and with the cluster's shared purpose.
+
+Members and source (with class headers and direct dependency summaries):
+{cluster_context}
+
+Dependency summaries (already computed, bottom-up):
+{dependency_summaries}
+
+Return STRICT raw JSON with exactly this shape:
+{{
+  "symbols": [
+    {{
+      "symbol_id": "the member id given above",
+      "summary": "concise behavioral summary, <= 300 characters",
+      "parameters_desc": {{"param_name": "semantic meaning"}},
+      "returns_desc": "description of return value or side effects"
+    }}
+  ]
 }}
 """
 

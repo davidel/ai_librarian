@@ -125,6 +125,19 @@ class SymbolGraph:
       return self._unique(self._member_id(parent.qualified_name, edge.callee_name))
     if edge.call_kind in ("class", "attribute"):
       receiver = edge.receiver or ""
+      if "." in receiver:
+        # ``pkg.mod_a.helper(y)``: a module-attribute call. The
+        # receiver is a dotted module path bound intra-package (the
+        # Phase 3 import gate verified it); the callee resolves under
+        # the receiver-as-module prefix, with the package root name
+        # kept as written.
+        candidates = [
+            f"{receiver}.{edge.callee_name}",
+        ]
+        hits = {c for c in candidates if self._by_name(c)}
+        if len(hits) == 1:
+          return self._by_name(hits.pop()).symbol_id
+        return None
       # Option A (user-approved): a freshly-constructed receiver
       # ``X()`` is statically the class X — normalize the constructor
       # call away so ``X().method()`` resolves to the method.
@@ -166,6 +179,22 @@ class SymbolGraph:
         hits = {c for c in candidates if self._by_name(c)}
         if len(hits) == 1:
           return self._by_name(hits.pop()).symbol_id
+      return None
+    if edge.call_kind == "plain" and "." in (edge.receiver or ""):
+      # ``pkg.mod_a.helper(y)``: a module-attribute call. The receiver
+      # is a dotted module path that the Phase 3 import gate bound to
+      # this package; the callee lives under that module prefix.
+      candidates = [
+          edge.receiver + "." + edge.callee_name,
+          # ``from pkg import mod_a`` + ``mod_a.f()`` — the receiver is
+          # bound to an *object* of the module, so the callee resolves
+          # under the *importing file's* module prefix too.
+          (self._module_of(symbol) or "") and
+          f"{self._module_of(symbol).rsplit('.', 1)[0]}.{edge.receiver}.{edge.callee_name}",
+      ]
+      hits = {c for c in candidates if c and self._by_name(c)}
+      if len(hits) == 1:
+        return self._by_name(hits.pop()).symbol_id
       return None
     # call_kind == "plain": bare name. Candidate *qualified names*, in
     # lexical-scope order:
