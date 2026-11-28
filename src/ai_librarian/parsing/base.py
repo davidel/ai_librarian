@@ -1,0 +1,175 @@
+"""Language-agnostic AST extraction (plan §5.3).
+
+A `LanguageAdapter` turns one source file into raw `ExtractedSymbol`
+records plus module-level imports. The interesting, heavily documented
+part is `normalized_serialization()`: the **normalized AST hash** used for
+change detection throughout the pipeline. Its contract is deliberately
+narrow (see its docstring): formatting-only edits must not change the
+hash, token-level edits must.
+
+Design choices recorded here for future archaeology:
+
+* *Why walk the tree instead of ``node.__repr__``?* Grammar versions bump
+  node type names across releases (e.g. ``terminator`` vs ``;``). Hashing
+  a canonical walk of ``type`` + identifier literals is stable across
+  grammar patch releases; ``__repr__`` embeds volatile pointer/state
+  information.
+* *Why not use line/column positions in the hash?* They shift when
+  unrelated lines are added above a symbol — a pure-move or a comment
+  insertion would invalidate summaries for no semantic reason.
+* *Why are call edges separate from graph edges?* §5.4.3 requires that a
+  receiver call (``obj.method()``) without static resolution stays
+  *evidence* — creating an edge for it would couple unrelated methods and
+  poison SCC collapse (a false cycle makes two summarize-as-one units).
+"""
+
+from __future__ import annotations
+
+import hashlib
+
+__all__ = [
+    "LanguageAdapter",
+    "ParseError",
+    "ParseResult",
+    "get_adapter",
+]
+
+
+class ParseError(Exception):
+  """Raised when a language grammar cannot parse or a walker is confused."""
+
+
+class LanguageAdapter:
+  """Base class for per-language symbol extractors (plan §5.3).
+
+  Subclasses implement `extract_file`; they must also set `language_name`
+  and `extensions` (used by `get_adapter` dispatch). Instances are cheap
+  and stateless per call, so a shared instance may be reused.
+
+  Attributes:
+    language_name: Lowercase language tag, e.g. ``python``, ``cpp``.
+    extensions: File suffixes (with leading dot) routed to this adapter,
+      e.g. ``(".py",)`` or ``(".cpp", ".cc", ".hpp", ".h")``.
+  """
+
+  language_name = ""
+  extensions: tuple = ()
+
+  def extract_file(self, file_path, content):
+    """Extract symbols + module imports from one file.
+
+    Args:
+      file_path: Package-root-relative path, used for `ExtractedSymbol`
+        ``relative_path``. The adapter never touches the filesystem;
+        Phase 3 feeds bytes via ``content``.
+      content: Source text (str; adapters encode to bytes for tree-sitter).
+
+    Returns:
+      ParseResult: ``symbols`` (list of ExtractedSymbol) and
+      ``module_imports`` (a `ModuleImports` for exactly this file).
+
+    Raises:
+      ParseError: If the grammar cannot parse or a walker is confused.
+    """
+    raise NotImplementedError
+
+  # -- helpers shared by all adapters -----------------------------------
+
+  @staticmethod
+  def normalized_serialization(node, source):
+    """Serialize a subtree for hashing: drop comments, collapse whitespace.
+
+    The hash input is a canonical pre-order walk emitting one token per
+    line: the node ``type``, then, only for *identifier-bearing* node
+    types (named leaf nodes whose text is an identifier or literal), the
+    source text itself. Everything else (whitespace, comments, layout)
+    is dropped. See the module docstring for why the walk beats
+    ``__repr__`` and positional hashing.
+
+    Args:
+      node: tree-sitter Node (the definition subtree).
+      source: The full source bytes the node indexes into.
+
+    Returns:
+      str: Multi-line canonical serialization.
+    """
+    lines = []
+    stack = [node]
+    while stack:
+      current = stack.pop()
+      # Comments carry zero semantic identity (plan §5.3: formatting and
+      # documentation churn must not invalidate summaries) — excluded at
+      # *both* stages below, because in these grammars comment nodes are
+      # named leaves: their type line would otherwise leak through the
+      # first stage and their text through the second.
+      if current.type == "comment":
+        continue
+      # Stage 1: node-type line. Anonymous nodes (punctuation) are
+      # skipped: they carry no semantic identity and their names can
+      # change between grammar releases.
+      if current.is_named:
+        lines.append(current.type)
+      # Stage 2: leaf text. Named *leaves* hold the actual identifiers /
+      # literals (names, strings, numbers) — the only text worth
+      # preserving (layout whitespace is dropped by the .strip()).
+      if current.named_child_count == 0:
+        text = _node_text(current, source).strip()
+        if text:
+          lines.append(text)
+      # Reverse-push keeps the pre-order walk left-to-right so the
+      # serialization is order-stable.
+      stack.extend(reversed(current.named_children))
+    return "\n".join(lines)
+
+  @classmethod
+  def normalized_hash(cls, node, source):
+    """`normalized_serialization` -> SHA-256 hex digest."""
+    return hashlib.sha256(cls.normalized_serialization(
+        node, source).encode("utf-8")).hexdigest()
+
+
+def _node_text(node, source):
+  """Slice ``node``'s text out of ``source`` (bytes) without copying."""
+  return source[node.start_byte:node.end_byte].decode("utf-8", errors="replace")
+
+
+class ParseResult:
+  """What one adapter call produces: symbols + this file's imports."""
+
+  __slots__ = ("symbols", "module_imports")
+
+  def __init__(self, symbols, module_imports):
+    self.symbols = symbols
+    self.module_imports = module_imports
+
+
+_ADAPTERS = {}
+
+
+def register_adapter(adapter_cls):
+  """Class decorator: bind an adapter class to its file extensions."""
+  if not adapter_cls.language_name:
+    raise ValueError(f"{adapter_cls.__name__} must set language_name")
+  if not adapter_cls.extensions:
+    raise ValueError(f"{adapter_cls.__name__} must set extensions")
+  for extension in adapter_cls.extensions:
+    if extension in _ADAPTERS:
+      raise ValueError(f"extension {extension} already bound")
+    _ADAPTERS[extension] = adapter_cls
+  return adapter_cls
+
+
+def get_adapter(file_path):
+  """Return the adapter class bound to ``file_path``'s extension.
+
+  Args:
+    file_path: Any path; only the suffix matters.
+
+  Returns:
+    type[LanguageAdapter] | None: The registered adapter class, or None
+    if the extension is unknown (Phase 3 logs-and-skips these).
+  """
+  for extension, adapter_cls in _ADAPTERS.items():
+    if file_path.endswith(extension):
+      return adapter_cls
+  return None

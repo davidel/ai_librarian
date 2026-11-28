@@ -1,0 +1,371 @@
+"""Language adapter for Python sources (plan §5.3).
+
+Extracts module-level functions and classes plus their methods, records
+imports (``import x.y`` / ``from x import y as z`` — aliases normalized
+away so import strings can be matched against the KnownEcosystemRegistry),
+and classifies every call site:
+
+* ``plain`` — bare name call (``helper()``): resolution is deferred to the
+  Phase 3 import-resolution gate.
+* ``self`` — ``self.method()``: statically resolvable to the enclosing
+  class *when* the method is defined there; otherwise a `DynamicCall`
+  (override dispatch through a subclass is intentional dynamism).
+* ``class`` — ``Klass.method()`` on a locally defined class: resolvable.
+* ``attribute`` — ``obj.method()`` with a non-self receiver: recorded as
+  evidence with no resolved target.
+
+Design choice: ``@property``/``@staticmethod``/``@classmethod`` are
+recorded in ``keywords`` rather than changing ``kind`` — the summarizer
+needs the decorator text, and Phase 3 needs kind == ``method`` to build
+the class→method containment edges (§5.4.3).
+"""
+
+from __future__ import annotations
+
+import ast
+
+from ai_librarian.models import (
+    CallEdge,
+    DynamicCall,
+    ExtractedSymbol,
+    ModuleImports,
+)
+from ai_librarian.parsing.base import (
+    LanguageAdapter,
+    ParseError,
+    ParseResult,
+    _node_text,
+    register_adapter,
+)
+
+__all__ = ["PythonAdapter"]
+
+
+@register_adapter
+class PythonAdapter(LanguageAdapter):
+  """tree-sitter-python extractor; see module docstring for semantics."""
+
+  language_name = "python"
+  extensions = (".py",)
+
+  @staticmethod
+  def _module_prefix(file_path):
+    """Dotted module path from a package-root-relative ``.py`` path.
+
+    ``pkg/mod.py`` → ``pkg.mod``; ``pkg/__init__.py`` → ``pkg``. Plan
+    §5.3 fixes Python qualified names as ``mod.fn``: the module prefix
+    makes intra-package symbol ids unique across files (two modules may
+    both define ``helper``) and gives Phase 3's import gate the exact
+    dotted names import statements resolve to.
+    """
+    base = file_path[:-3] if file_path.endswith(".py") else file_path
+    parts = [p for p in base.split("/") if p]
+    if parts and parts[-1] == "__init__":
+      parts = parts[:-1]
+    return ".".join(parts)
+
+  def extract_file(self, file_path, content):
+    """Extract top-level defs/classes with their methods (plan §5.3)."""
+    # tree-sitter imports are deferred: the C-extension import costs
+    # ~10ms and parsing/ is imported by tools that never parse.
+    from tree_sitter import Language, Parser
+
+    parser = Parser(Language(_LANGUAGE.value))
+    # Adapters operate on bytes end-to-end: tree-sitter node spans index
+    # into the raw byte buffer, so slicing text is O(1) with no copies.
+    source_bytes = content.encode("utf-8")
+    try:
+      tree = parser.parse(source_bytes)
+    except Exception as exc:  # pragma: no cover - defensive
+      raise ParseError(f"tree-sitter failed on {file_path}: {exc}") from exc
+
+    root = tree.root_node
+    symbols = []
+    # Grammar trivia: a decorated def/class is wrapped in a
+    # decorated_definition node, whose decorator children must surface
+    # in ExtractedSymbol.keywords (plan §5.3) and whose inner
+    # def/class carries the actual span.
+    for node in root.named_children:
+      if node.type == "decorated_definition":
+        wrapper = node
+        inner = node.named_children[-1]
+      elif node.type in ("function_definition", "class_definition"):
+        wrapper = None
+        inner = node
+      else:
+        continue
+      module_prefix = self._module_prefix(file_path)
+      if inner.type == "function_definition":
+        symbols.append(
+            self._extract_function(
+                inner,
+                source_bytes,
+                file_path,
+                parent=None,
+                wrapper=wrapper,
+                module_prefix=module_prefix,
+            ))
+      elif inner.type == "class_definition":
+        symbols.extend(
+            self._extract_class(
+                inner,
+                source_bytes,
+                file_path,
+                wrapper=wrapper,
+                module_prefix=module_prefix,
+            ))
+    return ParseResult(
+        symbols=symbols,
+        module_imports=self._extract_imports(root, source_bytes),
+    )
+
+  # -- import extraction -------------------------------------------------
+
+  def _extract_imports(self, module_node, source):
+    """Collect import statements; aliases dropped, dotted roots kept.
+
+    Examples of the normalization contract (matched later against the
+    KnownEcosystemRegistry by Phase 3):
+      ``import numpy.linalg``        -> "numpy.linalg"
+      ``from numpy import linalg``   -> "numpy"
+      ``import pandas as pd``        -> "pandas"
+      ``from x import y``            -> "x"
+
+    Aliases are dropped deliberately: the registry matches the *module
+    identity*, not the binding name, and alias text varies per codebase.
+    """
+    imports = []
+    for node in module_node.named_children:
+      if node.type == "import_statement":
+        # Aliased import: ``dotted_name as alias`` — the aliased_import
+        # wrapper node carries the name field; alias is grammar trivia
+        # for our purposes and dropped.
+        for name in node.children_by_field_name("name"):
+          if name.type == "aliased_import":
+            dotted = name.child_by_field_name("name")
+          else:
+            dotted = name
+          imports.append(_node_text(dotted, source).strip())
+      elif node.type == "import_from_statement":
+        module = node.child_by_field_name("module_name")
+        if module is not None and module.type == "dotted_name":
+          # Skip relative_import nodes (``from . import x``): relative
+          # imports are intra-package wiring, not ecosystem signals —
+          # Phase 3 resolves them via the package's own module table.
+          imports.append(_node_text(module, source).strip())
+    return ModuleImports.build(python=imports)
+
+  # -- symbol extraction ---------------------------------------------------
+
+  def _extract_function(self,
+                        node,
+                        source,
+                        file_path,
+                        parent,
+                        wrapper=None,
+                        module_prefix=""):
+    """Build one ExtractedSymbol for a function_definition node."""
+    name = _node_text(node.child_by_field_name("name"), source)
+    # Signature text is whitespace-normalized: the signature feeds
+    # embeddings and summaries, where ``f( x,  y )`` and ``f(x, y)``
+    # must be identical.
+    parameters = " ".join(
+        _node_text(node.child_by_field_name("parameters"), source).split())
+    # Module-level defs carry the dotted module prefix (plan §5.3
+    # ``mod.fn``); methods nest under the (already prefixed) class.
+    qualified = (f"{parent.qualified_name}.{name}" if parent else
+                 (f"{module_prefix}.{name}" if module_prefix else name))
+    # The definition span must include decorator lines: they are part of
+    # the symbol's source snapshot and fetch_symbol_source output.
+    start = wrapper.start_point[0] if wrapper else node.start_point[0]
+    return ExtractedSymbol(
+        symbol_id=ExtractedSymbol.make_symbol_id(package_id="",
+                                                 qualified_name=qualified),
+        kind="method" if parent else "function",
+        qualified_name=qualified,
+        signature=f"{name}{parameters}",
+        relative_path=file_path,
+        # tree-sitter rows are 0-based; ExtractedSymbol spans are
+        # 1-based inclusive, matching SourceCoordinate (§4.3).
+        start_line=start + 1,
+        end_line=node.end_point[0] + 1,
+        ast_hash=self.normalized_hash(node, source),
+        docstring=_docstring_of(node, source),
+        parent_symbol_id=parent.symbol_id if parent else None,
+        calls=tuple(self._collect_calls(node, source)),
+        dynamic_calls=tuple(self._collect_dynamic_calls(node, source)),
+        keywords=self._keywords(wrapper if wrapper else node, source),
+    )
+
+  def _extract_class(self, node, source, file_path, wrapper=None, module_prefix=""):
+    """Build the class ExtractedSymbol followed by its methods.
+
+    Args:
+      module_prefix: Dotted module path (see `_module_prefix`); the
+        class qualified name becomes ``mod.Name`` so symbol ids are
+        unique across modules (plan §5.3 ``mod.fn`` naming).
+    """
+    name = _node_text(node.child_by_field_name("name"), source)
+    dotted_name = f"{module_prefix}.{name}" if module_prefix else name
+    class_symbol = ExtractedSymbol(
+        symbol_id=ExtractedSymbol.make_symbol_id(package_id="",
+                                                 qualified_name=dotted_name),
+        kind="class",
+        qualified_name=dotted_name,
+        signature=name,
+        relative_path=file_path,
+        start_line=node.start_point[0] + 1,
+        end_line=node.end_point[0] + 1,
+        ast_hash=self.normalized_hash(node, source),
+        docstring=_docstring_of(node, source),
+        calls=tuple(self._collect_calls(node, source)),
+        keywords=self._keywords(node, source),
+    )
+    body = node.child_by_field_name("body")
+    methods = []
+    if body is not None:
+      for child in body.named_children:
+        # Same decorated_definition unwrapping as extract_file: class
+        # bodies wrap decorated methods identically (probe: wrapper
+        # carries decorator children, the def is the last child).
+        if child.type == "decorated_definition":
+          inner = child.named_children[-1]
+          if inner.type == "function_definition":
+            methods.append(
+                self._extract_function(
+                    inner,
+                    source,
+                    file_path,
+                    parent=class_symbol,
+                    wrapper=child,
+                    module_prefix=module_prefix,
+                ))
+        elif child.type == "function_definition":
+          methods.append(
+              self._extract_function(
+                  child,
+                  source,
+                  file_path,
+                  parent=class_symbol,
+                  module_prefix=module_prefix,
+              ))
+    return [class_symbol, *methods]
+
+  def _keywords(self, node, source):
+    """Decorators worth surfacing in summaries (plan §5.3 keywords).
+
+    Decorators live on the *decorated_definition* wrapper (grammar
+    shape: ``decorated_definition(decorator, function_definition)``).
+    Note: in the tree-sitter-python grammar the ``decorator`` child has
+    *no field name*, so we must match by node type rather than
+    ``children_by_field_name`` — a bare ``function_definition`` (no
+    wrapper) simply yields no keywords.
+    """
+    keywords = []
+    for decorator in node.named_children:
+      if decorator.type == "decorator":
+        text = _node_text(decorator, source).strip().lstrip("@")
+        keywords.append(text)
+    return keywords
+
+  def _collect_calls(self, node, source):
+    """Walk the definition body recording statically resolvable calls.
+
+    See module docstring for the classification rules. The walk skips
+    nested defs/classes: their calls belong to *their* symbols, not this
+    one (extracted separately).
+    """
+    calls = []
+    stack = [node.child_by_field_name("body")]
+    while stack:
+      current = stack.pop()
+      for child in current.named_children:
+        if child.type in ("function_definition", "class_definition"):
+          continue  # nested scope: another symbol owns these calls
+        if child.type == "call":
+          calls.append(self._classify_call(child, source))
+        if child.type == "decorated_definition":
+          continue  # decorator call sites are recorded via keywords
+        stack.append(child)
+    return calls
+
+  def _classify_call(self, call_node, source):
+    """Map one ``call`` node to a CallEdge with the right call_kind."""
+    callee = call_node.child_by_field_name("function")
+    callee_text = _node_text(callee, source).strip()
+    if callee.type == "attribute":
+      receiver_node = callee.child_by_field_name("object")
+      receiver = _node_text(receiver_node, source).strip()
+      method = _node_text(callee.child_by_field_name("attribute"), source)
+      if receiver == "self":
+        return CallEdge(receiver=receiver, callee_name=method, call_kind="self")
+      return CallEdge(receiver=receiver, callee_name=method, call_kind="attribute")
+    # Bare name: ``helper()`` or ``MyClass()`` — resolution deferred.
+    return CallEdge(callee_name=callee_text, call_kind="plain")
+
+  def _collect_dynamic_calls(self, node, source):
+    """Find ``self.<attr>.<method>()`` chains: dynamism by construction.
+
+    ``self.method()`` is resolvable, but ``self.helper.method()`` is not:
+    ``helper`` is an attribute set at runtime to any number of types. We
+    record the receiver expression + method name so the Phase 3 gate can
+    bind candidates from intra-package symbols.
+    """
+    dynamics = []
+    stack = [node.child_by_field_name("body")]
+    while stack:
+      current = stack.pop()
+      for child in current.named_children:
+        if child.type in ("function_definition", "class_definition"):
+          continue
+        if child.type == "call":
+          callee = child.child_by_field_name("function")
+          if callee.type == "attribute":
+            receiver_node = callee.child_by_field_name("object")
+            receiver = _node_text(receiver_node, source).strip()
+            if receiver.startswith("self.") and receiver != "self":
+              dynamics.append(
+                  DynamicCall(
+                      receiver_expr=receiver,
+                      method_name=_node_text(callee.child_by_field_name("attribute"),
+                                             source),
+                  ))
+        stack.append(child)
+    return dynamics
+
+
+def _docstring_of(node, source):
+  """First statement string literal of a def/class body, or ""."""
+  body = node.child_by_field_name("body")
+  if body is None or body.named_child_count == 0:
+    return ""
+  first = body.named_children[0]
+  if first.type == "expression_statement" and first.named_child_count:
+    expr = first.named_children[0]
+    if expr.type == "string":
+      text = _node_text(expr, source)
+      # Docstrings are string literals; literal_eval decodes prefixes and
+      # escapes (r"raw", b"", f-strings fall back to the raw source).
+      try:
+        return str(ast.literal_eval(text)).strip()
+      except (ValueError, SyntaxError):
+        return text.strip()
+  return ""
+
+
+class _Language:
+  """Lazy tree-sitter Language loader; keeps import cost off module load."""
+
+  def __init__(self):
+    self._loaded = None
+
+  @property
+  def value(self):
+    if self._loaded is None:
+      import tree_sitter_python
+
+      self._loaded = tree_sitter_python.language()
+    return self._loaded
+
+
+_LANGUAGE = _Language()

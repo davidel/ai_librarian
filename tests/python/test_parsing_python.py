@@ -1,0 +1,176 @@
+"""Tests for the Python tree-sitter adapter (plan §5.3).
+
+Everything runs offline: sources are strings fed straight to the
+adapter, no filesystem, no LLM.
+"""
+
+import pytest
+
+from ai_librarian.models import ExtractedSymbol
+from ai_librarian.parsing.base import get_adapter
+from ai_librarian.parsing.python_adapter import PythonAdapter
+
+
+def _extract(source):
+  return PythonAdapter().extract_file("pkg/mod.py", source)
+
+
+def test_get_adapter_routes_python_files():
+  assert get_adapter("a/b/c.py") is PythonAdapter
+  assert get_adapter("a/b/c.cpp") is not PythonAdapter
+  assert get_adapter("a/b/readme.txt") is None
+
+
+def test_extract_module_function_and_class_with_methods():
+  result = _extract("""
+def helper(x):
+    return x + 1
+
+class Greeter:
+    \"\"\"Greets people.\"\"\"
+
+    @staticmethod
+    def norm(v):
+        return abs(v)
+
+    @property
+    def label(self):
+        return "hi"
+
+    def greet(self, name):
+        return self.norm(len(name)) + helper(name)
+""")
+  # Module prefix: plan §5.3 names Python symbols ``mod.fn`` (the path
+  # here is pkg/mod.py), keeping ids unique across modules.
+  by_name = {s.qualified_name: s for s in result.symbols}
+  assert set(by_name) == {
+      "pkg.mod.helper",
+      "pkg.mod.Greeter",
+      "pkg.mod.Greeter.norm",
+      "pkg.mod.Greeter.label",
+      "pkg.mod.Greeter.greet",
+  }
+  helper = by_name["pkg.mod.helper"]
+  assert helper.kind == "function"
+  assert helper.signature == "helper(x)"
+  assert helper.relative_path == "pkg/mod.py"
+  greet = by_name["pkg.mod.Greeter.greet"]
+  assert greet.kind == "method"
+  assert greet.parent_symbol_id == "::pkg.mod.Greeter"
+  # Decorators surface as keywords without changing `kind` (plan §5.3:
+  # Phase 3 needs kind == method to build containment edges).
+  assert by_name["pkg.mod.Greeter.norm"].keywords == ("staticmethod",)
+  assert by_name["pkg.mod.Greeter.label"].keywords == ("property",)
+  assert by_name["pkg.mod.Greeter"].docstring == "Greets people."
+  # Span starts at the decorator line, not the `def` line.
+  assert (by_name["pkg.mod.Greeter.norm"].start_line
+          < by_name["pkg.mod.Greeter.norm"].end_line)
+
+
+def test_import_normalization_drops_aliases_keeps_dotted_roots():
+  result = _extract("""
+import os
+import numpy.linalg as la
+from pandas import DataFrame as DF
+from . import sibling
+from .relative import thing
+""")
+  assert result.module_imports.to_dict()["python"] == [
+      "numpy.linalg",
+      "os",
+      "pandas",
+  ]
+
+
+def test_call_classification_self_vs_plain_vs_attribute():
+  result = _extract("""
+class Widget:
+    def render(self):
+        return self.paint() + factory() + self.palette.stroke()
+""")
+  render = next(
+      s for s in result.symbols if s.qualified_name == "pkg.mod.Widget.render")
+  kinds = {(c.call_kind, c.callee_name, c.receiver) for c in render.calls}
+  assert ("self", "paint", "self") in kinds
+  assert ("plain", "factory", "") in kinds
+  assert ("attribute", "stroke", "self.palette") in kinds
+  # Dynamic evidence recorded, never resolved to an edge here.
+  assert [(d.receiver_expr, d.method_name) for d in render.dynamic_calls
+         ] == [("self.palette", "stroke")]
+
+
+def test_dynamic_self_calls_captured():
+  result = _extract("""
+class Runner:
+    def go(self):
+        return self.strategy.execute()
+""")
+  run = next(s for s in result.symbols if s.qualified_name == "pkg.mod.Runner.go")
+  assert [(d.receiver_expr, d.method_name) for d in run.dynamic_calls
+         ] == [("self.strategy", "execute")]
+
+
+def test_ast_hash_invariant_under_formatting_and_comments():
+  """Formatting-only edits must not change the hash (plan §5.3)."""
+  original = "def f(x):\n    return x + 1\n"
+  reformatted = ("# a leading comment\n"
+                 "def f( x ):\n"
+                 "    # inner comment\n"
+                 "    return   x+1\n"
+                 "# trailing comment\n")
+  original_hash = _extract(original).symbols[0].ast_hash
+  reformatted_hash = _extract(reformatted).symbols[0].ast_hash
+  assert original_hash == reformatted_hash
+
+
+def test_ast_hash_changes_on_token_level_edit():
+  original = "def f(x):\n    return x + 1\n"
+  edited = "def f(x):\n    return x + 2\n"
+  assert _extract(original).symbols[0].ast_hash != _extract(edited).symbols[0].ast_hash
+
+
+def test_extracted_symbol_round_trip():
+  result = _extract(
+      "def f(x):\n    return self\n" if False else "def f(x):\n    return x\n")
+  symbol = result.symbols[0]
+  clone = ExtractedSymbol.from_dict(symbol.to_dict())
+  assert clone == symbol
+
+
+def test_invalid_symbol_kinds_rejected():
+  with pytest.raises(ValueError):
+    ExtractedSymbol(
+        symbol_id="::f",
+        kind="banana",
+        qualified_name="f",
+        signature="f()",
+        relative_path="m.py",
+        start_line=1,
+        end_line=1,
+        ast_hash="abc",
+    )
+  with pytest.raises(ValueError):
+    # method without parent_symbol_id is invalid (§4 contract).
+    ExtractedSymbol(
+        symbol_id="::C.f",
+        kind="method",
+        qualified_name="C.f",
+        signature="f()",
+        relative_path="m.py",
+        start_line=1,
+        end_line=1,
+        ast_hash="abc",
+    )
+
+
+def test_parse_error_on_grammar_failure():
+  """tree-sitter is error-tolerant: a malformed function still yields a
+  (partial) function_definition. The adapter must not crash, and must
+  still extract the *rest* of the file."""
+  # Malformed input does not throw: ERROR-tolerant parsing yields a
+  # degraded symbol record (graceful degradation, plan §5.3).
+  broken = _extract("def f(:\n")
+  assert [s.qualified_name for s in broken.symbols] == ["pkg.mod.f"]
+  # The rest of the file still parses normally.
+  mixed = _extract("def good():\n    return 1\n\ndef f(:\n")
+  assert [s.qualified_name for s in mixed.symbols] == ["pkg.mod.good", "pkg.mod.f"]

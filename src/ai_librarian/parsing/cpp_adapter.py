@@ -1,0 +1,398 @@
+"""Language adapter for C++ sources (plan §5.3).
+
+Extracts free functions, classes/structs, namespaces (qualified with
+``::``), and primary templates, plus member functions declared in-class
+and *defined out of line* (``Shape::helper()``). Because a C++ symbol
+often spans two files — declaration in a header, definition in an
+``.cpp`` — extraction is per-file here and **merge happens at the
+package level** (see ``merge_header_and_impl``): `extract_file` marks
+body-less member declarations so the merge step can pair them with their
+out-of-line definitions.
+
+Design choices recorded for future archaeology:
+
+* *Why merge at package level, not inside `extract_file`?* A single
+  ``extract_file`` call sees one file; pairing a header with its impl
+  requires the whole file set. Keeping `extract_file` pure per-file
+  (plan §5.3: "adapter never touches the filesystem") and making the
+  merge a pure function of ``list[ParseResult]`` keeps both testable.
+* *Why `#include <x>` vs `#include "x"` split?* Angle-bracket includes
+  are the ecosystem signal (stdlib/boost/Eigen — KnownEcosystemRegistry
+  input); quoted includes are intra-package wiring. They must not be
+  conflated, or the Phase 3 INTERNAL/EXTERNAL gate gets noise.
+* *Why record both decl and def spans?* §4.3: ``coordinates`` point at
+  the definition (fetch_symbol_source shows the body);
+  ``decl_coordinates`` point at the header declaration (where an agent
+  would read the interface). For in-class definitions the spans coincide.
+"""
+
+from __future__ import annotations
+
+from ai_librarian.models import (
+    CallEdge,
+    ExtractedSymbol,
+    ModuleImports,
+)
+from ai_librarian.parsing.base import (
+    LanguageAdapter,
+    ParseError,
+    ParseResult,
+    _node_text,
+    register_adapter,
+)
+
+__all__ = ["CppAdapter", "merge_header_and_impl"]
+
+
+@register_adapter
+class CppAdapter(LanguageAdapter):
+  """tree-sitter-cpp extractor; see module docstring for semantics."""
+
+  language_name = "cpp"
+  extensions = (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".h", ".hxx")
+
+  def extract_file(self, file_path, content):
+    """Extract symbols + includes from one C++ source file (plan §5.3)."""
+    # Deferred import: the C-extension load costs ~10ms and parsing/ is
+    # imported by tools that never parse.
+    from tree_sitter import Language, Parser
+
+    parser = Parser(Language(_LANGUAGE.value))
+    # Adapters operate on bytes end-to-end: tree-sitter node spans index
+    # into the raw byte buffer, so slicing text is O(1) with no copies.
+    source_bytes = content.encode("utf-8")
+    try:
+      tree = parser.parse(source_bytes)
+    except Exception as exc:  # pragma: no cover - defensive
+      raise ParseError(f"tree-sitter failed on {file_path}: {exc}") from exc
+
+    root = tree.root_node
+    symbols = []
+    self._walk(root, source_bytes, file_path, "", symbols)
+    return ParseResult(
+        symbols=symbols,
+        module_imports=self._extract_includes(root, source_bytes),
+    )
+
+  # -- include extraction --------------------------------------------------
+
+  def _extract_includes(self, module_node, source):
+    """Split includes into system (angle) and local (quoted) (§5.4.2).
+
+    The split matters because KnownEcosystemRegistry (Phase 3) matches
+    ecosystem headers like ``<vector>`` / ``<boost/optional.hpp>``,
+    while ``"geometry/shape.hpp"`` is package wiring.
+    """
+    system, local = [], []
+    for node in module_node.named_children:
+      if node.type != "preproc_include":
+        continue
+      path_node = node.named_children[0]
+      path = _node_text(path_node, source).strip()
+      if path_node.type == "system_lib_string":
+        system.append(path)
+      elif path_node.type == "string_literal":
+        # Strip the quotes but keep the path verbatim.
+        path = path.strip('"')
+        local.append(path)
+    return ModuleImports.build(cpp_system=system, cpp_local=local)
+
+  # -- symbol extraction ----------------------------------------------------
+
+  def _walk(self, node, source, file_path, namespace, out):
+    """Depth-first walk emitting ExtractedSymbols into ``out``.
+
+    Args:
+      node: tree-sitter node to walk (usually translation_unit or a
+        namespace/extern body).
+      source: Raw source bytes the node indexes into.
+      file_path: Package-root-relative path of the file.
+      namespace: Qualified namespace prefix accumulated so far
+        ("" for file scope, "geometry" inside ``namespace geometry``).
+      out: List to append ExtractedSymbols to.
+    """
+    for child in node.named_children:
+      if child.type == "namespace_definition":
+        name = _node_text(child.child_by_field_name("name"), source)
+        self._walk(child.child_by_field_name("body"), source, file_path,
+                   f"{namespace}{name}::", out)
+      elif child.type == "function_definition":
+        out.append(self._function_symbol(child, source, file_path, namespace))
+      elif child.type == "template_declaration":
+        # Primary template only: specializations are separate
+        # declarations with the same name and would explode the symbol
+        # count for no discovery value (plan §5.3 scope note).
+        for inner in child.named_children:
+          if inner.type == "function_definition":
+            out.append(self._function_symbol(inner, source, file_path, namespace))
+      elif child.type in ("class_specifier", "struct_specifier"):
+        self._class_symbol(child, source, file_path, namespace, out)
+      # Free-function *declarations* (prototypes in headers) and pure
+      # field declarations are recorded by _class_symbol; nothing to do
+      # at this level.
+      # (no else: other node kinds are not discovery targets)
+
+  def _qualified_name(self, namespace, name):
+    return f"{namespace}{name}" if namespace else name
+
+  def _function_symbol(self, node, source, file_path, namespace):
+    """Build one ExtractedSymbol for a function_definition node."""
+    declarator = node.child_by_field_name("declarator")
+    if declarator.type == "function_declarator":
+      name_node = declarator.child_by_field_name("declarator")
+      if name_node is None:
+        # Function pointers/arrays: no simple name; skip discovery.
+        return None
+      if name_node.type == "qualified_identifier":
+        # Out-of-line member definition: ``Shape::helper``. The symbol
+        # belongs to the class, not the file's namespace scope; the
+        # qualified name keeps the class prefix.
+        name = _node_text(name_node, source)
+      else:
+        name = self._qualified_name(namespace, _node_text(name_node, source))
+    else:
+      return None
+    params = declarator.child_by_field_name("parameters")
+    # Whitespace-normalized signature (rationale in PythonAdapter).
+    signature = f"{name}{' '.join(_node_text(params, source).split())}"
+    # Separator rule (consistent with PythonAdapter): ``::`` joins
+    # namespaces, ``.`` joins class members. Whether ``A::b`` is a
+    # *member* or a *namespaced free function* is not visible in the
+    # string — it is visible in the name node's grammar type: a
+    # qualified_identifier is ``Class::method`` (member), a plain
+    # identifier carrying a namespace prefix is a free function. This
+    # is why _walk passes the name node type through, not just text.
+    if name_node.type == "qualified_identifier":
+      class_prefix = name.rsplit("::", 1)[0]
+      method_name = name.rsplit("::", 1)[1]
+      qualified = f"{class_prefix}.{method_name}"
+      kind = "method"
+      parent_id = ExtractedSymbol.make_symbol_id(package_id="",
+                                                 qualified_name=class_prefix)
+    else:
+      qualified = name
+      kind = "function"
+      parent_id = None
+    return ExtractedSymbol(
+        symbol_id=ExtractedSymbol.make_symbol_id(package_id="",
+                                                 qualified_name=qualified),
+        kind=kind,
+        qualified_name=qualified,
+        signature=signature,
+        relative_path=file_path,
+        # tree-sitter rows are 0-based; spans are 1-based inclusive.
+        start_line=node.start_point[0] + 1,
+        end_line=node.end_point[0] + 1,
+        ast_hash=self.normalized_hash(node, source),
+        docstring="",
+        # Dangling parent ids are tolerated: Phase 3 resolves them
+        # against the package symbol table (the class may live in the
+        # header file, not this one).
+        parent_symbol_id=parent_id,
+        calls=tuple(self._collect_calls(node, source)),
+        keywords=self._keywords(declarator, source),
+    )
+
+  def _class_symbol(self, node, source, file_path, namespace, out):
+    """Build the class/struct ExtractedSymbol plus its in-class methods."""
+    name_node = node.child_by_field_name("name")
+    if name_node is None:
+      return  # anonymous struct/union: nothing to discover by name
+    # Namespace qualifier stays ``::``; members use ``.`` so the class
+    # and its methods share one separator scheme with PythonAdapter.
+    # _walk accumulates namespace with a trailing ``::`` so a plain
+    # concatenation is correct here.
+    name = f"{namespace}{_node_text(name_node, source)}"
+    kind = "struct" if node.type == "struct_specifier" else "class"
+    class_symbol = ExtractedSymbol(
+        symbol_id=ExtractedSymbol.make_symbol_id(package_id="", qualified_name=name),
+        kind=kind,
+        qualified_name=name,
+        signature=name,
+        relative_path=file_path,
+        start_line=node.start_point[0] + 1,
+        end_line=node.end_point[0] + 1,
+        ast_hash=self.normalized_hash(node, source),
+        docstring="",
+        keywords=(),
+    )
+    out.append(class_symbol)
+    body = node.child_by_field_name("body")
+    if body is None:
+      return
+    for child in body.named_children:
+      if child.type == "function_definition":
+        method = self._function_symbol(child, source, file_path, "")
+        if method is not None:
+          # In-class definitions: nest under the class and mark
+          # ``inline``; spans coincide (decl == def).
+          out.append(
+              method._replace_cooked(
+                  kind="method",
+                  qualified_name=f"{name}.{method.qualified_name}",
+                  symbol_id=ExtractedSymbol.make_symbol_id(
+                      package_id="", qualified_name=f"{name}.{method.qualified_name}"),
+                  parent_symbol_id=class_symbol.symbol_id,
+                  keywords=method.keywords + ("inline",),
+              ))
+      elif child.type == "field_declaration":
+        # Body-less declarations (``virtual double area() const = 0;``,
+        # ``= default``/``= delete``): record as method *declarations*
+        # so the header/impl merge can attach the out-of-line body.
+        for declarator in child.children_by_field_name("declarator"):
+          if declarator.type == "function_declarator":
+            name_node2 = declarator.child_by_field_name("declarator")
+            if name_node2 is None:
+              continue
+            method_name = _node_text(name_node2, source)
+            qualified = f"{name}.{method_name}"
+            params = declarator.child_by_field_name("parameters")
+            # Whitespace-normalized signature (rationale in PythonAdapter).
+            signature = f"{method_name}{' '.join(_node_text(params, source).split())}"
+            out.append(
+                ExtractedSymbol(
+                    symbol_id=ExtractedSymbol.make_symbol_id(package_id="",
+                                                             qualified_name=qualified),
+                    kind="method",
+                    qualified_name=qualified,
+                    signature=signature,
+                    relative_path=file_path,
+                    start_line=child.start_point[0] + 1,
+                    end_line=child.end_point[0] + 1,
+                    ast_hash=self.normalized_hash(child, source),
+                    docstring="",
+                    parent_symbol_id=class_symbol.symbol_id,
+                    keywords=self._keywords(declarator, source),
+                    # Body-less by construction: this is a declaration.
+                    has_body=False,
+                ))
+
+  def _keywords(self, declarator_node, source):
+    """Specifiers worth surfacing (``const``, ``override``, ``static``...).
+
+    tree-sitter attaches ``type_qualifier``/``virtual_function_specifier``
+    nodes alongside the declarator; we collect their text from the
+    surrounding function/declaration node rather than trying to
+    enumerate field names, which differ per grammar version.
+    """
+    keywords = []
+    parent = declarator_node.parent
+    if parent is None:
+      return tuple(keywords)
+    for child in parent.named_children:
+      if child.type in ("type_qualifier", "virtual_function_specifier",
+                        "storage_class_specifier"):
+        keywords.append(_node_text(child, source).strip())
+    return tuple(sorted(keywords))
+
+  def _collect_calls(self, node, source):
+    """Record call sites inside the function body (plan §5.4.3).
+
+    Shapes classified here (see module docstring for why receivers stay
+    evidence rather than edges):
+      ``helper()``          -> plain
+      ``obj.method()``      -> attribute
+      ``ns::fn()``          -> namespace (callee keeps full ``ns::fn``)
+      ``Class::static_fn()``-> namespace
+      ``fn<T>()``           -> plain (template arguments are dropped)
+    """
+    calls = []
+    body = node.child_by_field_name("body")
+    if body is None:
+      return calls
+    stack = [body]
+    while stack:
+      current = stack.pop()
+      for child in current.named_children:
+        if child.type == "call_expression":
+          calls.append(self._classify_call(child, source))
+        stack.append(child)
+    return calls
+
+  def _classify_call(self, call_node, source):
+    """Map one call_expression to a CallEdge with the right call_kind."""
+    callee = call_node.child_by_field_name("function")
+    callee_text = _node_text(callee, source).strip()
+    if callee.type == "field_expression":
+      receiver = _node_text(callee.child_by_field_name("argument"), source).strip()
+      method = _node_text(callee.child_by_field_name("field"), source).strip()
+      return CallEdge(receiver=receiver, callee_name=method, call_kind="attribute")
+    if callee.type == "qualified_identifier":
+      # ``ns::fn`` or ``Class::static_fn`` — keep the full text as
+      # callee_name; the Phase 3 gate decides package-internal vs external.
+      return CallEdge(callee_name=callee_text, call_kind="namespace")
+    # Template call ``fn<T>()``: callee is a template_function node whose
+    # name field is the plain identifier — strip the ``<...>`` suffix.
+    if callee.type == "template_function":
+      name = _node_text(callee.child_by_field_name("name"), source)
+      return CallEdge(callee_name=name, call_kind="plain")
+    return CallEdge(callee_name=callee_text, call_kind="plain")
+
+
+class _Language:
+  """Lazy tree-sitter Language loader; keeps import cost off module load."""
+
+  def __init__(self):
+    self._loaded = None
+
+  @property
+  def value(self):
+    if self._loaded is None:
+      import tree_sitter_cpp
+
+      self._loaded = tree_sitter_cpp.language()
+    return self._loaded
+
+
+_LANGUAGE = _Language()
+
+
+def merge_header_and_impl(parse_results):
+  """Pair header declarations with out-of-line definitions (plan §4.3).
+
+  C++ convention splits a symbol across files: the class/inline
+  declaration lives in ``shape.hpp``, the body in ``shape.cpp``. This
+  function folds such pairs into a single ExtractedSymbol:
+
+  * ``coordinates`` → the definition (the body fetch_symbol_source shows),
+  * ``decl_coordinates`` → the header declaration,
+  * the class's own symbol keeps the header span (its declaration *is*
+    its definition for discovery purposes).
+
+  Args:
+    parse_results: List of ParseResult, one per file, from CppAdapter.
+
+  Returns:
+    list[ExtractedSymbol]: Merged symbol list (order: input order,
+    definition files first at package level; callers sort by symbol_id).
+  """
+  method_decls = {}  # qualified_name -> ExtractedSymbol (header decl)
+  method_defs = {}  # qualified_name -> ExtractedSymbol (definition)
+  for result in parse_results:
+    for symbol in result.symbols:
+      if symbol.kind != "method":
+        continue
+      if symbol.has_body:
+        method_defs.setdefault(symbol.qualified_name, symbol)
+      else:
+        method_decls.setdefault(symbol.qualified_name, symbol)
+  merged_symbols = []
+  for result in parse_results:
+    kept = []
+    for symbol in result.symbols:
+      if symbol.kind == "method" and not symbol.has_body:
+        if symbol.qualified_name in method_defs:
+          continue  # the definition's record carries the merged form
+      kept.append(symbol)
+    merged_symbols.extend(kept)
+  # Second pass: attach decl spans to surviving definitions (§4.3).
+  final = []
+  for symbol in merged_symbols:
+    if symbol.kind == "method" and symbol.has_body:
+      decl = method_decls.get(symbol.qualified_name)
+      if decl is not None:
+        symbol = symbol._replace_cooked(decl_coordinates=(decl.relative_path,
+                                                          decl.start_line,
+                                                          decl.end_line))
+    final.append(symbol)
+  return final

@@ -1,0 +1,179 @@
+"""Tests for the C++ tree-sitter adapter (plan §5.3) and header/impl merge."""
+
+from ai_librarian.parsing.base import get_adapter
+from ai_librarian.parsing.cpp_adapter import CppAdapter, merge_header_and_impl
+
+
+def _extract(source, path="pkg/mod.cpp"):
+  return CppAdapter().extract_file(path, source)
+
+
+def test_get_adapter_routes_cpp_files():
+  assert get_adapter("a/b/mod.cpp") is CppAdapter
+  assert get_adapter("a/b/mod.hpp") is CppAdapter
+  assert get_adapter("a/b/mod.py") is not CppAdapter
+
+
+def test_extract_free_function_struct_and_namespaced_class():
+  result = _extract("""
+namespace geometry {
+int free_fn(int x) { return x + 1; }
+
+struct Point {
+  int x;
+  int y;
+};
+
+class Shape {
+ public:
+  virtual double area() const = 0;
+  double helper() { return area(); }
+  static int count();
+};
+}
+""")
+  by_name = {s.qualified_name: s for s in result.symbols}
+  assert set(by_name) == {
+      "geometry::free_fn",
+      "geometry::Point",
+      "geometry::Shape",
+      "geometry::Shape.area",
+      "geometry::Shape.helper",
+      "geometry::Shape.count",
+  }
+  assert by_name["geometry::Point"].kind == "struct"
+  assert by_name["geometry::Shape"].kind == "class"
+  # Namespace joins with ``::``, members with ``.`` — one scheme shared
+  # with PythonAdapter so the graph resolves uniformly.
+  assert by_name["geometry::Shape.area"].kind == "method"
+  assert (by_name["geometry::Shape.area"].parent_symbol_id == "::geometry::Shape")
+  # Body-less declarations flagged for the header/impl merge (§5.3).
+  assert by_name["geometry::Shape.area"].has_body is False
+  assert by_name["geometry::Shape.helper"].has_body is True
+
+
+def test_template_primary_extracted_once():
+  result = _extract("""
+template <typename T>
+T clamp_val(T v) { return v; }
+""")
+  assert [s.qualified_name for s in result.symbols] == ["clamp_val"]
+  assert result.symbols[0].signature == "clamp_val(T v)"
+
+
+def test_include_split_system_vs_local():
+  result = _extract(
+      """
+#include <vector>
+#include <boost/optional.hpp>
+#include "geometry/point.hpp"
+#include "util.hpp"
+""",
+      path="pkg/mod.hpp",
+  )
+  imports = result.module_imports.to_dict()
+  assert imports["cpp_system"] == ["<boost/optional.hpp>", "<vector>"]
+  assert imports["cpp_local"] == ["geometry/point.hpp", "util.hpp"]
+  assert imports["python"] == []
+
+
+def test_call_classification_attribute_namespace_plain():
+  result = _extract("""
+namespace geom {
+int helper(int x) { return x; }
+struct Box {
+  int vol() { return volume(); }
+  static int tag() { return 7; }
+};
+int use() {
+  Box b;
+  return b.vol() + Box::tag() + helper(1) + geom::helper(2);
+}
+}
+""")
+  use = next(s for s in result.symbols if s.qualified_name == "geom::use")
+  kinds = {(c.call_kind, c.callee_name, c.receiver) for c in use.calls}
+  assert ("attribute", "vol", "b") in kinds
+  assert ("namespace", "Box::tag", "") in kinds
+  assert ("plain", "helper", "") in kinds
+  # Fully-qualified calls are ``namespace`` kind (callee text kept
+  # verbatim; the graph resolves the namespace + member forms).
+  assert ("namespace", "geom::helper", "") in kinds
+
+
+def test_out_of_line_definition_maps_to_member_name():
+  result = _extract("""
+class W {
+  int m();
+};
+int W::m() { return 1; }
+""")
+  by_name = {s.qualified_name: s for s in result.symbols}
+  assert "W.m" in by_name
+  merged = by_name["W.m"]
+  assert merged.kind == "method"
+  assert merged.parent_symbol_id == "::W"
+  assert merged.has_body is True
+
+
+def test_merge_pairs_header_decl_with_impl_def():
+  header = CppAdapter().extract_file(
+      "geometry/shape.hpp",
+      """
+#pragma once
+namespace geometry {
+class Shape {
+ public:
+  double helper() { return area(); }
+  static int count();
+  double area();
+};
+}
+""",
+  )
+  impl = CppAdapter().extract_file(
+      "geometry/shape.cpp",
+      """
+#include "geometry/shape.hpp"
+int geometry::Shape::count() { return 0; }
+double geometry::Shape::area() { return 1.0; }
+""",
+  )
+  merged = {s.qualified_name: s for s in merge_header_and_impl([header, impl])}
+  assert set(merged) == {
+      "geometry::Shape",
+      "geometry::Shape.helper",
+      "geometry::Shape.count",
+      "geometry::Shape.area",
+  }
+  count = merged["geometry::Shape.count"]
+  assert count.has_body is True
+  # §4.3: coordinates = definition, decl_coordinates = header decl.
+  assert count.decl_coordinates == ("geometry/shape.hpp", 7, 7)
+  assert count.relative_path == "geometry/shape.cpp"
+  area = merged["geometry::Shape.area"]
+  assert area.decl_coordinates == ("geometry/shape.hpp", 8, 8)
+
+
+def test_merge_keeps_unpaired_declaration():
+  header = CppAdapter().extract_file(
+      "a.hpp",
+      "class A {\n  int never_defined();\n};\n",
+  )
+  merged = merge_header_and_impl([header])
+  assert len(merged) == 2  # class + dangling decl (kept, not dropped)
+  dangling = next(s for s in merged if s.qualified_name == "A.never_defined")
+  assert dangling.has_body is False
+  assert dangling.decl_coordinates is None
+
+
+def test_merge_is_order_independent():
+  header = CppAdapter().extract_file("a.hpp", "class A {\n  int m();\n};\n")
+  impl = CppAdapter().extract_file("a.cpp", "int A::m() { return 1; }\n")
+  forward = merge_header_and_impl([header, impl])
+  backward = merge_header_and_impl([impl, header])
+  assert {
+      s.qualified_name: s.decl_coordinates for s in forward
+  } == {
+      s.qualified_name: s.decl_coordinates for s in backward
+  }

@@ -11,7 +11,11 @@ import json
 from collections import namedtuple
 
 __all__ = [
+    "CallEdge",
+    "DynamicCall",
+    "ExtractedSymbol",
     "InstallSpec",
+    "ModuleImports",
     "PackageRecord",
     "SourceCoordinate",
     "SymbolMetadata",
@@ -25,6 +29,14 @@ def _freeze_jsonish(value):
   if isinstance(value, (list, tuple)):
     return tuple(_freeze_jsonish(v) for v in value)
   return value
+
+
+def _require_tuple_span(name, value):
+  """Validate a ``(relative_path, start_line, end_line)`` triple (§4.3)."""
+  if (not isinstance(value, tuple) or len(value) != 3 or
+      not isinstance(value[0], str) or not isinstance(value[1], int) or
+      not isinstance(value[2], int) or value[1] < 1 or value[2] < value[1]):
+    raise TypeError(f"{name} must be a (str, int, int) 1-based span tuple")
 
 
 def _validate_string_list(name, value):
@@ -228,7 +240,7 @@ class SourceCoordinate(SourceCoordinateBase):
 class SymbolMetadata(SymbolMetadataBase):
   """The core searchable unit stored in the index (§4.4)."""
 
-  KINDS = ("function", "method", "class")
+  KINDS = ("function", "method", "class", "struct")
 
   def __new__(
       cls,
@@ -294,6 +306,332 @@ class SymbolMetadata(SymbolMetadataBase):
     if isinstance(spec, dict):
       raw["install_spec"] = InstallSpec.from_dict(spec)
     return cls(**raw)
+
+
+CallEdgeBase = namedtuple(
+    "CallEdgeBase",
+    [
+        "receiver",
+        "callee_name",
+        "call_kind",
+        "resolved_target",
+    ],
+)
+CallEdgeBase.__new__.__defaults__ = ("", None)
+
+
+class CallEdge(CallEdgeBase):
+  """One syntactic call site discovered in a symbol body (§5.4.3).
+
+  This is *evidence*, not a graph edge: `resolved_target` is only set when
+  the callee was statically resolved to a symbol in the same package at
+  extraction time. Unresolved edges are deliberately kept (with
+  ``resolved_target=None``) so the Phase 3 import-resolution gate can see
+  the intent; the dependency graph must never turn them into edges, since
+  false edges would poison ``dependency_tree_hash`` and SCC collapse.
+
+  Attributes:
+    receiver: Source text of the receiver expression ("" for a bare call).
+    callee_name: Unqualified callee identifier, e.g. ``helper`` in
+      ``mod.helper()``; for ``Class::method`` in C++ it is ``method``.
+    call_kind: One of ``plain`` (bare name), ``self``, ``class``,
+      ``attribute`` (``obj.method()``), ``namespace`` (``ns::f()``).
+    resolved_target: ``symbol_id`` of the resolved symbol, or None.
+  """
+
+  CALL_KINDS = (
+      "plain",
+      "self",
+      "class",
+      "attribute",
+      "namespace",
+  )
+
+  def __new__(cls, callee_name, call_kind, receiver="", resolved_target=None):
+    if call_kind not in cls.CALL_KINDS:
+      raise ValueError(f"CallEdge.call_kind must be one of {cls.CALL_KINDS!r}")
+    _require_type("callee_name", callee_name, str)
+    _require_type("receiver", receiver, str, allow_none=True)
+    return super().__new__(
+        cls,
+        receiver=receiver,
+        callee_name=callee_name,
+        call_kind=call_kind,
+        resolved_target=resolved_target,
+    )
+
+  def to_dict(self):
+    return dict(self._asdict())
+
+  @classmethod
+  def from_dict(cls, raw):
+    if not isinstance(raw, dict):
+      raise TypeError("CallEdge.from_dict expects a dict")
+    return cls(**raw)
+
+
+DynamicCallBase = namedtuple(
+    "DynamicCallBase",
+    [
+        "receiver_expr",
+        "method_name",
+        "candidate_symbol_ids",
+    ],
+)
+DynamicCallBase.__new__.__defaults__ = ((),)
+
+
+class DynamicCall(DynamicCallBase):
+  """A dynamic dispatch site with no statically resolvable target (§5.4.3).
+
+  Typical shape: ``self._strategy.run()`` where ``_strategy`` is set from
+  several possible types. These records never become graph edges; they are
+  stored so the summarization prompt can mention plausible candidates
+  (``candidate_symbol_ids``), resolved later from intra-package symbols.
+
+  Attributes:
+    receiver_expr: Full receiver source text (e.g. ``self._strategy``).
+    method_name: Method invoked on the receiver.
+    candidate_symbol_ids: Symbol ids plausible as dispatch targets, or () if
+      the extractor could not bound the set.
+  """
+
+  def __new__(cls, receiver_expr, method_name, candidate_symbol_ids=()):
+    _require_type("receiver_expr", receiver_expr, str)
+    _require_type("method_name", method_name, str)
+    ids = _validate_string_list("candidate_symbol_ids", list(candidate_symbol_ids))
+    return super().__new__(
+        cls,
+        receiver_expr=receiver_expr,
+        method_name=method_name,
+        candidate_symbol_ids=tuple(sorted(ids)),
+    )
+
+  def to_dict(self):
+    raw = dict(self._asdict())
+    raw["candidate_symbol_ids"] = list(raw["candidate_symbol_ids"])
+    return raw
+
+  @classmethod
+  def from_dict(cls, raw):
+    if not isinstance(raw, dict):
+      raise TypeError("DynamicCall.from_dict expects a dict")
+    return cls(**raw)
+
+
+ModuleImportsBase = namedtuple(
+    "ModuleImportsBase",
+    [
+        "python",
+        "cpp_system",
+        "cpp_local",
+    ],
+)
+ModuleImportsBase.__new__.__defaults__ = ((), (), ())
+
+
+class ModuleImports(ModuleImportsBase):
+  """All imports/includes of exactly one source file (§5.4.2).
+
+  Import data is file-level, not symbol-level: a C++ header/impl merge
+  produces one symbol from two files, so per-symbol imports would be
+  ambiguous. ``ParseResult.module_imports`` keys this record by the
+  package-root-relative file path.
+
+  Attributes:
+    python: Sorted ``import`` / ``from x import y`` roots (``x.y`` form
+      normalized to the dotted root, aliases dropped).
+    cpp_system: Sorted ``#include <...>`` headers (bracket form kept
+      verbatim, e.g. ``<vector>``).
+    cpp_local: Sorted ``#include "..."`` headers (quote form kept verbatim).
+  """
+
+  def __new__(cls, python=(), cpp_system=(), cpp_local=()):
+    return super().__new__(
+        cls,
+        python=tuple(_validate_string_list("python", list(python))),
+        cpp_system=tuple(_validate_string_list("cpp_system", list(cpp_system))),
+        cpp_local=tuple(_validate_string_list("cpp_local", list(cpp_local))),
+    )
+
+  @classmethod
+  def build(cls, python=(), cpp_system=(), cpp_local=()):
+    """Deduplicate and sort; call this instead of the raw constructor."""
+    return cls(
+        python=sorted(set(python)),
+        cpp_system=sorted(set(cpp_system)),
+        cpp_local=sorted(set(cpp_local)),
+    )
+
+  def to_dict(self):
+    return {key: list(value) for key, value in self._asdict().items()}
+
+  @classmethod
+  def from_dict(cls, raw):
+    if not isinstance(raw, dict):
+      raise TypeError("ModuleImports.from_dict expects a dict")
+    return cls(**raw)
+
+
+ExtractedSymbolBase = namedtuple(
+    "ExtractedSymbolBase",
+    [
+        "symbol_id",
+        "kind",
+        "qualified_name",
+        "signature",
+        "relative_path",
+        "start_line",
+        "end_line",
+        "ast_hash",
+        "docstring",
+        "parent_symbol_id",
+        "calls",
+        "dynamic_calls",
+        "keywords",
+        "has_body",
+        "decl_coordinates",
+    ],
+)
+ExtractedSymbolBase.__new__.__defaults__ = (
+    "",
+    None,
+    (),
+    (),
+    (),
+    True,
+    None,
+)
+
+
+class ExtractedSymbol(ExtractedSymbolBase):
+  """A symbol discovered by a LanguageAdapter, pre-IndexStore (§5.3).
+
+  This is the raw material for Phase 3: the indexer assigns summaries,
+  installs specs, and builds the final `SymbolMetadata` records from it.
+  Validation and serialization mirror the other §4 contracts so the same
+  JSON pipeline applies. Sets are stored as sorted tuples to keep
+  `to_dict()` -> `from_dict()` round-trips byte-stable.
+
+  Attributes:
+    symbol_id: Precomputed ``{package_id}::{qualified_name}``.
+    kind: One of ``function``, ``method``, ``class``, ``struct``.
+    qualified_name: Language-appropriate (``mod.fn``, ``Class.method``,
+      ``ns::Class::method``).
+    signature: One-line signature, no body.
+    relative_path: Package-root-relative file of the *definition*.
+    start_line, end_line: 1-based inclusive definition span.
+    ast_hash: Normalized-AST hash (plan §5.3) of the definition subtree.
+    docstring: Extracted doc comment ("" if none).
+    parent_symbol_id: Enclosing class/struct symbol_id for methods.
+    calls: Tuple of `CallEdge` call sites found in the body.
+    dynamic_calls: Tuple of `DynamicCall` dispatch sites.
+    keywords: Decorators / specifiers worth surfacing in summaries, sorted
+      (e.g. ``("@staticmethod",)``, C++ ``("override", "constexpr")``).
+    has_body: False only for C++ body-less declarations (§5.3); the
+      header/impl merge pairs these with their out-of-line definitions.
+    decl_coordinates: ``(relative_path, start_line, end_line)`` of the
+      *declaration* when the definition lives elsewhere (§4.3), else
+      None. Set by the C++ header/impl merge.
+  """
+
+  KINDS = ("function", "method", "class", "struct")
+
+  def __new__(
+      cls,
+      symbol_id,
+      kind,
+      qualified_name,
+      signature,
+      relative_path,
+      start_line,
+      end_line,
+      ast_hash,
+      docstring="",
+      parent_symbol_id=None,
+      calls=(),
+      dynamic_calls=(),
+      keywords=(),
+      has_body=True,
+      decl_coordinates=None,
+  ):
+    if kind not in cls.KINDS:
+      raise ValueError(f"ExtractedSymbol.kind must be one of {cls.KINDS!r}")
+    if kind == "method" and not parent_symbol_id:
+      raise ValueError('kind == "method" requires parent_symbol_id')
+    if kind in ("class", "struct") and parent_symbol_id:
+      raise ValueError('kind in ("class", "struct") forbids parent_symbol_id')
+    _require_type("symbol_id", symbol_id, str)
+    _require_type("qualified_name", qualified_name, str)
+    _require_type("signature", signature, str)
+    _require_type("relative_path", relative_path, str)
+    _require_type("ast_hash", ast_hash, str)
+    _require_type("docstring", docstring, str)
+    for name in ("start_line", "end_line"):
+      _require_type(name, locals()[name], int)
+    if start_line < 1 or end_line < start_line:
+      raise ValueError(f"invalid line range {start_line}..{end_line}")
+    if relative_path.startswith("/") or ".." in relative_path.split("/"):
+      raise ValueError("relative_path must be package-root-relative")
+    for edge in calls:
+      _require_type("calls[*]", edge, CallEdge)
+    for call in dynamic_calls:
+      _require_type("dynamic_calls[*]", call, DynamicCall)
+    # tuple() over the already-validated lists/tuples; item types were checked
+    # individually above so the tuple copy cannot smuggle in a wrong type.
+    if decl_coordinates is not None:
+      _require_tuple_span("decl_coordinates", decl_coordinates)
+    if not has_body and kind not in ("method", "function"):
+      raise ValueError("has_body=False is only meaningful for methods/functions")
+    return super().__new__(
+        cls,
+        symbol_id=symbol_id,
+        kind=kind,
+        qualified_name=qualified_name,
+        signature=signature,
+        relative_path=relative_path,
+        start_line=start_line,
+        end_line=end_line,
+        ast_hash=ast_hash,
+        docstring=docstring,
+        parent_symbol_id=parent_symbol_id,
+        calls=tuple(calls),
+        dynamic_calls=tuple(dynamic_calls),
+        keywords=tuple(sorted(_validate_string_list("keywords", list(keywords)))),
+        has_body=bool(has_body),
+        decl_coordinates=decl_coordinates,
+    )
+
+  @staticmethod
+  def make_symbol_id(package_id, qualified_name):
+    """Same scheme as `SymbolMetadata.make_symbol_id`; adapters prefill it."""
+    return f"{package_id}::{qualified_name}"
+
+  def to_dict(self):
+    raw = dict(self._asdict())
+    raw["calls"] = [edge.to_dict() for edge in raw["calls"]]
+    raw["dynamic_calls"] = [call.to_dict() for call in raw["dynamic_calls"]]
+    raw["keywords"] = list(raw["keywords"])
+    if raw["decl_coordinates"] is not None:
+      raw["decl_coordinates"] = list(raw["decl_coordinates"])
+    return raw
+
+  @classmethod
+  def from_dict(cls, raw):
+    if not isinstance(raw, dict):
+      raise TypeError("ExtractedSymbol.from_dict expects a dict")
+    raw = dict(raw)
+    raw["calls"] = [CallEdge.from_dict(edge) for edge in raw.get("calls", [])]
+    raw["dynamic_calls"] = [
+        DynamicCall.from_dict(call) for call in raw.get("dynamic_calls", [])
+    ]
+    if raw.get("decl_coordinates") is not None:
+      raw["decl_coordinates"] = tuple(raw["decl_coordinates"])
+    return cls(**raw)
+
+  def _replace_cooked(self, **kwargs):
+    """`_replace` re-runs the cooked `__new__`, preserving validation."""
+    return type(self)(**{**self._asdict(), **kwargs})
 
 
 def content_digest(parts):
