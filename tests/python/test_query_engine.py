@@ -1,0 +1,294 @@
+"""Tests for `search_library` (query/engine.py).
+
+FakeLLM scripts every LLM stage (rewrite, rerank) including failures;
+the store is the real SQLite backend seeded via public upserts. Tests
+use only the public `SearchEngine.search` API.
+"""
+
+import json
+
+import pytest
+
+from ai_librarian.config import load_config
+from ai_librarian.llm.gateway import LLMGateway
+from ai_librarian.llm.transport import FakeLLM
+from ai_librarian.models import PackageRecord, SourceCoordinate, SymbolMetadata
+from ai_librarian.query.engine import SearchEngine, _reciprocal_rank_fusion
+from ai_librarian.storage.sqlite_store import SQLiteIndexStore
+
+_SUMMARY = {
+    "summary": "s",
+    "parameters_desc": {},
+    "returns_desc": "r",
+    "keywords": ["kw"],
+}
+
+
+def _query_gateway(transport, model="m1"):
+  config = load_config(environ={},
+                       overrides={
+                           "llm": {
+                               "indexer_llm": {
+                                   "model": model
+                               },
+                               "query_llm": {
+                                   "model": model
+                               },
+                           }
+                       })
+  profile = config.llm_profile("query_llm")
+  profile.embedding["dimension"] = FakeLLM.FAKE_DIM
+  return LLMGateway(profile, transports=[transport])
+
+
+def _package(package_id="", name="pkg", version="v1", language="python"):
+  return PackageRecord(package_id=package_id,
+                       name=name,
+                       version=version,
+                       language=language,
+                       origin_type="local",
+                       root_folder_name=name)
+
+
+def _symbol(name, summary, signature="def f(): ...", rel_path="mod.py", keywords=()):
+  return SymbolMetadata(
+      symbol_id=SymbolMetadata.make_symbol_id("", name),
+      package_id="",
+      kind="function",
+      qualified_name=name,
+      signature=signature,
+      summary=summary,
+      parameters_desc={},
+      coordinates=SourceCoordinate(package_id="",
+                                   version="v1",
+                                   relative_path=rel_path,
+                                   start_line=1,
+                                   end_line=10,
+                                   ast_hash=f"ast-{name}"),
+  )
+
+
+def _seed(store, entries):
+  """Seed symbols + a package through public upsert APIs."""
+  store.upsert_package(_package())
+  for entry in entries:
+    name = entry["name"]
+    store.upsert_symbol(
+        _symbol(name,
+                entry["summary"],
+                signature=entry.get("signature", "def f(): ..."),
+                rel_path=entry.get("relative_path", "mod.py"),
+                keywords=entry.get("keywords", ())),
+        embedding=[0.0] * FakeLLM.FAKE_DIM,
+    )
+
+
+def _rewrite_payload(lexical="load parquet rows",
+                     semantic="read tabular files from disk"):
+  """Scripted QUERY_REWRITE response."""
+  return json.dumps({
+      "lexical": lexical,
+      "semantic": semantic,
+      "keywords": ["parquet"],
+  })
+
+
+# ---------------------------------------------------------------------------
+# Reciprocal Rank Fusion
+# ---------------------------------------------------------------------------
+
+
+def test_rrf_ranks_intersection_first():
+  fused = _reciprocal_rank_fusion([["a", "b", "c"], ["b", "a", "d"]])
+  ids = [sid for sid, _ in fused]
+  # a and b appear in both lists; a is first in the first list.
+  assert ids[0] == "a"
+  assert ids[1] == "b"
+  # c and d are single-channel; c's channel rank beats d's.
+  assert ids[-1] == "d"
+  assert "c" in ids
+
+
+def test_rrf_tie_breaks_stably():
+  # Identical channel ranks -> identical scores; ties must break
+  # deterministically (first-seen order), not by dict luck.
+  fused = _reciprocal_rank_fusion([["x", "y"], ["y", "x"]])
+  scores = [s for _, s in fused]
+  assert scores[0] == scores[1]
+  assert len({s for _, s in fused}) == 1
+
+
+# ---------------------------------------------------------------------------
+# SearchEngine
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def store(tmp_path):
+  s = SQLiteIndexStore(uri=str(tmp_path / "index.db"),
+                       embedding_dimension=FakeLLM.FAKE_DIM)
+  yield s
+  s.close()
+
+
+def test_search_without_llm_uses_raw_query_on_both_channels(store):
+  _seed(store, [
+      {
+          "name": "load_parquet",
+          "summary": "Load rows from a parquet file.",
+          "signature": "def load_parquet(path): ...",
+          "keywords": ("parquet", "load"),
+      },
+  ])
+  engine = SearchEngine(store, gateway=None)
+  results = engine.search("load parquet rows", rewrite=False)
+  assert results, "raw lexical query should hit the seeded summary"
+  assert results[0]["qualified_name"] == "load_parquet"
+  assert results[0]["package_name"] == "pkg"
+  # Agent-lean shape: no source text in results.
+  assert "source_text" not in results[0]
+
+
+def test_search_rewrites_via_llm(store):
+  transport = FakeLLM(model="m1")
+  gateway = _query_gateway(transport)
+  _seed(store, [
+      {
+          "name": "read_table",
+          "summary": "Read tabular data into a dataframe.",
+          "signature": "def read_table(path): ...",
+          "keywords": ("dataframe",),
+      },
+  ])
+  # One scripted rewrite; rerank is skipped (single candidate), so
+  # exactly one LLM invocation must happen.
+  transport.queue("m1", _rewrite_payload(lexical="read table parquet"))
+  engine = SearchEngine(store, gateway)
+  results = engine.search("how do I load parquet", rewrite=True, rerank=False)
+  assert len(transport.invocations) == 1
+  assert results[0]["qualified_name"] == "read_table"
+
+
+def test_search_rewrite_failure_degrades_to_raw(store):
+  transport = FakeLLM(model="m1")
+  gateway = _query_gateway(transport)
+  _seed(store, [
+      {
+          "name": "load_parquet",
+          "summary": "Load rows from a parquet file.",
+          "signature": "def load_parquet(path): ...",
+          "keywords": ("parquet",),
+      },
+  ])
+  # Every scripted response fails validation -> GatewayError -> the
+  # engine must fall back to the raw query instead of raising.
+  for _ in range(3):
+    transport.queue("m1", json.dumps({"wrong": "shape"}))
+  engine = SearchEngine(store, gateway)
+  results = engine.search("load parquet rows", rewrite=True, rerank=False)
+  assert results[0]["qualified_name"] == "load_parquet"
+
+
+def test_search_rerank_reorders_candidates(store):
+  transport = FakeLLM(model="m1")
+  gateway = _query_gateway(transport)
+  _seed(store, [
+      {
+          "name": "alpha_parse",
+          "summary": "Parse text into tokens for the alpha module.",
+          "signature": "def alpha_parse(text): ...",
+          "keywords": ("parse",),
+      },
+      {
+          "name": "beta_render",
+          "summary": "Render parsed tokens to the screen.",
+          "signature": "def beta_render(tokens): ...",
+          "keywords": ("render",),
+      },
+      {
+          "name": "alpha_cleanup",
+          "summary": "Clean up alpha parse leftovers.",
+          "signature": "def alpha_cleanup(): ...",
+          "keywords": ("parse",),
+      },
+  ])
+  # Fusion puts the two lexical hits above the vector-only hit; the
+  # scripted rerank flips the order entirely.
+  transport.queue("m1", _rewrite_payload())
+  transport.queue(
+      "m1",
+      json.dumps({"ranking": ["::alpha_cleanup", "::alpha_parse", "::beta_render"]}))
+  engine = SearchEngine(store, gateway)
+  results = engine.search("parse text", limit=3, rewrite=True, rerank=True)
+  assert [r["qualified_name"] for r in results
+         ] == ["alpha_cleanup", "alpha_parse", "beta_render"]
+
+
+def test_search_rerank_failure_keeps_fused_order(store):
+  transport = FakeLLM(model="m1")
+  gateway = _query_gateway(transport)
+  _seed(store, [
+      {
+          "name": "alpha_parse",
+          "summary": "Parse text into tokens for the alpha module.",
+          "signature": "def alpha_parse(text): ...",
+          "keywords": ("parse",),
+      },
+      {
+          "name": "beta_render",
+          "summary": "Render parsed tokens to the screen.",
+          "signature": "def beta_render(tokens): ...",
+          "keywords": ("render",),
+      },
+      {
+          "name": "alpha_cleanup",
+          "summary": "Clean up alpha parse leftovers.",
+          "signature": "def alpha_cleanup(): ...",
+          "keywords": ("parse",),
+      },
+  ])
+  transport.queue("m1", _rewrite_payload())
+  # Every rerank response fails validation -> fused order is kept.
+  for _ in range(3):
+    transport.queue("m1", json.dumps({"ranking": "not-a-list"}))
+  engine = SearchEngine(store, gateway)
+  results = engine.search("parse text", limit=3, rewrite=True, rerank=True)
+  names = [r["qualified_name"] for r in results]
+  assert names != ["alpha_cleanup", "alpha_parse",
+                   "beta_render"], "fused order must survive a failed rerank"
+  assert set(names) == {"alpha_parse", "beta_render", "alpha_cleanup"}
+
+
+def test_search_limit_is_respected(store):
+  _seed(store, [
+      {
+          "name": "alpha_parse",
+          "summary": "Parse text into tokens for the alpha module.",
+          "keywords": ("parse",),
+      },
+      {
+          "name": "beta_render",
+          "summary": "Render parsed tokens to the screen.",
+          "keywords": ("render",),
+      },
+      {
+          "name": "alpha_cleanup",
+          "summary": "Clean up alpha parse leftovers.",
+          "keywords": ("parse",),
+      },
+  ])
+  engine = SearchEngine(store, gateway=None)
+  results = engine.search("parse render tokens", limit=2, rewrite=False)
+  assert len(results) == 2
+
+
+def test_search_empty_index_is_a_clean_error(store):
+  engine = SearchEngine(store, gateway=None)
+  with pytest.raises(LookupError, match="index is empty"):
+    engine.search("anything")
+
+
+def test_search_rejects_empty_query(store):
+  engine = SearchEngine(store, gateway=None)
+  with pytest.raises(ValueError, match="non-empty"):
+    engine.search("   ")
