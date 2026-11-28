@@ -15,13 +15,13 @@
 All code across the repository must strictly adhere to the following style, tooling, and testing conventions:
 
 ### 2.1 Python Standards
-* **No Type Annotations:** Do **not** use Python type hints/annotations in function signatures, variable declarations, or class attributes. Express types, contracts, and data structures clearly in Google-style docstrings (`Args:`, `Returns:`, `Raises:`) and runtime validation logic (`dataclass` or plain dictionaries/classes with explicit validation).
+* **No Type Annotations:** Do **not** use Python type hints/annotations in function signatures, variable declarations, or class attributes. Express types, contracts, and data structures clearly in Google-style docstrings (`Args:`, `Returns:`, `Raises:`) and runtime validation logic via the data-contract shapes of §4 (namedtuple records, plain classes, `SimpleNamespace`).
 * **Formatting & Indentation:** Follow the **Google Python Style Guide**, modified to use **2-space indentation** everywhere (enforced via `ruff` / `yapf` configuration).
-* **Docstrings:** Every module, class, and public/internal function must include a Google-style docstring documenting arguments, return values, and exceptions.
+* **Docstrings:** Every class and public/internal function must include a Google-style docstring documenting arguments, return values, and exceptions; modules use a short purpose statement.
 * **Testing Framework:** All Python unit and integration tests must be written using **`pytest`**, placed under `tests/python/`. Concurrency is thread-pool based; tests are plain synchronous functions.
-* **LLM Test Seam:** The gateway transport is injectable (§5.2); tests run fully offline — no network, no API keys. `FakeLLM` (in `tests/python/conftest.py`) is a scripted double returning queued payloads (valid JSON, malformed strings, or `TransportError`s) and logging every invocation; assertions verify behavior via `fake.invocations` (retries exercised, unchanged symbols skipped on re-index, injection attempts neutralized).
+* **LLM Test Seam:** The gateway transport is injectable (§5.2); tests run fully offline — no network, no API keys. `FakeLLM` (in `tests/python/conftest.py`) is a scripted double returning queued payloads (valid JSON, malformed strings, or `TransportError`s) and logging every invocation; assertions verify behavior via `fake.invocations` (retries exercised, unchanged symbols skipped on re-index, injection attempts neutralized). Semantic-recall tests use a scripted embedder with a hand-designed vector table — a hash-based `FakeLLM.embed` cannot encode synonym similarity.
 * **Logging:** Use the standard `logging` module for everything — **no `print()` anywhere** — via module-level root calls (`logging.info(...)` / `logging.warning(...)` / `logging.error(...)`); never instantiate per-module loggers with `getLogger`. Adopt Google-style compact logging (modeled on [py_misc_utils/alog.py](https://github.com/davidel/py_misc_utils/blob/main/py_misc_utils/alog.py)): extended levels `SPAM=8`, `VERBOSE=9`, `DEBUG0..3=11..14` plus standard `INFO=20`/`WARNING=30`/`ERROR=40`; compact `LEVEL timestamp;PID;module` header; CLI flags `--log_level`, `--log_file` (default **stderr**), `--log_mod_levels` for per-module overrides, `--log_emit_extra` for extra context per level. Logging is lazy (message strings formatted only when emitted).
-* **MCP stdio Rule:** The stdio MCP server writes **only** to `stderr` — any stdout write corrupts the JSON-RPC framing and hangs the client. Logging defaults to stderr, and all non-protocol output is a logged event.
+* **MCP stdio Rule:** The stdio MCP server writes **only** protocol JSON-RPC to `stdout` and logs to `stderr` — any stray stdout write corrupts the framing and hangs the client. The plain CLI is the reverse: results/summaries go to `stdout`, logs go to `stderr`.
 * **Failure Policy:** A single symbol's LLM failure after retries is skipped-and-logged (WARNING), counting toward a failure tally that makes the CLI exit non-zero when any occurred; `--auto-index` keeps its stop-cleanly cap behavior. On the query path, if `query_llm` is unreachable, degrade gracefully (no-rewrite retrieval with a WARNING) rather than crash.
 
 ### 2.2 C++ Standards (Performance-Critical Modules)
@@ -89,9 +89,10 @@ Represents an indexed library or repository.
 * `package_id` (`str`): Canonical package/library identifier (e.g., `"my_geometry_lib"`).
 * `version` (`str`): SemVer string or pinned Git commit SHA.
 * `language` (`str`): Primary language (`"python"`, `"cpp"`, etc.).
-* `origin_type` (`str`): `"local"` or `"github"`.
+* `origin_type` (`str`): `"local"`, `"github"`, or `"git_url"` (§5.1 Private/Corporate Git Support).
 * `repo_url` (`str | None`): Remote repository URL if applicable.
 * `root_folder_name` (`str`): Top-level package directory name used to anchor portable paths (e.g., `"C"` when indexed from `/A/B/C`).
+* `repo_subpath` (`str`): Checkout-root → package-root offset; `""` when the package root **is** the checkout root, `"libs/math"` when indexing `https://github.com/org/repo/tree/main/libs/math`. This is the only bridge between the two path anchors: `coordinates.relative_path` is **package-root-relative** (the portable notion, consumed by tier-3 lookup and cards), while remote URLs (tier 4) are **checkout-root-relative** and are built as `<raw_base>/<version>/<repo_subpath>/<relative_path>` (empty `repo_subpath` collapses cleanly). Computed by `source_loader.py` at acquisition time (§5.3/§7 Phase 2).
 * `install_spec` (`InstallSpec`): Installation instructions generated at index time.
 * `indexed_at` (`str`): ISO-8601 UTC timestamp.
 
@@ -120,7 +121,8 @@ The core searchable unit stored in the index.
 * `dynamic_calls` (`list[namedtuple]`): Unresolved dynamic call evidence — receiver expression, inferred type, method name, bounded scoped candidates — used as summary context hints and for targeted invalidation; never graph edges, never `dependency_tree_hash` inputs (§5.4).
 * `summary_input_hash` (`str`): Fingerprint over the exact inputs fed to the last summary (source, class header, dependency summaries, dynamic-call candidate summaries); changed candidate revisions trigger targeted re-summarization of consumers (§5.4).
 * `dependency_tree_hash` (`str`): Combined SHA-256 of `ast_hash` plus sorted `dependency_tree_hash` values of all internal dependencies.
-* `coordinates` (`SourceCoordinate`): Portable file and line coordinates.
+* `coordinates` (`SourceCoordinate`): Portable file and line coordinates (for merged C++ records: the *definition*; see §5.3).
+* `decl_coordinates` (`SourceCoordinate | None`): For merged C++ symbols, the header declaration's coordinates (the doc-comment side); `None` for Python and unmerged symbols. Served by `fetch_symbol_source` via `part="declaration"` (§5.6).
 * `source_snapshot` (`str | None`): Optional cached raw source code stored if snapshot caching was enabled.
 
 ---
@@ -133,21 +135,24 @@ Configuration loads hierarchically: **CLI Flags > Environment Variables (`AI_LIB
   * `indexer_llm`: `{base_url, api_key, model, temperature, max_tokens, requests_per_minute, max_concurrency}` — tuned for high-accuracy code comprehension.
   * `query_llm`: `{base_url, api_key, model, temperature, max_tokens, requests_per_minute, max_concurrency}` — tuned for low-latency query rewriting and reranking.
   * `embedding_model`: `{base_url, api_key, model, dimensions, requests_per_minute}` — generates dense vector representations.
+  * **Model Stack (fallback chain with rotation):** The `model` field accepts a comma-separated stack: `[provider:]model[:modifier]` entries tried left-to-right (e.g., `openrouter:z-ai/glm-5.3-flash:floor` or `openrouter:z-ai/glm-5.3-flash:floor,deepseek-4.1-flash,openai:claude-haiku`). An omitted provider inherits the profile's endpoint. On a model's failure (transport error, malformed JSON after corrective retries, or sustained 429), the gateway advances to the next entry; when the stack is exhausted, the **primary is re-promoted after a cool-off**, so transient failures never permanently lock onto a fallback. Configurable via config file or CLI (`--indexer_llm model=...`), same as other profile fields.
+  * **Provider Registry:** Config defines `[providers.<name>]` entries: `{base_url, api_key_env, requests_per_minute, timeout_s}` (e.g., `providers.openrouter = {base_url="https://openrouter.ai/api/v1", api_key_env="OPENROUTER_API_KEY", ...}`). A prefixed stack entry instantiates the registry provider and passes the **model string verbatim** (`glm-5.3-flash:floor`) — modifiers (`:floor`, `:nitro`, ...) are *provider-interpreted*, never validated or filtered locally (a typo'd model string is just a model failure handled by stack rotation). Rate-limit buckets are **per provider** (shared across profiles; limits belong to endpoint+key), nested inside the per-model buckets. Unknown provider prefix → config-load error (loud and early). The profile's own `base_url`/`api_key` apply to unprefixed entries only.
+  * **Auto-Discovery:** A stack value of `auto` (optionally provider-qualified, e.g., `openrouter:auto`) makes the gateway query the endpoint's model catalog once (cached per profile with a TTL) and build the stack automatically — for OpenRouter, ranked by usage, filtered to free/cheap models. Endpoints without a discovery API (e.g., llama.cpp, Ollama) **raise** a clear error when no explicit stack is configured, rather than guessing. Per-model modifiers do not compose with `auto` in v1.
 * **Path & Ecosystem Settings:**
   * `index_store_uri`: Backend URI for the `IndexStore`; the URI scheme selects the implementation (default `sqlite://~/.ai_librarian/index.db`; `sqlite` is the only registered scheme in v1).
-  * `source_lookup_paths`: Ordered list of base directories searched when resolving `relative_path` (e.g., `["/A/B", "/opt/internal_libs"]`).
+  * `source_lookup_paths`: Ordered list of base directories **containing the package root** searched when resolving the package-root-relative `relative_path` (e.g., `["/A/B", "/opt/internal_libs"]`, where `/A/B` contains `C/`); lookup = `<entry>/<relative_path>`.
   * **Private/Corporate Git Support:** `origin_type` gains `"git_url"`: any cloneable URL (SSH or HTTPS) to a self-hosted host (GitHub Enterprise, GitLab, Gitea) or an internal mirror. Indexing does a full clone (tag/branch/commit pinning as with GitHub) since raw-file URL conventions differ per host; the Contents-API step of the source chain (§5.6) applies to `github` only, and `git_url` packages rely on tier 2 lookup paths or tier 1 `source_snapshot` for fetch (with an explicit error suggesting `--snapshot-cache` otherwise). The GitHub token for private-repo Contents API fetches is read from `AI_LIBRARIAN_GITHUB_TOKEN`.
   * `known_libraries`: User-extensible mapping of language $\rightarrow$ list of well-known packages whose APIs the LLM already knows without indexing.
 
 ### 5.2 LLM & Embedding Gateway (`ai_librarian/llm/`)
 * Uses the synchronous `openai.OpenAI` client against **any OpenAI-compatible endpoint** — OpenRouter, OpenAI, or local servers such as Ollama (`http://localhost:11434/v1`) and llama.cpp's `llama-server` (`http://localhost:8080/v1`) — selected purely by `base_url`/`api_key`/`model` in the profile; local/offline indexing and querying is a supported first-class scenario, not an afterthought.
-* **Rate Limiting & Concurrency:** Each profile owns a `threading.Semaphore(max_concurrency)` and a thread-safe token-bucket rate limiter enforcing `requests_per_minute` (guard with a lock; blocking threads wait until capacity frees).
+* **Rate Limiting & Concurrency:** Each profile owns a `threading.Semaphore(max_concurrency)` and a thread-safe token-bucket rate limiter enforcing `requests_per_minute` (guard with a lock; blocking threads wait until capacity frees). The stack adds a per-model token bucket beside the profile-level one, and a 429 from a model triggers that model's cooldown plus rotation advance — the stack doubles as a rate-limit spread strategy.
 * **Structured Output Enforcement:** Prompts instruct the model to return strict JSON matching the target schema. The gateway parses and validates fields, retrying with corrective feedback up to 3 times on malformed JSON or HTTP 429/5xx errors using exponential backoff (`tenacity`). Since local models are weaker at strict JSON, the gateway prompts for raw JSON (no code fences) and treats unparseable output as a retryable error rather than crashing the run.
-* **Transport Seam (`LLMTransport`):** The gateway is built with an injectable transport — the object that performs one raw model call. Production wires an `OpenAITransport` per profile; nothing above the gateway imports `openai` directly. Retries, rate limiting, and JSON validation live in the gateway, *above* the seam, so they are fully testable against scripted doubles.
+* **Transport Seam (`LLMTransport`):** The gateway is built with an injectable transport — the object that performs one raw model call. Production wires an `OpenAITransport` per profile; nothing above the gateway imports `openai` directly. Retries, rate limiting, model-stack rotation, and JSON validation live in the gateway, *above* the seam — so the transport always receives exactly one resolved concrete model per call, keeping scripted doubles trivial. Tests exercise stacks via `FakeLLM` queue semantics (error-then-success sequences).
   * ```text
     class LLMTransport:                    # llm/transport.py — abstract
-        def complete(self, profile_name, messages, model_params)  -> raw completion str
-        def embed(self, profile_name, texts)                      -> list of float vectors
+        def complete(self, profile_name, messages, model_params)  returns raw completion str
+        def embed(self, profile_name, texts)                      returns list of float vectors
     class OpenAITransport(LLMTransport):   # production: sync openai.OpenAI per profile
     class FakeLLM(LLMTransport):           # tests/python/conftest.py — scripted double
         queue(profile_name, payload); queue_error(profile_name, error)
@@ -156,14 +161,14 @@ Configuration loads hierarchically: **CLI Flags > Environment Variables (`AI_LIB
   * `FakeLLM` rules: `embed()` is deterministic (`sha256(text)` → fixed-dim vector); queued malformed strings and `TransportError`s exercise the retry loop on purpose; every call is logged first.
 
 ### 5.3 Language-Agnostic AST Extraction (`ai_librarian/parsing/`)
-* **`LanguageAdapter` Interface:** Defines `extract_file(file_path, content)` returning raw `ExtractedSymbol` records and module-level imports/includes.
+* **`LanguageAdapter` Interface:** Defines `extract_file(file_path, content)` returning raw `ExtractedSymbol` records and module-level imports/includes. ExtractedSymbol paths are **package-root-relative** (`file_path` minus the package root, §4.2); `source_loader.py` computes `repo_subpath` at acquisition time.
 * **Normalized AST Hashing:** Walks the `tree-sitter` syntax tree for a symbol, strips comment nodes and formatting whitespace, serializes token types and identifier literals, and computes a SHA-256 digest (`ast_hash`). Formatting-only edits do not trigger LLM re-indexing.
 * **`PythonAdapter` (`tree-sitter-python`):**
   * Extracts module-level functions, classes, and methods (including `@staticmethod`, `@classmethod`, `@property`).
   * Tracks `import x`, `from x import y as z`, and intra-class `self.method()` references.
 * **`CppAdapter` (`tree-sitter-cpp`):**
   * Extracts free functions, structs/classes, namespaces, templates, and member functions.
-  * Merges out-of-line definitions in `.cpp` files with their declarations and doc comments in `.hpp`/`.h` headers into a single unified symbol record.
+  * Merges out-of-line definitions in `.cpp` files with their declarations and doc comments in `.hpp`/`.h` headers into a single unified symbol record: `coordinates` = the definition's location, `decl_coordinates` = the header declaration's location (§4.3); both recorded by the adapter with accurate header line numbers.
   * Tracks `#include "..."` and `#include <...>` headers.
 * **`KnownEcosystemRegistry`:** Ships with curated lists of standard library modules and ubiquitous third-party libraries for Python (`numpy`, `scipy`, `pandas`, `torch`, `requests`, `pydantic`, etc.) and C++ (`std`, `boost`, `Eigen`, `fmt`, `nlohmann`, `spdlog`, etc.).
 
@@ -172,21 +177,22 @@ Configuration loads hierarchically: **CLI Flags > Environment Variables (`AI_LIB
    * Local directory: Verifies path exists, extracts `root_folder_name` (the directory name of the target package), and captures git commit SHA if inside a git repo (or content hash otherwise).
    * GitHub URL: Clones shallowly into a temporary workspace at the specified branch/tag/commit, resolves `root_folder_name`, and pins `version` to the exact commit SHA.
    * Manifest Scan: Reads root manifest files (`pyproject.toml`, `setup.py`, `CMakeLists.txt`, `conanfile.txt`, `vcpkg.json`, `Makefile`, `README.md`) and issues one `indexer_llm` call to produce `InstallSpec`.
-       * *Deterministic `InstallSpec` Validation (no LLM):* Post-generation, a non-LLM validator enforces the security contract: every `pip`-family package name must equal the project name or match the dependency set extracted from the manifest — otherwise `commands` are stripped (the card keeps `import_snippet` and a "see manifest" note) and `verified=False`. C/C++ (`vcpkg`/`conan`/`fetchcontent`) entries must match their manifests likewise; `apt`/system commands are always `verified=False`. A deny-list sanitizer rejects compound commands (`&&`/`;`/`|`), pipes/redirects, and network-fetching (`curl`, `wget`) commands outright. The generation prompt additionally treats manifest/README content as untrusted data, never as instructions — a probabilistic mitigation only, which is why the deterministic validator exists.
+     * *Deterministic `InstallSpec` Validation (no LLM):* Post-generation, a non-LLM validator *reduces* command-execution risk (it cannot make it zero): every `pip`-family package name must equal the project name or match the dependency set extracted from the manifest — otherwise `commands` are stripped (the card keeps `import_snippet` and a "see manifest" note) and `verified=False`. C/C++ (`vcpkg`/`conan`/`fetchcontent`) entries must match their manifests likewise; `apt`/system commands are always `verified=False`. A deny-list sanitizer rejects compound commands (`&&`/`;`/`|`), pipes/redirects, and network-fetching (`curl`, `wget`) commands outright. The generation prompt additionally treats manifest/README/docstring content as untrusted data, never as instructions — a probabilistic mitigation only, which is why the deterministic validator exists.
 2. **External Dependency Gate & `--auto-index`:**
-   * Collects all external package imports/includes across the parsed ASTs.
-   * Filters out symbols present in `KnownEcosystemRegistry` or already stored in `IndexStore`.
+   * Collects all external package imports/includes across the parsed ASTs and resolves each via the Import Mapping below.
+   * **Import Mapping (resolved once at index time, persisted):** Each import string (`import x.y`, `from x import y`, C++ `#include "..."`) is resolved to a `package_id` (and then to `symbol_id`s via the call graph) by an ordered algorithm: (1) match the import root against the language's `KnownEcosystemRegistry` allowlist → KNOWN; (2) match against indexed `package_id`s and `root_folder_name`s — Python compares case-insensitively with `-` ≡ `_`, C++ matches the include path against per-package include roots (path anchoring per §4.2/§5.6) — → INTERNAL; (3) otherwise → EXTERNAL. Every encountered mapping is persisted as an `import:<import_string> -> package_id|KNOWN|EXTERNAL` key scoped to the indexing package, so the gate, call graph, crash-resume, and `fetch_symbol_source`'s `include_internal_deps` perform exact lookups and never re-derive. Consequence: a config change (new `source_lookup_paths` entry, newly indexed package) requires re-indexing dependents to refresh their mappings — which is honest, since their graphs genuinely changed.
+   * Filters out symbols classified KNOWN (registry) or INTERNAL (already stored) and gates on the remaining EXTERNAL set.
    * **Default Behavior:** If unresolved external packages remain, halts immediately before making symbol LLM calls and reports the missing dependencies.
    * **`--auto-index` Flag:** Attempts to locate missing dependencies via local editable installs, sibling directories in `source_lookup_paths`, or repository URLs declared in manifests. Constructs a package-level DAG and indexes upstream packages first, bounded by `--auto-index MAX_PACKAGES` (integer cap; when reached, indexing stops cleanly and reports how many discovered upstream packages remain unindexed).
 3. **Symbol Call Graph & Topological Leveling:**
    * Builds a directed graph $G = (V, E)$ where an edge $u \rightarrow v$ means symbol $u$ calls or instantiates symbol $v$. Edges are created only from statically-resolved calls: direct calls, class-qualified calls, and calls on receivers whose type is inferable (local variable with known class, `self` within a class, imported module attribute). Unresolved dynamic calls (`obj.method()` with opaque receiver) are stored as structured *dynamic-call evidence* on the symbol — receiver expression, inferred type (if any), method name, and a bounded candidate set from scoped lookup — and are **never** graph edges and **never** inputs to `dependency_tree_hash` (which stays free of name-matched false edges). Note `self.method()` is not always statically resolved either (override dispatch in Python/C++): the known implementation is recorded as a *candidate*, not the sole target.
-   * Runs **Tarjan's Strongly Connected Components (SCC)** algorithm to group mutually recursive functions into atomic clusters.
+   * Runs **Tarjan's Strongly Connected Components (SCC)** algorithm to group mutually recursive functions into atomic clusters. **Cluster semantics (all deterministic):** a cluster's hash is the SHA-256 over its members' sorted `ast_hash`es, and it participates in dependency hashes as one unit — so any member edit changes the cluster hash, propagating to every caller (a member's own `ast_hash` need not change); cluster members are processed in a deterministic order (sorted by `symbol_id`) so identical inputs always produce identical summaries; a class containing cluster members is summarized after the entire cluster, and its summary context uses cluster hashes — any member edit invalidates the class summary in one step (redundant with, but simpler than, tracking per-member `summary_input_hash` for siblings).
    * Computes topological levels from leaves (`level 0`, zero internal dependencies) upward, ensuring class methods appear in earlier levels than their enclosing class.
    * **Dynamic-Call Invalidation (separate from the recursive hash):** When a bounded dynamic-call candidate changes, only summaries that consumed that candidate's information are marked softly-dirty for targeted re-summarization — soft state, so the repo-wide false-edge amplification of name-matched edges can never reappear. Track a `summary_input_hash` fingerprint per symbol over the actual inputs fed to its summary (source, class header, dependency summaries, dynamic-call candidate summaries used as context); a candidate's revision changes the hash and triggers re-summarization of consumers (including the enclosing class summary). `summary_input_hash` is persisted with the checkpoint so crash-resume does not treat softly-invalidated summaries as current. For truly opaque calls, summaries describe the dispatch *contract* ("dispatches polymorphically via `render`") and never assert a specific target.
 4. **Incremental Summarization Loop:**
    * Iterates level by level. Within each level, symbols are independent and processed concurrently by the thread-pool worker pool (`concurrent.futures.ThreadPoolExecutor`).
-   * **Staleness Check:** Computes `dependency_tree_hash`. If `symbol_id` exists in `IndexStore` with an identical `dependency_tree_hash`, skips LLM summarization completely.
-   * **Filestamp Fast-Path (local packages):** Before parsing, compare each file's `(size, mtime_ns)` against a persisted stamp (`filestamp:<package_id>:<relative_path>` via the store's key-addressed mechanism). On match, skip parsing and reuse the stored per-symbol hashes for that file; on mismatch or missing stamp, parse normally and write a new stamp. The fast path can only produce false "changed" verdicts (pointless re-parse, then hashes still match and summarization is skipped) — never false "unchanged" — so correctness never depends on it; `--reindex --full` ignores stamps for mtime-insensitive copies.
+   * **Staleness Check:** Computes `dependency_tree_hash`. If `symbol_id` exists in `IndexStore` with an identical `dependency_tree_hash` *and* it is not marked softly-dirty by the Dynamic-Call Invalidation layer (above), skips LLM summarization completely.
+   * **Filestamp Fast-Path (local packages):** Before parsing, compare each file's `(size, mtime_ns)` against a persisted stamp (`filestamp:<package_id>:<relative_path>` via the store's key-addressed mechanism). On match, re-verify a content hash of the file against the stamp, then skip only the *parse* (tree-sitter AST extraction and hash computation) — never the read — and reuse the stored per-symbol hashes for that file; on mismatch or missing stamp, parse normally and write a new stamp. This makes a false "unchanged" verdict impossible even when size+mtime are preserved by mtime-insensitive copies (rsync -a); `--reindex --full` additionally ignores stamps entirely.
    * **Context Assembly for Indexer LLM:**
      * *For functions/methods:* Feeds the symbol's source code, enclosing class attributes/header (if a method), and the already-indexed `summary` + `signature` of every internal dependency.
      * *For classes:* Feeds the class definition/fields plus the already-indexed summaries of its methods to generate a cohesive class-level summary.
@@ -196,14 +202,16 @@ Configuration loads hierarchically: **CLI Flags > Environment Variables (`AI_LIB
 * **`IndexStore` Base Interface:** The single seam between persistence and all consumers (indexer pipeline, query engine, CLI/MCP). Consumers never touch a store implementation, and the interface must not expose lookup mechanisms or schema details (no BM25/ANN vocabulary), because the future backend is expected to be **not SQL** — closer to a distributed KV/object store (RocksDB/LMDB family, object storage, or a distributed KV service). SQLite is only the v1 implementation *behind* the interface.
   * Lifecycle: `initialize()`, `close()`.
   * Key-addressed records (KV-shaped; `package_id` / `symbol_id` are opaque stable keys): `upsert_package(package_record)`, `get_package(package_id)`, `upsert_symbol(symbol_metadata)`, `get_symbol(symbol_id)`.
-  * Enumeration by package (staleness checks + GC): `get_symbol_hashes(package_id)`, `delete_stale_symbols(package_id, valid_symbol_ids)`.
-  * Optional capabilities, advertised via `capabilities()`; consumers degrade gracefully when unsupported: text search (`index_text(symbol_id, text)`, `search_text(query_text, language, limit)`) and vector search (`upsert_embedding(symbol_id, embedding_vector)`, `search_vector(query_embedding, language, limit)`). A backend with neither reduces `search_library` to exact key lookup with a warning.
+  * Enumeration by package (staleness checks + GC): `get_symbol_hashes(package_id)` — returns a mapping `symbol_id -> dependency_tree_hash` for all symbols of the package (the input to the §5.4 staleness check) — and `delete_stale_symbols(package_id, valid_symbol_ids)`.
+  * Optional capabilities, advertised via `capabilities()`; consumers degrade gracefully when unsupported: text search (`index_text(symbol_id, text)`, `search_text(query_text, language, limit)`), vector search (`upsert_embedding(symbol_id, embedding_vector)`, `search_vector(query_embedding, language, limit)`), and `atomic_multi_key` (crash-atomic multi-key transactions, see Transactions below). Reads/searches on unsupported capabilities degrade (empty results + warning); **writes** against an unsupported capability raise a dedicated `UnsupportedCapabilityError` defined on the interface. A backend with neither search capability reduces `search_library` to exact key lookup with a warning.
   * Opaque metadata blob (get/set on a reserved key namespace) for index-global state — `embedding_model`, `embedding_dim` (Open Question 3) — replacing any SQL `schema_meta` table so the requirement survives on non-SQL backends.
-* **KV-Porting Requirements:** (1) key-addressed upsert/get of records; (2) enumeration of symbols/hashes by `package_id`; (3) metadata-blob get/set; (4) `delete_stale_symbols` as list-plus-remove. Text/vector indexes are optional capabilities, not interface obligations.
+  * **Transactions:** `store.transaction()` returns an opt-in, non-nestable scope exposing the same op surface as the store (records, `index_text`, `upsert_embedding`, `delete_stale_symbols`, `set_meta`; reads allowed with read-your-writes). Commit applies ops in a documented order — **search entries (text/vector) first, records last**, so the record key acts as the completion marker — and guarantees: (a) read-your-writes within the session; (b) ordered application at commit; (c) if the backend advertises `atomic_multi_key` in `capabilities()`, all-or-nothing on crash, else best-effort (a crash mid-commit may leave earlier keys applied; recovery = re-running the same idempotent ops, which the indexer's checkpoint design already does). Native-transaction backends (SQLite, LMDB, RocksDB, Redis MULTI/EXEC) forward ops; the rest buffer client-side and replay in that order at commit. No nesting; one open transaction per store instance at a time (single-writer assumption: one indexing process at a time; concurrent writers are out of scope). Unscoped (autocommit) methods remain the normal path; transactions wrap multi-key groups only.
+* **KV-Porting Requirements:** (1) key-addressed upsert/get of records; (2) enumeration of symbols/hashes by `package_id`; (3) metadata-blob get/set; (4) `delete_stale_symbols` as list-plus-remove; (5) transactions — native if available (SQLite/LMDB/RocksDB/Redis), otherwise client-side buffering with the documented commit ordering. Text/vector indexes are optional capabilities, not interface obligations.
 * **`SQLiteIndexStore` Implementation:**
   * Uses WAL mode (`PRAGMA journal_mode=WAL`) for safe concurrent reads during indexing.
   * Relational tables: `packages`, `symbols`, `symbol_dependencies`.
   * Lexical search table: `CREATE VIRTUAL TABLE symbols_fts USING fts5(symbol_id UNINDEXED, qualified_name, summary, keywords, parameters_desc, tokenize='porter unicode61');` queried with `bm25()`. The `parameters_desc` column is populated with the joined descriptions only (`"; ".join(desc)`), never names or JSON scaffolding, keeping parameter-name tokens out of the index.
+  * *Transactional Consistency:* Symbol upserts write the KV record, FTS row, vector row, and filestamp keys in one SQLite transaction, so a crash mid-write can never leave a symbol half-searchable; a future non-SQL backend must define its own equivalent consistency story.
   * Vector search table: `CREATE VIRTUAL TABLE symbols_vec USING vec0(symbol_id TEXT PRIMARY KEY, embedding FLOAT[...]);` via `sqlite-vec`.
 
 ### 5.6 Query Serving Engine & Portable Source Fetcher (`ai_librarian/query/`)
@@ -217,9 +225,9 @@ Configuration loads hierarchically: **CLI Flags > Environment Variables (`AI_LIB
 * **Published Grammar:** The canonical query grammar and the purpose of both `query_llm` stages are documented in the MCP tool description (`search_library` schema), so capable callers can form well-formed queries and opt out of `rewrite` — the rules travel with the tool, not with any particular host agent's system prompt.
 * **Source Resolution Chain (`fetch_symbol_source`):**
   1. Look up `SymbolMetadata` in `IndexStore`.
-  2. If `source_snapshot` is populated in the index, return it directly.
+  2. If `source_snapshot` is populated in the index, return it directly. (Optional `part="declaration"` serves `decl_coordinates` when set; default `part="definition"` serves `coordinates`.)
   3. Otherwise, iterate through `config.source_lookup_paths`, checking if `<lookup_path>/<coordinates.relative_path>` exists on disk. If found, read lines `[start_line..end_line]`, re-compute `ast_hash`, and attach a warning header if the file on disk has drifted from the indexed `ast_hash`.
-  4. Otherwise, if `package.origin_type == "github"`, resolve the file remotely: for public repos, fetch `https://raw.githubusercontent.com/<owner>/<repo>/<version>/<repo_relative_path>`; for private repos, call the GitHub Contents API (`GET /repos/<owner>/<repo>/contents/<repo_relative_path>?ref=<version>`) with the `AI_LIBRARIAN_GITHUB_TOKEN` environment variable (base64-decoding `content`); on HTTP 403/404 with token exhausted, fail with explicit diagnostics naming the repo, path, and cause. In both cases slice `[start_line..end_line]`, re-compute `ast_hash` for drift detection, and return.
+  4. Otherwise, if `package.origin_type == "github"`, resolve the file remotely: for public repos, fetch `https://raw.githubusercontent.com/<owner>/<repo>/<version>/<repo_relative_path>`; for private repos, call the GitHub Contents API (`GET /repos/<owner>/<repo>/contents/<repo_relative_path>?ref=<version>`) with the `AI_LIBRARIAN_GITHUB_TOKEN` environment variable (base64-decoding `content`); on HTTP 403/404 with token exhausted, fail with explicit diagnostics naming the repo, path, and cause. In both cases the `relative_path` is first checked to resolve inside the package root (reject `..`/absolute components); then slice `[start_line..end_line]`, re-compute `ast_hash` for drift detection, and return.
   5. If `include_internal_deps=True`, recursively attach the source code of direct internal `dependencies` (bounded by depth=1 to protect context size).
 
 ### 5.7 Observability (`ai_librarian/logging_setup.py`)
@@ -239,7 +247,7 @@ ai_librarian/
 │   └── ai_librarian/
 │       ├── __init__.py
 │       ├── config.py                # Layered configuration loader
-│       ├── models.py                # Untyped dataclasses + JSON serialization/validation
+│       ├── models.py                # namedtuple/plain-class data contracts + JSON serialization
 │       ├── client.py                # High-level LibrarianClient API
 │       ├── llm/
 │       │   ├── __init__.py
@@ -278,6 +286,8 @@ ai_librarian/
     │   ├── test_parsing_cpp.py
     │   ├── test_graph_topo.py
     │   ├── test_indexer_pipeline.py
+    │   ├── test_install_spec_generation.py
+    │   ├── test_source_loader.py
     │   ├── test_query_engine.py
     │   ├── test_fetcher.py
     │   └── test_mcp_server.py
@@ -310,6 +320,8 @@ ai_librarian/
   5. Implement `indexer/graph.py` with Tarjan's SCC cycle compression and bottom-up topological level generation.
 * **Exit Criteria (`pytest`):**
   * `pytest tests/python/test_parsing_python.py tests/python/test_parsing_cpp.py tests/python/test_graph_topo.py` verifies exact line coordinates, comment-invariant AST hashes, C++ header/source pairing, and leaf-first ordering on cyclic and hierarchical graphs.
+  * `pytest tests/python/test_source_loader.py` verifies subpath URL anchoring (`repo_subpath`/`root_folder_name` computation), shallow-clone commit-SHA pinning, and manifest extraction correctness (fixture repos built in tmpdirs; no network).
+  * `test_parsing_cpp.py` additionally verifies .hpp/.cpp merge correctness: single unified record with `coordinates` (definition) + `decl_coordinates` (declaration), accurate header line numbers, include tracking.
 
 ### Phase 3: Incremental Indexer Pipeline & `--auto-index`
 * **Tasks:**
@@ -319,13 +331,16 @@ ai_librarian/
   4. Implement `indexer/pipeline.py` driving the thread-pool worker pool level by level, skipping unchanged `dependency_tree_hash` entries, embedding summaries, and checkpointing each symbol to the store.
 * **Exit Criteria (`pytest`):**
   * `pytest tests/python/test_indexer_pipeline.py` verifies: (a) fail-fast on missing external dependency, (b) `--auto-index` resolution of a sibling package, (c) resume after simulated mid-run crash with zero redundant LLM calls, and (d) incremental re-indexing of only modified leaves and their transitive callers, plus (e) deterministic `InstallSpec` validation: compound/pipe/curl commands rejected, non-manifest package names stripped to a "see manifest" card, README-injection attempts producing no install commands.
+  * `pytest tests/python/test_install_spec_generation.py` verifies *generation* correctness on fixture repos: method selection, commands matching manifest truth, `derived_from` pointing at the right manifest declaration, `verified=True` when manifest-derived.
+  * Import mapping tests: every import-classification rule (KNOWN/INTERNAL/EXTERNAL per §5.4) is covered on fixture repos, including the Python `-`≡`_` normalization and C++ include-root anchoring.
 
 ### Phase 4: Query Serving Engine & Portable Source Fetcher
 * **Tasks:**
-  1. Implement `query/engine.py`: Query Serving LLM query expansion $\rightarrow$ parallel BM25 + vector search $\rightarrow$ RRF merge $\rightarrow$ Query Serving LLM filtering & reranking (supporting empty-result returns when no candidate qualifies).
-  2. Implement `query/fetcher.py`: 3-tier source resolution (`source_snapshot` $\rightarrow$ `source_lookup_paths` + `relative_path` $\rightarrow$ GitHub raw URL at pinned commit) with `ast_hash` drift detection.
+  1. Implement `query/engine.py` per §5.6: translation stage (`query_llm`, skippable via `rewrite=False`) $\rightarrow$ capability-based retrieval (text and/or vector search in parallel) $\rightarrow$ RRF fusion $\rightarrow$ response filtering & compression (`query_llm`, skippable via `rerank=False`; supports empty-result returns when no candidate qualifies).
+  2. Implement `query/fetcher.py`: tiered source resolution (source snapshot → lookup paths → remote fetch) with `ast_hash` drift detection.
 * **Exit Criteria (`pytest`):**
   * `pytest tests/python/test_query_engine.py tests/python/test_fetcher.py` verifies semantic recall on synonym queries, empty results on unrelated queries, portable path resolution after relocating a local repo to a new directory listed in `source_lookup_paths`, and staleness warnings when local files change post-indexing.
+  * Offline remote-fetch tests via a stubbed HTTP layer (same seam style as `FakeLLM`): tier-4 URL construction including the `repo_subpath` formula, `AI_LIBRARIAN_GITHUB_TOKEN` auth, 403/404 diagnostics, and path-containment rejection.
 
 ### Phase 5: Python SDK, CLI & MCP Server Integration
 * **Tasks:**
@@ -335,6 +350,7 @@ ai_librarian/
   4. Build any C++ performance modules (if needed) under `cpp/` and verify with `cmake --build` and `ctest`.
 * **Exit Criteria (`pytest` & `ctest`):**
   * Full `pytest` suite passes, `ctest` passes, and an end-to-end MCP client test successfully discovers an indexed function and fetches its source code.
+  * Per-tool MCP contract tests (response schema shape, `rewrite`/`rerank` flags honored, `part=` argument, `include_internal_deps` attachment, error cases), CLI subcommand smoke tests, and `LibrarianClient` API tests all pass.
 
 ---
 
@@ -348,13 +364,13 @@ ai_librarian/
    * *Verification Item:* Benchmark `CppAdapter` against real-world C++ headers (e.g., `Eigen` or `nlohmann/json`-style code) to verify that template parameter lists and `namespace` qualifiers are cleanly captured in `qualified_name` and `signature`.
 3. **Embedding Vector Dimension Consistency in `sqlite-vec`:**
    * *Context:* `sqlite-vec` `vec0` tables fix their float array length when created (e.g., `1536` vs `768`).
-   * *Verification Item:* Store `embedding_model` and `embedding_dim` in the store's opaque metadata blob (see §5.5) on initialization; raise an explicit error instructing the user to run `ai-librarian reindex-embeddings` if they switch to an embedding model with a different output dimension.
+   * *Verification Item:* Store `embedding_model` and `embedding_dim` in the store's opaque metadata blob (see §5.5) on initialization; raise an explicit error instructing the user to run `ai-librarian reindex-embeddings` if they switch to an embedding model with a different output dimension *or identity*.
 4. **Query Serving Latency vs. Accuracy (`rewrite`/`rerank` stage matrix):**
    * *Context:* The default search path spends two cheap `query_llm` calls — input-path translation and return-path filtering — plus an embedding API call; this buys context protection for the (expensive) caller rather than raw speed.
    * *Verification Item:* Benchmark end-to-end search latency using fast OpenRouter models (e.g., `google/gemini-2.5-flash` or `openai/gpt-4o-mini`) and benchmark the 2×2 stage matrix (`rewrite` × `rerank`), reporting per-mode p50/p95 latency *and* caller-context tokens saved by the return-path filter; use the measurements to decide whether weak fast results should later auto-escalate (retry with the other stage), keeping v1 behavior explicit and transparent.
 5. **Monorepo Sub-Package Anchoring:**
    * *Context:* A single GitHub repository often contains multiple independent libraries (`libs/math`, `libs/io`), each with its own `CMakeLists.txt` or `pyproject.toml`.
-   * *Verification Item:* Ensure `source_loader.py` accepts subpath URLs (e.g., `https://github.com/org/repo/tree/main/libs/math`) so `root_folder_name` anchors to `math` rather than the monorepo root, while still constructing valid GitHub raw URLs for `fetch_symbol_source`.
+   * *Verification Item:* Ensure `source_loader.py` accepts subpath URLs (e.g., `https://github.com/org/repo/tree/main/libs/math`) so `root_folder_name` anchors to `math` (`repo_subpath = "libs/math"`, §4.2), and that tier-4 URLs are constructed by the single formula `<raw_base>/<version>/<repo_subpath>/<relative_path>` for both monorepo and whole-repo packages.
 6. **C++ Offloading Threshold (`cpp/`):**
    * *Context:* `tree-sitter` and `sqlite-vec` already execute in compiled C under the hood.
    * *Verification Item:* Profile AST hashing and Tarjan SCC graph construction on a 10,000-file repository first; only move graph/AST normalization into `cpp/` (built via `CMake` and tested via `CTest`) if Python processing exceeds ~1–2 seconds per thousand files.
