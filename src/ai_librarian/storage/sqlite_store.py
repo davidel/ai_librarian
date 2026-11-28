@@ -119,11 +119,15 @@ class SQLiteIndexStore(IndexStore):
           " (e.g. `sqlite://~/.ai_librarian/index.db`)")
     if self.path != ":memory:":
       os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
-    # The pipeline drives upserts from worker threads; the single
-    # shared connection is therefore guarded by a lock instead of the
-    # default thread-affinity check. Every write path already enters
-    # `_write_scope`, which serializes transactions on that lock.
-    self._write_lock = threading.RLock()
+    # The pipeline drives reads and upserts from worker threads; the
+    # single shared connection is therefore guarded by a lock instead
+    # of the default thread-affinity check. With check_same_thread
+    # disabled the caller must serialize *all* connection use — reads
+    # included: interleaved executes and statement-cache reuse corrupt
+    # in-flight queries, and a worker's BEGIN/COMMIT can land inside
+    # another thread's explicit transaction (the "bad parameter or
+    # other API misuse" failure mode).
+    self._conn_lock = threading.RLock()
     self._conn = sqlite3.connect(self.path, check_same_thread=False)
     # Extension loading is opt-in per connection in the sqlite3 module:
     # some CPython builds allow loads by default, others raise
@@ -151,12 +155,12 @@ class SQLiteIndexStore(IndexStore):
     A nested `with self._conn:` would commit an enclosing transaction
     early; inside an explicit scope the transaction itself owns the
     commit/rollback. The lock makes the shared connection safe for the
-    pipeline's worker threads (writes only; reads are sqlite-safe).
+    pipeline's worker threads.
     """
     if self._txn_depth > 0:
       yield
     else:
-      with self._write_lock:
+      with self._conn_lock:
         with self._conn:
           yield
 
@@ -168,8 +172,9 @@ class SQLiteIndexStore(IndexStore):
 
   def get(self, kind, key):
     table = self._require_kind(kind)
-    row = self._conn.execute(f"SELECT blob FROM {table} WHERE key = ?",
-                             (key,)).fetchone()
+    with self._conn_lock:
+      row = self._conn.execute(f"SELECT blob FROM {table} WHERE key = ?",
+                               (key,)).fetchone()
     if row is None:
       return None
     return json.loads(row[0])
@@ -189,12 +194,18 @@ class SQLiteIndexStore(IndexStore):
 
   def scan(self, kind):
     table = self._require_kind(kind)
-    for (blob,) in self._conn.execute(f"SELECT blob FROM {table} ORDER BY key"):
+    # Rows are materialized inside the lock: the generator stays lazy
+    # for the caller, while the cursor cannot outlive the lock window
+    # in which the connection is safe to use.
+    with self._conn_lock:
+      rows = self._conn.execute(f"SELECT blob FROM {table} ORDER BY key").fetchall()
+    for (blob,) in rows:
       yield json.loads(blob)
 
   def kind_size(self, kind):
     table = self._require_kind(kind)
-    row = self._conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
+    with self._conn_lock:
+      row = self._conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
     return row[0]
 
   # ------------------------------------------------- completion markers --
@@ -206,8 +217,9 @@ class SQLiteIndexStore(IndexStore):
       )
 
   def is_completed(self, marker):
-    row = self._conn.execute("SELECT value FROM meta WHERE key = ?",
-                             (f"completed:{marker}",)).fetchone()
+    with self._conn_lock:
+      row = self._conn.execute("SELECT value FROM meta WHERE key = ?",
+                               (f"completed:{marker}",)).fetchone()
     return row is not None
 
   # ------------------------------------------------------- text search ---
@@ -216,20 +228,22 @@ class SQLiteIndexStore(IndexStore):
     if not tokens:
       return []
     match_expr = " OR ".join(tokens)
-    rows = self._conn.execute(
-        "SELECT symbol_id, bm25(symbols_fts) AS rank FROM symbols_fts"
-        " WHERE symbols_fts MATCH ? ORDER BY rank LIMIT ?",
-        (match_expr, limit),
-    ).fetchall()
+    with self._conn_lock:
+      rows = self._conn.execute(
+          "SELECT symbol_id, bm25(symbols_fts) AS rank FROM symbols_fts"
+          " WHERE symbols_fts MATCH ? ORDER BY rank LIMIT ?",
+          (match_expr, limit),
+      ).fetchall()
     return [{"symbol_id": r[0], "score": -r[1]} for r in rows]
 
   def _search_vector(self, embedding, limit=10):
     vec_json = json.dumps(embedding)
-    rows = self._conn.execute(
-        "SELECT symbol_id, distance FROM symbols_vec"
-        " WHERE embedding MATCH vec_f32(?) AND k = ?",
-        (vec_json, limit),
-    ).fetchall()
+    with self._conn_lock:
+      rows = self._conn.execute(
+          "SELECT symbol_id, distance FROM symbols_vec"
+          " WHERE embedding MATCH vec_f32(?) AND k = ?",
+          (vec_json, limit),
+      ).fetchall()
     return [{"symbol_id": r[0], "score": -r[1]} for r in rows]
 
   # -------------------------------------------------------- transaction --
@@ -237,7 +251,8 @@ class SQLiteIndexStore(IndexStore):
     return _ConnectionTransaction(self)
 
   def close(self):
-    self._conn.close()
+    with self._conn_lock:
+      self._conn.close()
 
   def upsert_symbol(self, symbol, dependencies=(), embedding=None, filestamps=()):
     """One-transaction symbol upsert (KV + FTS + vec + filestamps).
@@ -359,14 +374,22 @@ class _ConnectionTransaction:
   def __enter__(self):
     if self._store._txn_depth > 0:
       raise RuntimeError("transaction already active (non-nestable)")
-    self._store._conn.execute("BEGIN IMMEDIATE")
+    self._store._conn_lock.acquire()
+    try:
+      self._store._conn.execute("BEGIN IMMEDIATE")
+    except BaseException:
+      self._store._conn_lock.release()
+      raise
     self._store._txn_depth += 1
     return self
 
   def __exit__(self, exc_type, exc_value, traceback):
-    self._store._txn_depth -= 1
-    if exc_type is None:
-      self._store._conn.commit()
-    else:
-      self._store._conn.rollback()
+    try:
+      if exc_type is None:
+        self._store._conn.commit()
+      else:
+        self._store._conn.rollback()
+    finally:
+      self._store._txn_depth -= 1
+      self._store._conn_lock.release()
     return False
