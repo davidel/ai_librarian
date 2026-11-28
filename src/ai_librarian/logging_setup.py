@@ -1,15 +1,28 @@
 """Observability setup (plan §5.7, §2.5–§2.7).
 
-One module consumed by CLI and MCP entrypoints: installs the compact
-Google-style formatter and the extended levels (SPAM=8, VERBOSE=9,
-DEBUG0..DEBUG3=11..14), honors
+One module consumed by CLI and MCP entrypoints: installs the
+`alog`-style compact formatter and the extended levels (SPAM=8,
+VERBOSE=9, DEBUG0..DEBUG3=11..14), honors
 `--log_level/--log_file/--log_mod_levels/--log_emit_extra`, and defaults
 to **stderr** — which enforces the MCP stdio rule (stdout is reserved
 for tool payloads) by construction.
+
+Log lines use the `py_misc_utils.alog` compact header:
+
+    LEVELYYMMDD HH:MM:SS.ffffff;PID;MODULE[;EXTRA...]
+
+for example:
+
+    IN20261128 10:12:33.481002;4711;gateway: indexed 42 symbols
+
+Multi-line messages repeat the header on every line.
 """
 
 import logging
+import math
+import os
 import sys
+import time
 
 __all__ = [
     "SPAM",
@@ -19,6 +32,7 @@ __all__ = [
     "DEBUG2",
     "DEBUG3",
     "EXTENDED_LEVELS",
+    "Formatter",
     "setup_logging",
     "FailureTally",
 ]
@@ -55,12 +69,27 @@ _LEVEL_ALIASES = {
     "critical": logging.CRITICAL,
 }
 
+# Two-character header ids, `py_misc_utils.alog` compatible.
+_SHORT_LEVEL_IDS = {
+    logging.CRITICAL: "CR",
+    logging.ERROR: "ER",
+    logging.WARNING: "WA",
+    logging.INFO: "IN",
+    logging.DEBUG: "DE",
+    SPAM: "SP",
+    VERBOSE: "VB",
+    DEBUG0: "D0",
+    DEBUG1: "D1",
+    DEBUG2: "D2",
+    DEBUG3: "D3",
+}
+
 
 def _register_levels():
   """Idempotently register the extended levels on the logging module."""
   for name, level in EXTENDED_LEVELS.items():
     lower = name.lower()
-    if not hasattr(logging, level.__name__ if False else name):
+    if not hasattr(logging, name):
       logging.addLevelName(level, name)
       setattr(logging, name, level)
       if not hasattr(logging, lower):
@@ -69,7 +98,11 @@ def _register_levels():
 
           def method(self, message, *args, **kwargs):
             if self.isEnabledFor(level_value):
-              self._log(level_value, message, args, **kwargs)
+              # stacklevel=2 attributes the record to the *caller's*
+              # module, so the header's MODULE field matches alog's
+              # (std logging's own convenience methods rely on the
+              # same mechanism).
+              self._log(level_value, message, args, **kwargs, stacklevel=2)
 
           method.__name__ = method_name
           return method
@@ -90,12 +123,37 @@ def _resolve_level(name):
     raise ValueError(f"unknown log level {name!r}") from None
 
 
-class _CompactFormatter(logging.Formatter):
-  """Compact Google-style formatter: `MMDD hh:mm:ss LEVEL module: msg`."""
+class Formatter(logging.Formatter):
+  """`py_misc_utils.alog`-compatible formatter with compact headers.
+
+  Header format: `LEVELYYMMDD HH:MM:SS.ffffff;PID;MODULE[;EXTRA...]`
+  (e.g. `IN20261128 10:12:33.481002;4711;gateway`), one header per
+  message line for multi-line messages.
+  """
+
+  def __init__(self, emit_extra=None):
+    super().__init__()
+    self.emit_extra = list(emit_extra or ())
 
   def format(self, record):
-    stamp = self.formatTime(record, "%m%d %H:%M:%S")
-    return f"{stamp} {record.levelname} {record.name}: {record.getMessage()}"
+    header = self.make_header(record)
+    message = (record.msg % record.args) if record.args else record.msg
+    return "\n".join(f"{header}: {ln}" for ln in message.split("\n"))
+
+  def formatTime(self, record, datefmt=None):
+    if datefmt:
+      return time.strftime(datefmt, time.localtime(record.created))
+    tstr = time.strftime("%Y%m%d %H:%M:%S", time.localtime(record.created))
+    usecs = math.modf(record.created)[0] * 1e6
+    return f"{tstr}.{usecs:06.0f}"
+
+  def make_header(self, record):
+    lid = _SHORT_LEVEL_IDS.get(record.levelno, record.levelname[:2])
+    header = f"{lid}{self.formatTime(record)};{os.getpid()};{record.module}"
+    if self.emit_extra:
+      extras = [str(getattr(record, name, None)) for name in self.emit_extra]
+      header = f"{header};{';'.join(extras)}"
+    return header
 
 
 def _apply_mod_levels(spec):
@@ -115,17 +173,18 @@ def _apply_mod_levels(spec):
 def setup_logging(log_level="info",
                   log_file=None,
                   log_mod_levels=None,
-                  emit_extra=False):
-  """Install root handlers; returns the resolved root level (int)."""
+                  emit_extra=None):
+  """Install root handlers; returns the resolved root level (int).
+
+  `emit_extra` is the `--log_emit_extra` list of LogRecord attribute
+  names appended to each header (alog semantics), e.g. `["funcName"]`.
+  """
   level = _resolve_level(log_level)
-  if not emit_extra and level not in (logging.DEBUG,) and level < logging.INFO:
-    # Extra-verbose levels require --log_emit_extra to avoid surprises.
-    level = max(level, logging.INFO)
   root = logging.getLogger()
   root.setLevel(level)
   for handler in list(root.handlers):
     root.removeHandler(handler)
-  formatter = _CompactFormatter()
+  formatter = Formatter(emit_extra=emit_extra)
   stream = logging.StreamHandler(sys.stderr)
   stream.setFormatter(formatter)
   root.addHandler(stream)

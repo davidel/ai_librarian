@@ -100,6 +100,28 @@ answer = gateway.chat_json("list the supported install methods",
                            schema_hint='{"methods": ["pip", "apt", ...]}')
 ```
 
+## Logging
+
+Logging follows the *py_misc_utils* `alog` conventions: the compact
+`LEVELYYMMDD HH:MM:SS.ffffff;PID;MODULE[;EXTRA...]` header (one per
+message line), the extended levels *SPAM*, *VERBOSE* and *DEBUG0..3*
+(numeric values 8, 9, 11..14, placed around `DEBUG=10`), and setup via
+`log_level`, `log_file`, `log_mod_levels` and `log_emit_extra` (output
+defaults to *STDERR*, so MCP stdio stays clean):
+
+```Python
+from ai_librarian.logging_setup import setup_logging
+
+setup_logging(log_level="debug1", log_mod_levels="ai_librarian.indexer:spam",
+              log_emit_extra=["funcName"])
+```
+
+```Shell
+D120261128 14:19:59.070486;2957;indexer: indexed 42 symbols
+D120261128 14:19:59.070486;2957;indexer: package demo
+IN20261128 14:19:59.071102;2957;query: served search_library in 12ms
+```
+
 ## Documentation
 
 The architectural and implementation plan
