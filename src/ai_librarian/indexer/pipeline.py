@@ -236,6 +236,14 @@ class IndexPipeline:
     dep_tree_hash = graph.dependency_tree_hash()
     self._store.set("symbol", f"pkg:{self._package.package_id}:dep_tree_hash",
                     {"hash": dep_tree_hash})
+    # Package-level import verdicts: the CLI's auto-index reads these
+    # to discover recursive indexing targets without re-parsing. Keys
+    # are the raw import strings; bookkeeping records are excluded
+    # from GC by the `pkg:` prefix. Persisted *before* the completion
+    # marker so a crashed run's partial verdicts survive for retries.
+    self._store.set("symbol", f"pkg:{self._package.package_id}:imports", {
+        raw: list(verdict) for raw, verdict in gate.mapping.items()
+    })
     self._store.set_completed(
         f"package:{self._package.package_id}:{self._package.version}")
     stats.update({
@@ -291,7 +299,7 @@ class IndexPipeline:
       if name:
         indexed_names.append(name)
     package = self._package
-    local_modules = self._local_modules(parse_results)
+    local_modules = self._local_modules(parse_results, package)
     gate = ImportGate(indexed_names)
     externals = []
     for rel, result in sorted(parse_results.items()):
@@ -303,6 +311,12 @@ class IndexPipeline:
         if gate.classify(raw, "cpp", local_modules)[0] == IMPORT_EXTERNAL:
           externals.append((rel, raw))
     if externals:
+      # Verdicts are persisted even on the failure path: the CLI's
+      # auto-index reads them to discover which providers to index
+      # before retrying this package.
+      self._store.set("symbol", f"pkg:{package.package_id}:imports", {
+          raw: list(verdict) for raw, verdict in gate.mapping.items()
+      })
       raise MissingDependenciesError(
           f"unresolved external dependencies in {package.package_id}: "
           f"{externals} — index the providing packages first or extend the "
@@ -310,7 +324,7 @@ class IndexPipeline:
     return gate
 
   @staticmethod
-  def _local_modules(parse_results):
+  def _local_modules(parse_results, package):
     """Top-level importable names inside this package.
 
     Sibling files at the package root (``import mod_a``) and nested
@@ -328,6 +342,11 @@ class IndexPipeline:
         parts = parts[:-1]
       for depth in range(1, len(parts) + 1):
         modules.add("/".join(parts[:depth]))
+    # The package's own root name is importable from within it (a
+    # sibling module may import ``<name>.other_module`` from a *flat*
+    # layout where the workspace root IS the package).
+    modules.add(package.name)
+    modules.add(_normalized(package.name))
     return modules
 
   # ------------------------------------------------------------------
