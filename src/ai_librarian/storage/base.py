@@ -1,0 +1,125 @@
+"""IndexStore: the single seam between persistence and consumers (§5.5).
+
+The interface is KV-shaped: consumers pass opaque keys and JSON blobs;
+no lookup mechanisms or schema details are exposed (no BM25/ANN
+vocabulary) — the future backend is expected to be a non-SQL KV/object
+store. Backends are selected by the `index_store_uri` scheme
+(`sqlite://` in v1); unsupported operations raise
+`UnsupportedCapabilityError`.
+"""
+
+import contextlib
+
+__all__ = [
+    "Capability",
+    "IndexStore",
+    "UnsupportedCapabilityError",
+    "open_index_store",
+]
+
+CAP_TEXT_SEARCH = "text_search"
+CAP_VECTOR_SEARCH = "vector_search"
+CAP_ATOMIC_MULTI_KEY = "atomic_multi_key"
+
+
+class Capability:
+  TEXT_SEARCH = CAP_TEXT_SEARCH
+  VECTOR_SEARCH = CAP_VECTOR_SEARCH
+  ATOMIC_MULTI_KEY = CAP_ATOMIC_MULTI_KEY
+
+
+class UnsupportedCapabilityError(RuntimeError):
+  """The backend does not support the requested operation."""
+
+
+class IndexStore:
+  """Abstract KV-shaped index store interface (§5.5)."""
+
+  #: frozenset of capability names this backend supports.
+  capabilities = frozenset()
+
+  # ----------------------------------------------------------- KV core ---
+  def get(self, kind, key):
+    raise NotImplementedError
+
+  def set(self, kind, key, blob):
+    raise NotImplementedError
+
+  def delete(self, kind, key):
+    raise NotImplementedError
+
+  def scan(self, kind):
+    raise NotImplementedError
+
+  def kind_size(self, kind):
+    raise NotImplementedError
+
+  # ------------------------------------------------- completion markers --
+  def set_completed(self, marker):
+    raise NotImplementedError
+
+  def is_completed(self, marker):
+    raise NotImplementedError
+
+  # ------------------------------------------------- optional features ---
+  def search_text(self, query, limit=10):
+    raise NotImplementedError
+
+  def search_vector(self, embedding, limit=10):
+    raise NotImplementedError
+
+  def transaction(self):
+    raise NotImplementedError
+
+
+def _require_capability(store, name):
+  if name not in store.capabilities:
+    raise UnsupportedCapabilityError(
+        f"backend {type(store).__name__} does not support {name}")
+
+
+def open_index_store(uri, **kwargs):
+  """Open a store from `index_store_uri` (§5.1).
+
+  `sqlite:<path>` opens the v1 embedded backend (`~` expands to the
+  home directory). Unknown schemes raise `UnsupportedCapabilityError`
+  with a loud diagnostic naming the scheme.
+  """
+  scheme, sep, rest = uri.partition(":")
+  if not sep:
+    raise UnsupportedCapabilityError(
+        f"index_store_uri {uri!r} lacks a scheme (expected `sqlite:...`)")
+  if scheme == "sqlite":
+    from ai_librarian.storage.sqlite_store import SQLiteIndexStore
+    return SQLiteIndexStore(uri=rest, **kwargs)
+  raise UnsupportedCapabilityError(
+      f"unknown index_store_uri scheme {scheme!r} (supported: 'sqlite')")
+
+
+@contextlib.contextmanager
+def _noop_transaction(store):
+  """Fallback for backends without atomic multi-key support."""
+  yield
+
+
+class _SearchMethodsMixin:
+  """Capability-guarded public wrappers for optional store features."""
+
+  def search_text(self, query, limit=10):
+    _require_capability(self, CAP_TEXT_SEARCH)
+    return self._search_text(query, limit)
+
+  def search_vector(self, embedding, limit=10):
+    _require_capability(self, CAP_VECTOR_SEARCH)
+    return self._search_vector(embedding, limit)
+
+  def transaction(self):
+    if CAP_ATOMIC_MULTI_KEY in self.capabilities:
+      return self._transaction()
+    return _noop_transaction(self)
+
+
+for _name, _method in list(vars(_SearchMethodsMixin).items()):
+  if _name.startswith("__") or not callable(_method):
+    continue
+  setattr(IndexStore, _name, _method)

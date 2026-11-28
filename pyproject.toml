@@ -1,0 +1,73 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-librarian"
+version = "0.1.0"
+description = "Two-phase library discovery index for AI coding agents: search_library + fetch_symbol_source"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Proprietary" }
+dependencies = [
+  "openai>=1.30",
+  "tenacity>=8.2",
+  "pyyaml>=6.0",
+  "sqlite-vec>=0.1.6",
+]
+
+[project.optional-dependencies]
+mcp = ["mcp>=1.2"]
+dev = ["pytest>=8.0", "ruff>=0.4", "yapf>=0.40"]
+
+[project.scripts]
+ai-librarian = "ai_librarian.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+# ---------------------------------------------------------------- ruff ------
+# Google Python style, 2-space indentation, column limit 88.
+# Per project convention: NO type-annotation rules (no mypy/typing lints).
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+src = ["src", "tests"]
+indent-width = 2
+
+[tool.ruff.lint]
+select = [
+  "E",   # pycodestyle errors
+  "W",   # pycodestyle warnings
+  "F",   # pyflakes
+  "I",   # isort
+  "B",   # bugbear
+  "UP",  # pyupgrade (non-annotation subset; annotation rules are not enabled)
+]
+ignore = [
+  "E501",  # line length is enforced by yapf, not the linter
+  "E111",  # indentation is 2 spaces by project convention, ruff default is 4
+  "E114",
+  "E117",
+  "UP006", # annotations-free code keeps typing-free builtins by design
+  "UP007",
+  "UP035",
+  "UP045",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B011"]
+# conftest.py inserts src/ into sys.path before importing the package;
+# the bootstrap order is the point of the module.
+"tests/python/conftest.py" = ["E402"]
+
+[tool.ruff.format]
+indent-style = "space"
+line-ending = "lf"
+quote-style = "preserve"
+
+# ------------------------------------------------------------- pytest -------
+[tool.pytest.ini_options]
+testpaths = ["tests/python"]
+addopts = "-q"
+log_cli = false

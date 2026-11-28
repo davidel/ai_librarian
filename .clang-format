@@ -1,0 +1,13 @@
+# Google C++ Style for ai_librarian C++ acceleration modules.
+# Format with: clang-format -i --style=file <file>
+BasedOnStyle: Google
+Standard: c++17
+ColumnLimit: 80
+IndentWidth: 2
+AccessModifierOffset: -1
+DerivePointerAlignment: false
+PointerAlignment: Left
+IncludeBlocks: Preserve
+SortIncludes: CaseSensitive
+AllowShortFunctionsOnASingleLine: Inline
+FixNamespaceComments: true

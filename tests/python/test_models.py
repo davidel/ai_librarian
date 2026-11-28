@@ -1,0 +1,134 @@
+"""Tests for the §4 data contracts (models.py)."""
+
+import pytest
+
+from ai_librarian.models import (
+    InstallSpec,
+    PackageRecord,
+    SourceCoordinate,
+    SymbolMetadata,
+    content_digest,
+)
+
+
+def test_install_spec_validations():
+  with pytest.raises(ValueError):
+    InstallSpec(method="npm", commands=["npm install"], import_snippet="import foo")
+  spec = InstallSpec(method="pip",
+                     commands=["pip install foo"],
+                     import_snippet="import foo",
+                     prerequisites=["gcc"],
+                     verification="verified",
+                     derived_from=["setup.py"])
+  assert spec.commands == ["pip install foo"]
+  assert spec.verification == "verified"
+
+
+def test_install_spec_roundtrip():
+  spec = InstallSpec(method="cmake_fetchcontent",
+                     commands=["FetchContent_Declare(foo)"],
+                     import_snippet="#include <foo/bar.hpp>")
+  restored = InstallSpec.from_dict(spec.to_dict())
+  assert restored == spec
+
+
+def test_package_record_validations():
+  with pytest.raises(ValueError):
+    PackageRecord(package_id="demo",
+                  name="demo",
+                  version="1.0",
+                  language="python",
+                  origin_type="svn",
+                  root_folder_name="demo")
+  package = PackageRecord(package_id="demo",
+                          name="demo",
+                          version="1.0",
+                          language="python",
+                          origin_type="github",
+                          root_folder_name="demo",
+                          repo_subpath="libs/math")
+  assert package.repo_subpath == "libs/math"
+  assert PackageRecord.from_dict(package.to_dict()) == package
+
+
+def test_symbol_metadata_method_requires_parent():
+  with pytest.raises(ValueError):
+    SymbolMetadata(symbol_id="demo::Util.run",
+                   package_id="demo",
+                   kind="method",
+                   qualified_name="Util.run",
+                   signature="def run(self): ...",
+                   summary="Runs.",
+                   coordinates=None)
+
+
+def test_symbol_metadata_summary_budget():
+  with pytest.raises(ValueError):
+    SymbolMetadata(symbol_id="demo::f",
+                   package_id="demo",
+                   kind="function",
+                   qualified_name="f",
+                   signature="def f(): ...",
+                   summary="x" * 301,
+                   coordinates=None)
+
+
+def test_symbol_metadata_roundtrip_with_nested_records():
+  spec = InstallSpec(method="pip",
+                     commands=["pip install demo"],
+                     import_snippet="from demo import f")
+  coordinates = SourceCoordinate(package_id="demo",
+                                 version="1.0",
+                                 relative_path="demo/mod.py",
+                                 start_line=3,
+                                 end_line=9,
+                                 ast_hash="deadbeef")
+  symbol = SymbolMetadata(symbol_id=SymbolMetadata.make_symbol_id("demo", "f"),
+                          package_id="demo",
+                          kind="function",
+                          qualified_name="f",
+                          signature="def f(x): ...",
+                          summary="Doubles x.",
+                          parameters_desc={"x": "numeric input"},
+                          install_spec=spec,
+                          coordinates=coordinates,
+                          decl_coordinates=None,
+                          source_snapshot="def f(x):\n  return x + x")
+  raw = symbol.to_dict()
+  assert isinstance(raw["coordinates"], dict)
+  assert isinstance(raw["install_spec"], dict)
+  restored = SymbolMetadata.from_dict(raw)
+  assert restored == symbol
+  assert restored.install_spec == spec
+
+
+def test_source_coordinate_validations():
+  with pytest.raises(ValueError):
+    SourceCoordinate(package_id="demo",
+                     version="1.0",
+                     relative_path="/abs/path.py",
+                     start_line=1,
+                     end_line=2,
+                     ast_hash="h")
+  with pytest.raises(ValueError):
+    SourceCoordinate(package_id="demo",
+                     version="1.0",
+                     relative_path="a/../../b.py",
+                     start_line=1,
+                     end_line=2,
+                     ast_hash="h")
+  with pytest.raises(ValueError):
+    SourceCoordinate(package_id="demo",
+                     version="1.0",
+                     relative_path="b.py",
+                     start_line=5,
+                     end_line=2,
+                     ast_hash="h")
+
+
+def test_content_digest_deterministic_and_order_sensitive():
+  parts_a = ["alpha", {"k": [1, 2]}]
+  parts_b = ["alpha", {"k": [1, 2]}]
+  parts_c = [{"k": [1, 2]}, "alpha"]
+  assert content_digest(parts_a) == content_digest(parts_b)
+  assert content_digest(parts_a) != content_digest(parts_c)

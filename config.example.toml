@@ -1,0 +1,83 @@
+# ai_librarian configuration example (plan §5.1).
+#
+# Precedence: CLI flags > AI_LIBRARIAN_* env vars > this file > defaults.
+# Env vars map onto this structure with `__` separators, e.g.
+#   AI_LIBRARIAN_LLM__INDEXER_LLM__MODEL="openrouter:z-ai/glm-5.3-flash:floor"
+#   AI_LIBRARIAN_SNAPSHOT_CACHE="false"
+
+# ---------------------------------------------------------------- providers -
+# Registry of OpenAI-compatible endpoints. Stack entries prefixed with a
+# registered provider name inherit its base_url / api_key_env / rate limits.
+# Model strings (including provider-interpreted modifiers like `:floor`)
+# are passed verbatim — never validated or filtered locally.
+[providers.openrouter]
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+requests_per_minute = 90.0
+timeout_s = 180.0
+
+[providers.deepseek]
+base_url = "https://api.deepseek.com/v1"
+api_key_env = "DEEPSEEK_API_KEY"
+requests_per_minute = 60.0
+
+# Local endpoints (Ollama, llama.cpp) need no api_key_env.
+[providers.local_ollama]
+base_url = "http://localhost:11434/v1"
+
+# -------------------------------------------------------------------- llm ---
+# Any OpenAI-compatible endpoint works, local (Ollama/llama.cpp) or hosted.
+# `model` accepts a comma-separated **stack**: entries are tried
+# left-to-right, failing entries cool off, the primary is re-promoted
+# after the cool-off expires.
+
+[llm.indexer_llm]
+# High-accuracy code comprehension: prefer strong hosted models, fall
+# back to a local model for free/offline runs.
+model = "openrouter:z-ai/glm-5.3-flash:floor,llama3.1:8b"
+temperature = 0.2
+max_tokens = 4096
+requests_per_minute = 60.0
+max_concurrency = 4
+timeout_s = 180.0
+
+[llm.indexer_llm.embedding]
+dimension = 768
+
+[llm.query_llm]
+# Query serving: latency-tuned; a fast local model is usually enough.
+model = "llama3.1:8b"
+base_url = "http://localhost:11434/v1"
+temperature = 0.3
+max_tokens = 2048
+requests_per_minute = 120.0
+max_concurrency = 8
+timeout_s = 60.0
+
+[llm.query_llm.embedding]
+dimension = 768
+
+# ---------------------------------------------------------------- storage ---
+index_store_uri = "sqlite://~/.ai_librarian/index.db"
+
+# --------------------------------------------------------------- indexing ---
+# --auto-index caps package discovery to avoid runaway indexing (§5.4).
+auto_index_max_packages = 5
+
+# ------------------------------------------------------------- sourcePaths --
+# Local directories allowed as source roots for `fetch_symbol_source`
+# (tier-3 lookup). Paths are matched against symbol coordinates.
+source_lookup_paths = [
+  "~/code",
+]
+
+snapshot_cache = true
+
+# ------------------------------------------------------- lookup behavior ----
+# Multi-match policy when a symbol coordinate resolves to several roots:
+#   "auto"        = unique match resolves; ambiguous -> ask/annotate
+#   "first_match" = deterministic first hit
+#   "ask"         = always surface the ambiguity to the caller
+[lookup_paths]
+symbol = "auto"
+package = "auto"

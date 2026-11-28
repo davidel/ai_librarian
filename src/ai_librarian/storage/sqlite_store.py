@@ -1,0 +1,350 @@
+"""SQLite v1 backend for IndexStore (plan §5.5).
+
+Relational tables (`packages`, `symbols`, `symbol_dependencies`) plus
+the FTS5 lexical table and the vec0 vector table, in one file. Symbol
+upserts write the KV record, FTS row, vector row, and filestamp keys in
+one SQLite transaction (§5.5), so a crash mid-write can never leave a
+symbol half-searchable. Opened via `open_index_store()` with
+`index_store_uri` schemes `sqlite:`, `sqlite://`, or `sqlite:/`.
+"""
+
+import contextlib
+import json
+import os
+import re
+import sqlite3
+
+import sqlite_vec
+
+from ai_librarian.storage.base import (
+    CAP_ATOMIC_MULTI_KEY,
+    CAP_TEXT_SEARCH,
+    CAP_VECTOR_SEARCH,
+    IndexStore,
+    UnsupportedCapabilityError,
+)
+
+__all__ = ["SQLiteIndexStore"]
+
+_SCHEMA_VERSION = 1
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS packages (
+  package_id TEXT PRIMARY KEY,
+  version TEXT NOT NULL,
+  language TEXT NOT NULL,
+  origin_type TEXT NOT NULL,
+  repo_url TEXT,
+  root_folder_name TEXT NOT NULL,
+  repo_subpath TEXT NOT NULL DEFAULT '',
+  install_spec TEXT,
+  extra TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS symbols (
+  symbol_id TEXT PRIMARY KEY,
+  package_id TEXT NOT NULL,
+  parent_symbol_id TEXT,
+  kind TEXT NOT NULL,
+  qualified_name TEXT NOT NULL,
+  signature TEXT,
+  summary TEXT,
+  parameters_desc TEXT
+);
+CREATE TABLE IF NOT EXISTS symbol_dependencies (
+  symbol_id TEXT NOT NULL,
+  dependency_id TEXT NOT NULL,
+  PRIMARY KEY (symbol_id, dependency_id)
+);
+CREATE INDEX IF NOT EXISTS symbols_by_package ON symbols (package_id);
+CREATE INDEX IF NOT EXISTS deps_by_symbol
+  ON symbol_dependencies (symbol_id);
+CREATE VIRTUAL TABLE IF NOT EXISTS symbols_fts
+  USING fts5(
+    symbol_id UNINDEXED,
+    qualified_name,
+    summary,
+    keywords,
+    parameters_desc,
+    tokenize='porter unicode61'
+  );
+CREATE VIRTUAL TABLE IF NOT EXISTS symbols_vec
+  USING vec0(symbol_id TEXT PRIMARY KEY, embedding FLOAT[768]);
+CREATE TABLE IF NOT EXISTS kv_symbol (
+  key TEXT PRIMARY KEY,
+  blob TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS kv_package (
+  key TEXT PRIMARY KEY,
+  blob TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS kv_filestamp (
+  key TEXT PRIMARY KEY,
+  blob TEXT NOT NULL
+);
+"""
+
+_KV_KINDS = ("symbol", "package", "filestamp")
+_FILESTAMP_KIND = "filestamp"
+
+
+def _expand_user_path(path):
+  return os.path.expanduser(path)
+
+
+class SQLiteIndexStore(IndexStore):
+  """v1 embedded backend; opened via `open_index_store('sqlite:...')`."""
+
+  capabilities = frozenset({
+      CAP_TEXT_SEARCH,
+      CAP_VECTOR_SEARCH,
+      CAP_ATOMIC_MULTI_KEY,
+  })
+
+  def __init__(self, uri="", **_ignored):
+    path = uri[2:] if uri.startswith("//") else uri
+    self.path = _expand_user_path(path)
+    if not self.path:
+      raise UnsupportedCapabilityError(
+          "sqlite store requires a path: `sqlite:<path>` or `sqlite://<path>`"
+          " (e.g. `sqlite://~/.ai_librarian/index.db`)")
+    if self.path != ":memory:":
+      os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
+    self._conn = sqlite3.connect(self.path)
+    sqlite_vec.load(self._conn)
+    # Depth of open explicit transactions (non-nestable, §5.5).
+    self._txn_depth = 0
+    with self._conn:
+      self._conn.executescript(_SCHEMA)
+      self._conn.execute(
+          "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+          ("schema_version", str(_SCHEMA_VERSION)),
+      )
+
+  @contextlib.contextmanager
+  def _write_scope(self):
+    """Autocommit scope outside explicit transactions; no-op inside.
+
+    A nested `with self._conn:` would commit an enclosing transaction
+    early; inside an explicit scope the transaction itself owns the
+    commit/rollback (§5.5 transactional consistency).
+    """
+    if self._txn_depth > 0:
+      yield
+    else:
+      with self._conn:
+        yield
+
+  # ----------------------------------------------------------- KV core ---
+  def _require_kind(self, kind):
+    if kind in _KV_KINDS:
+      return f"kv_{kind}"
+    raise KeyError(f"unknown KV kind {kind!r} (have {sorted(_KV_KINDS)!r})")
+
+  def get(self, kind, key):
+    table = self._require_kind(kind)
+    row = self._conn.execute(f"SELECT blob FROM {table} WHERE key = ?",
+                             (key,)).fetchone()
+    if row is None:
+      return None
+    return json.loads(row[0])
+
+  def set(self, kind, key, blob):
+    table = self._require_kind(kind)
+    with self._write_scope():
+      self._conn.execute(
+          f"INSERT OR REPLACE INTO {table} (key, blob) VALUES (?, ?)",
+          (key, json.dumps(blob)),
+      )
+
+  def delete(self, kind, key):
+    table = self._require_kind(kind)
+    with self._write_scope():
+      self._conn.execute(f"DELETE FROM {table} WHERE key = ?", (key,))
+
+  def scan(self, kind):
+    table = self._require_kind(kind)
+    for (blob,) in self._conn.execute(f"SELECT blob FROM {table} ORDER BY key"):
+      yield json.loads(blob)
+
+  def kind_size(self, kind):
+    table = self._require_kind(kind)
+    row = self._conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
+    return row[0]
+
+  # ------------------------------------------------- completion markers --
+  def set_completed(self, marker):
+    with self._write_scope():
+      self._conn.execute(
+          "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+          (f"completed:{marker}", "1"),
+      )
+
+  def is_completed(self, marker):
+    row = self._conn.execute("SELECT value FROM meta WHERE key = ?",
+                             (f"completed:{marker}",)).fetchone()
+    return row is not None
+
+  # ------------------------------------------------------- text search ---
+  def _search_text(self, query, limit=10):
+    tokens = re.sub(r"[^\w ]+", " ", query).split()
+    if not tokens:
+      return []
+    match_expr = " OR ".join(tokens)
+    rows = self._conn.execute(
+        "SELECT symbol_id, bm25(symbols_fts) AS rank FROM symbols_fts"
+        " WHERE symbols_fts MATCH ? ORDER BY rank LIMIT ?",
+        (match_expr, limit),
+    ).fetchall()
+    return [{"symbol_id": r[0], "score": -r[1]} for r in rows]
+
+  def _search_vector(self, embedding, limit=10):
+    vec_json = json.dumps(embedding)
+    rows = self._conn.execute(
+        "SELECT symbol_id, distance FROM symbols_vec"
+        " WHERE embedding MATCH vec_f32(?) AND k = ?",
+        (vec_json, limit),
+    ).fetchall()
+    return [{"symbol_id": r[0], "score": -r[1]} for r in rows]
+
+  # -------------------------------------------------------- transaction --
+  def _transaction(self):
+    return _ConnectionTransaction(self)
+
+  def close(self):
+    self._conn.close()
+
+  def upsert_symbol(self, symbol, dependencies=(), embedding=None, filestamps=()):
+    """One-transaction symbol upsert (KV + FTS + vec + filestamps, §5.5).
+
+    Writes the KV record (`symbol:<id>`), the FTS5 row, the vec0 row,
+    and any filestamp keys in a single SQLite transaction, so a crash
+    mid-write can never leave a symbol half-searchable.
+    """
+    record = symbol.to_dict()
+    params_desc = "; ".join(str(v) for v in (symbol.parameters_desc or {}).values())
+    # `keywords` is indexer-populated (Phase 2/3); tolerate records that
+    # predate it. Parameter *names* are never indexed (§5.5).
+    keywords = " ".join(getattr(symbol, "keywords", None) or ())
+    with self._write_scope():
+      # 1) KV record
+      self._conn.execute(
+          "INSERT OR REPLACE INTO kv_symbol (key, blob) VALUES (?, ?)",
+          (symbol.symbol_id, json.dumps(record)),
+      )
+      # 2) relational row
+      self._conn.execute(
+          "INSERT OR REPLACE INTO symbols (symbol_id, package_id, "
+          "parent_symbol_id, kind, qualified_name, signature, summary, "
+          "parameters_desc) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          (symbol.symbol_id, symbol.package_id, symbol.parent_symbol_id, symbol.kind,
+           symbol.qualified_name, symbol.signature, symbol.summary, params_desc),
+      )
+      # 3) FTS row (replace semantics: delete + insert)
+      self._conn.execute("DELETE FROM symbols_fts WHERE symbol_id = ?",
+                         (symbol.symbol_id,))
+      self._conn.execute(
+          "INSERT INTO symbols_fts (symbol_id, qualified_name, summary, "
+          "keywords, parameters_desc) VALUES (?, ?, ?, ?, ?)",
+          (symbol.symbol_id, symbol.qualified_name, symbol.summary, keywords,
+           params_desc),
+      )
+      # 4) vec0 row
+      if embedding is not None:
+        self._conn.execute("DELETE FROM symbols_vec WHERE symbol_id = ?",
+                           (symbol.symbol_id,))
+        self._conn.execute(
+            "INSERT INTO symbols_vec (symbol_id, embedding)"
+            " VALUES (?, vec_f32(?))",
+            (symbol.symbol_id, json.dumps(embedding)),
+        )
+      # 5) filestamps
+      for path_key, stamp in filestamps:
+        self._conn.execute(
+            "INSERT OR REPLACE INTO kv_filestamp (key, blob) VALUES (?, ?)",
+            (path_key, json.dumps(stamp)),
+        )
+      # 6) dependencies
+      self._conn.execute("DELETE FROM symbol_dependencies WHERE symbol_id = ?",
+                         (symbol.symbol_id,))
+      for dep in dependencies:
+        self._conn.execute(
+            "INSERT OR REPLACE INTO symbol_dependencies"
+            " (symbol_id, dependency_id) VALUES (?, ?)",
+            (symbol.symbol_id, dep),
+        )
+    return symbol.symbol_id
+
+  def get_symbol(self, symbol_id):
+    return self.get("symbol", symbol_id)
+
+  def delete_symbol(self, symbol_id):
+    with self._write_scope():
+      self._conn.execute("DELETE FROM symbols WHERE symbol_id = ?", (symbol_id,))
+      self._conn.execute("DELETE FROM symbols_fts WHERE symbol_id = ?", (symbol_id,))
+      self._conn.execute("DELETE FROM symbols_vec WHERE symbol_id = ?", (symbol_id,))
+      self._conn.execute("DELETE FROM symbol_dependencies WHERE symbol_id = ?",
+                         (symbol_id,))
+      self._conn.execute("DELETE FROM kv_symbol WHERE key = ?", (symbol_id,))
+
+  def upsert_package(self, package):
+    with self._write_scope():
+      self._conn.execute(
+          "INSERT OR REPLACE INTO packages (package_id, version, language, "
+          "origin_type, repo_url, root_folder_name, repo_subpath, "
+          "install_spec, extra) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          (
+              package.package_id,
+              package.version,
+              package.language,
+              package.origin_type,
+              package.repo_url,
+              package.root_folder_name,
+              package.repo_subpath,
+              (json.dumps(package.install_spec.to_dict())
+               if package.install_spec else None),
+              "{}",
+          ),
+      )
+      self._conn.execute(
+          "INSERT OR REPLACE INTO kv_package (key, blob) VALUES (?, ?)",
+          (package.package_id, json.dumps(package.to_dict())),
+      )
+
+  def get_package(self, package_id):
+    return self.get("package", package_id)
+
+  def delete_package(self, package_id):
+    with self._write_scope():
+      self._conn.execute("DELETE FROM packages WHERE package_id = ?", (package_id,))
+      self._conn.execute("DELETE FROM kv_package WHERE key = ?", (package_id,))
+
+
+class _ConnectionTransaction:
+  """Opt-in transaction scope (§5.5): commit on exit, rollback on error.
+
+  Non-nestable: opening one while another is active raises. Unscoped
+  methods stay on the autocommit path; transactions wrap multi-key
+  groups only (e.g. class-after-cluster writes).
+  """
+
+  def __init__(self, store):
+    self._store = store
+
+  def __enter__(self):
+    if self._store._txn_depth > 0:
+      raise RuntimeError("transaction already active (non-nestable)")
+    self._store._conn.execute("BEGIN IMMEDIATE")
+    self._store._txn_depth += 1
+    return self
+
+  def __exit__(self, exc_type, exc_value, traceback):
+    self._store._txn_depth -= 1
+    if exc_type is None:
+      self._store._conn.commit()
+    else:
+      self._store._conn.rollback()
+    return False

@@ -1,0 +1,232 @@
+"""SQLite storage tests — the Phase 1 exit criterion (§7.1).
+
+Covers BM25 ranking, vector nearest-neighbor search, partial updates
+without full index rewrites, and crash-resume hash queries.
+"""
+
+import pytest
+
+from ai_librarian.models import (
+    PackageRecord,
+    SourceCoordinate,
+    SymbolMetadata,
+)
+from ai_librarian.storage.base import (
+    Capability,
+    UnsupportedCapabilityError,
+    open_index_store,
+)
+from ai_librarian.storage.sqlite_store import SQLiteIndexStore
+
+
+# Hand-designed 4-dim vectors, embedded into the store's 768-dim space:
+# semantic neighbors must beat non-neighbors under cosine distance.
+def _vec(base):
+  out = [0.0] * 768
+  for i, value in enumerate(base):
+    out[i] = value
+  return out
+
+
+VECS = {
+    "distance_fn": _vec([1.0, 0.1, 0.0, 0.0]),
+    "distance_fn_v2": _vec([0.9, 0.1, 0.1, 0.0]),
+    "parser": _vec([0.0, 0.0, 1.0, 0.05]),
+}
+
+
+def _make_symbol(symbol_id, qualified_name, summary, parameters_desc=None):
+  return SymbolMetadata(
+      symbol_id=symbol_id,
+      package_id="demo",
+      kind="function",
+      qualified_name=qualified_name,
+      signature=f"def {qualified_name}(...): ...",
+      summary=summary,
+      parameters_desc=parameters_desc or {},
+      coordinates=SourceCoordinate(package_id="demo",
+                                   version="1.0",
+                                   relative_path="demo/mod.py",
+                                   start_line=1,
+                                   end_line=10,
+                                   ast_hash=f"h-{qualified_name}"),
+  )
+
+
+@pytest.fixture
+def store(tmp_path):
+  store = SQLiteIndexStore(uri=str(tmp_path / "index.db"))
+  yield store
+  store.close()
+
+
+def test_capabilities(store):
+  assert Capability.TEXT_SEARCH in store.capabilities
+  assert Capability.VECTOR_SEARCH in store.capabilities
+  assert Capability.ATOMIC_MULTI_KEY in store.capabilities
+
+
+def test_open_index_store_unknown_scheme_is_loud():
+  with pytest.raises(UnsupportedCapabilityError):
+    open_index_store("rocksdb:/tmp/whatever.db")
+
+
+def test_open_index_store_sqlite_variants(tmp_path):
+  for uri in ("sqlite:%s" % (tmp_path / "a.db"), "sqlite://%s" % (tmp_path / "b.db"),
+              "sqlite:%s" % (tmp_path / "c.db")):
+    store = open_index_store(uri)
+    assert isinstance(store, SQLiteIndexStore)
+    store.close()
+
+
+def test_kv_roundtrip_and_kinds(store):
+  store.set("package", "demo", {"name": "demo"})
+  store.set("symbol", "demo::f", {"summary": "doubles x"})
+  assert store.get("package", "demo") == {"name": "demo"}
+  assert store.get("symbol", "demo::f") == {"summary": "doubles x"}
+  assert store.kind_size("symbol") == 1
+  assert sorted(store.scan("package")) == [{"name": "demo"}]
+  store.delete("package", "demo")
+  assert store.get("package", "demo") is None
+
+
+def test_unknown_kind_is_loud(store):
+  with pytest.raises(KeyError):
+    store.get("bogus", "x")
+
+
+def test_bm25_ranking_prefers_on_topic_symbol(store):
+  store.upsert_package(
+      PackageRecord(package_id="demo",
+                    name="demo",
+                    version="1.0",
+                    language="python",
+                    origin_type="local",
+                    root_folder_name="demo"))
+  store.upsert_symbol(
+      _make_symbol("demo::spatial.mahalanobis",
+                   "spatial.mahalanobis",
+                   "Computes the Mahalanobis distance between two vectors.",
+                   parameters_desc={
+                       "u": "first vector",
+                       "v": "second vector"
+                   }))
+  store.upsert_symbol(
+      _make_symbol("demo::parse.tokenize", "parse.tokenize",
+                   "Splits raw text into tokens for parsing."))
+  hits = store.search_text("mahalanobis distance", limit=5)
+  assert hits, "expected FTS hits"
+  assert hits[0]["symbol_id"] == "demo::spatial.mahalanobis"
+
+
+def test_parameter_names_are_not_indexed(store):
+  symbol = _make_symbol("demo::spatial.mahalanobis",
+                        "spatial.mahalanobis",
+                        "Mahalanobis distance.",
+                        parameters_desc={
+                            "u": "first vector",
+                            "xyzzy_quantum_parameter": "unused placeholder",
+                        })
+  store.upsert_symbol(symbol)
+  # Searching the *name* of the placeholder parameter must not hit:
+  # parameter names are index noise (§5.5) — only descriptions enter.
+  hits = store.search_text("xyzzy_quantum_parameter", limit=5)
+  assert hits == []
+
+
+def test_vector_nearest_neighbor_search(store):
+  for symbol_id, vec in VECS.items():
+    store.upsert_symbol(_make_symbol(f"demo::{symbol_id}", symbol_id,
+                                     f"summary {symbol_id}"),
+                        embedding=vec)
+  hits = store.search_vector(VECS["distance_fn"], limit=2)
+  assert [h["symbol_id"] for h in hits][0] == "demo::distance_fn"
+  assert "demo::parser" not in [h["symbol_id"] for h in hits]
+
+
+def test_partial_update_keeps_other_symbols_searchable(store):
+  keep = _make_symbol("demo::keep", "keep", "unchanged symbol")
+  drop = _make_symbol("demo::drop", "drop", "obsolete symbol")
+  store.upsert_symbol(keep, embedding=VECS["distance_fn"])
+  store.upsert_symbol(drop, embedding=VECS["parser"])
+  # Partial update: rewrite only `drop`'s row set without reindexing
+  # the whole package.
+  store.upsert_symbol(_make_symbol("demo::drop", "drop", "now refactored"),
+                      embedding=VECS["parser"])
+  assert store.get_symbol("demo::drop")["summary"] == "now refactored"
+  # The untouched symbol keeps FTS + vec + KV rows.
+  hits = store.search_text("unchanged", limit=5)
+  assert [h["symbol_id"] for h in hits] == ["demo::keep"]
+  vec_hits = store.search_vector(VECS["distance_fn"], limit=2)
+  assert "demo::keep" in [h["symbol_id"] for h in vec_hits]
+
+
+def test_delete_symbol_removes_every_row(store):
+  sym = _make_symbol("demo::gone", "gone", "to be deleted")
+  store.upsert_symbol(sym,
+                      dependencies=["demo::other"],
+                      embedding=VECS["distance_fn"],
+                      filestamps=[("demo/mod.py", {
+                          "ast_hash": "h"
+                      })])
+  store.delete_symbol("demo::gone")
+  assert store.get_symbol("demo::gone") is None
+  assert store.search_text("to be deleted") == []
+  assert store.search_vector(VECS["distance_fn"]) == []
+  assert store.kind_size("symbol") == 0
+
+
+def test_crash_resume_hash_queries_via_filestamps(store):
+  sym = _make_symbol("demo::resume", "resume", "resumable work")
+  store.upsert_symbol(sym,
+                      filestamps=[("demo/mod.py", {
+                          "ast_hash": "h-resume",
+                          "mtime": 1
+                      })])
+  # Simulate a resumed indexer re-verifying work: a completed marker
+  # plus filestamp lookups answer "is this path already done?".
+  store.set_completed("pkg:demo:pass1")
+  assert store.is_completed("pkg:demo:pass1")
+  assert not store.is_completed("pkg:demo:pass2")
+  stamp = store.get("filestamp", "demo/mod.py")
+  assert stamp["ast_hash"] == "h-resume"
+
+
+def test_transaction_commits_and_rolls_back_atomically(store):
+  with store.transaction():
+    store.set("package", "tx1", {"v": 1})
+    store.set("symbol", "demo::tx", {"v": 1})
+  assert store.get("package", "tx1") == {"v": 1}
+  assert store.get("symbol", "demo::tx") == {"v": 1}
+  with pytest.raises(ValueError):
+    with store.transaction():
+      store.set("package", "tx2", {"v": 1})
+      store.set("symbol", "demo::tx2", {"v": 1})
+      raise ValueError("boom")
+  assert store.get("package", "tx2") is None
+  assert store.get("symbol", "demo::tx2") is None
+
+
+def test_transaction_is_non_nestable(store):
+  with store.transaction():
+    with pytest.raises(RuntimeError):
+      with store.transaction():
+        pass
+
+
+def test_upsert_package_roundtrip(store):
+  spec = None
+  package = PackageRecord(package_id="my_geometry_lib",
+                          name="my_geometry_lib",
+                          version="1.0",
+                          language="python",
+                          origin_type="github",
+                          repo_url="https://github.com/org/repo",
+                          root_folder_name="C",
+                          repo_subpath="libs/math",
+                          install_spec=spec)
+  store.upsert_package(package)
+  raw = store.get_package("my_geometry_lib")
+  assert raw["repo_subpath"] == "libs/math"
+  assert raw["root_folder_name"] == "C"
+  assert store.kind_size("package") == 1

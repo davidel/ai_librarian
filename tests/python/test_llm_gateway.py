@@ -1,0 +1,136 @@
+"""Gateway tests: rate limiting, stack rotation, JSON enforcement (§5.2)."""
+
+import pytest
+
+from ai_librarian.config import load_config
+from ai_librarian.llm.gateway import GatewayError, LLMGateway
+from ai_librarian.llm.transport import FakeLLM, TransportError
+
+__all__ = []
+
+
+def _gateway(profile_name, transports, **kwargs):
+  # The profile stack mirrors the transports' own model names, so
+  # entries align 1:1 with the scripted doubles.
+  config = load_config(environ={},
+                       overrides={
+                           "llm": {
+                               profile_name: {
+                                   "model": ",".join(t.model for t in transports)
+                               },
+                               "query_llm": {
+                                   "model": ",".join(t.model for t in transports)
+                               },
+                           },
+                       })
+  profile = config.llm_profile(profile_name)
+  # Defaults tuned for tests: instant transport retries, zero cool-off.
+  kwargs.setdefault("cool_off_s", 0.0)
+  kwargs.setdefault("retry_min_wait_s", 0.01)
+  kwargs.setdefault("retry_max_wait_s", 0.01)
+  return LLMGateway(profile, transports=transports, **kwargs)
+
+
+def test_transport_error_rotates_to_next_entry():
+  primary = FakeLLM(model="llama3.1:8b")
+  fallback = FakeLLM(model="fake-fallback")
+  primary.queue_error("llama3.1:8b", TransportError("429 too many"))
+  fallback.queue("fake-fallback", '{"answer": 42}')
+  gateway = _gateway("indexer_llm", [primary, fallback])
+  result = gateway.chat_json("say the answer")
+  assert result == {"answer": 42}
+  # Transport errors retry (3 attempts, exponential backoff) before
+  # rotating: the primary saw the full retry budget, then the fallback
+  # served the call.
+  assert len(primary.invocations) == 3
+  assert len(fallback.invocations) == 1
+
+
+def test_all_entries_failing_raises_gateway_error():
+  first = FakeLLM(model="llama3.1:8b")
+  second = FakeLLM(model="fake-fallback")
+  first.queue_error("llama3.1:8b", TransportError("500"))
+  second.queue_error("fake-fallback", TransportError("503"))
+  gateway = _gateway("indexer_llm", [first, second])
+  with pytest.raises(GatewayError):
+    gateway.chat("hi")
+  # Both entries exhausted their retry budget before the gateway gave up.
+  assert len(first.invocations) == 3
+  assert len(second.invocations) == 3
+
+
+def test_cool_off_expires_and_primary_is_repromoted():
+  primary = FakeLLM(model="llama3.1:8b")
+  primary.queue_error("llama3.1:8b", TransportError("boom"))
+  gateway = _gateway("indexer_llm", [primary])
+  with pytest.raises(GatewayError):
+    gateway.chat("once")
+  # Cool-off expired instantly (gateway built with cool_off_s=0.0): the
+  # primary is re-promoted on the next call and the scripted queue
+  # serves the recovery response (3 retry invocations + 1 success).
+  primary.queue("llama3.1:8b", "recovered")
+  assert gateway.chat("twice") == "recovered"
+  assert len(primary.invocations) == 4
+  # The re-promoted primary keeps serving subsequent calls.
+  primary.queue("llama3.1:8b", "again")
+  assert gateway.chat("third") == "again"
+  assert len(primary.invocations) == 5
+
+
+def test_chat_json_retries_malformed_then_succeeds():
+  llm = FakeLLM(model="llama3.1:8b")
+  llm.queue("llama3.1:8b", "```json\n{\"broken\":\n```")
+  llm.queue("llama3.1:8b", '{"ok": true}')
+  gateway = _gateway("indexer_llm", [llm])
+  result = gateway.chat_json("give me json")
+  assert result == {"ok": True}
+  assert len(llm.invocations) == 2
+
+
+def test_chat_json_gives_up_after_limit():
+  llm = FakeLLM(model="llama3.1:8b")
+  for _ in range(3):
+    llm.queue("llama3.1:8b", "not json at all")
+  gateway = _gateway("indexer_llm", [llm])
+  with pytest.raises(GatewayError):
+    gateway.chat_json("give me json")
+  assert len(llm.invocations) == 3
+
+
+def test_chat_json_validator_feedback():
+  llm = FakeLLM(model="llama3.1:8b")
+  llm.queue("llama3.1:8b", '{"kind": "wrong"}')
+  llm.queue("llama3.1:8b", '{"kind": "pip"}')
+
+  def validate(raw):
+    if raw.get("kind") not in ("pip", "apt"):
+      return "kind must be pip or apt"
+    return None
+
+  gateway = _gateway("indexer_llm", [llm])
+  result = gateway.chat_json("install spec", validate=validate)
+  assert result == {"kind": "pip"}
+  assert len(llm.invocations) == 2
+
+
+def test_rate_limiter_spacing():
+  import time
+
+  from ai_librarian.llm.gateway import RateLimiter
+  limiter = RateLimiter(requests_per_minute=6000.0)  # 10ms spacing
+  started = time.monotonic()
+  for _ in range(3):
+    limiter.acquire()
+  elapsed = time.monotonic() - started
+  assert elapsed >= 0.02  # at least 2 * 10ms
+  unlimited = RateLimiter(requests_per_minute=0)
+  assert unlimited._min_interval == 0.0
+
+
+def test_fake_llm_deterministic_embeddings():
+  a = FakeLLM().embed("mahalanobis distance")
+  b = FakeLLM().embed("mahalanobis distance")
+  c = FakeLLM().embed("cosine similarity")
+  assert a == b
+  assert a != c
+  assert len(a) == FakeLLM.FAKE_DIM
