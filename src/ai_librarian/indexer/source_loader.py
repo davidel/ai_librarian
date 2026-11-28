@@ -1,0 +1,634 @@
+"""Source acquisition: turn a local path or git URL into an indexable tree.
+
+The loader is the only component that knows how to acquire source; every
+downstream stage (parsing, summarization, persistence) works on a plain
+filesystem directory plus the identity record produced here.
+
+Portability model
+-----------------
+
+A package is identified by ``(protocol, relative_path)`` where
+``relative_path`` is anchored at a *user-declared* root, never at a
+machine-specific prefix:
+
+* ``github:org/repo[/sub/path]`` — a GitHub checkout, optionally anchored
+  at a subdirectory (``/tree/<ref>/<sub>`` URLs).
+* ``git:<host>/<path>`` — any other git URL (GitLab, self-hosted, ...),
+  optionally pinned with a trailing ``@<ref>``.
+* ``local:<path-below-a-configured-root>`` — e.g. user root ``/A/B`` and
+  target ``/A/B/C/D`` give ``local:C/D``.
+
+This is what makes a moved mount harmless: when ``/A/B`` is relocated to
+``/X/Y``, only the configured root changes; ``local:C/D`` — and therefore
+the package id and every stored coordinate — keeps resolving.
+
+Version pinning
+---------------
+
+``version`` is the git commit SHA when the tree lives inside a git
+repository (or was cloned from one), else a deterministic SHA-256 over
+the tree's file contents. Downstream stages must treat it as opaque.
+
+Manifest scan
+-------------
+
+The loader never executes manifest files. ``setup.py`` is read through
+the ``ast`` module (a call-keyword lookup, no evaluation); the rest are
+parsed with dedicated readers. Scan results feed InstallSpec generation,
+which still re-verifies every claim deterministically — the scan is
+evidence, not instruction.
+"""
+
+import ast
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from collections import namedtuple
+from urllib.parse import urlparse
+
+from ai_librarian.models import PackageRecord
+
+__all__ = [
+    "ManifestInfo",
+    "LoadedSource",
+    "SourceLoadError",
+    "load_source",
+    "cleanup_loaded_source",
+    "parse_remote_target",
+    "tree_content_hash",
+]
+
+
+#: Raised when a target cannot be acquired, anchored, or pinned.
+class SourceLoadError(Exception):
+  pass
+
+
+#: One manifest file found at the package root. ``path`` is relative to
+#: the package root; ``kind`` is one of MANIFEST_KINDS. ``project_name``
+#: and ``declared_dependencies`` carry only what a deterministic reader
+#: could honestly extract (never invented, empty when absent).
+ManifestInfo = namedtuple(
+    "ManifestInfo",
+    ["path", "kind", "project_name", "declared_dependencies"],
+)
+ManifestInfo.__new__.__defaults__ = (None, ())
+
+#: Directories excluded from tree hashing (and from the language census):
+#: volatile or tool-owned content must not shift a content-hash version.
+_IGNORED_DIRS = frozenset([
+    ".git",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "node_modules",
+    "build",
+    "dist",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".hypothesis",
+    ".ruff_cache",
+])
+
+_IGNORED_SUFFIXES = (".pyc", ".pyo")
+
+_PYTHON_MANIFEST_KINDS = ("pyproject", "setup_py")
+_CPP_MANIFEST_KINDS = ("cmake", "conanfile", "vcpkg")
+
+#: Longest manifest filename wins per kind; checked at the package root.
+_MANIFEST_FILES = (
+    ("pyproject.toml", "pyproject"),
+    ("setup.py", "setup_py"),
+    ("CMakeLists.txt", "cmake"),
+    ("conanfile.txt", "conanfile"),
+    ("vcpkg.json", "vcpkg"),
+    ("Makefile", "makefile"),
+    ("README.md", "readme"),
+)
+
+_GIT_TIMEOUT_SECONDS = 300
+
+
+def load_source(target, source_roots=()):
+  """Acquire a package source tree from a local path or git URL.
+
+  Args:
+    target: An existing local directory path, or a ``github:``-style
+      HTTPS URL (optionally with ``/tree/<ref>[/<sub>]`` anchoring), or
+      any git URL (optionally ``@<ref>``-pinned).
+    source_roots: User-declared local roots; a local target must sit
+      below one of them (longest-prefix match) to get a portable
+      ``relative_path``.
+
+  Returns:
+    LoadedSource: identity record (a validated PackageRecord), the
+    absolute workspace path holding the package root, the discovered
+    manifests, and whether the workspace is a temporary clone the caller
+    must discard.
+
+  Raises:
+    SourceLoadError: The target is neither an existing directory nor a
+      supported URL, a local target matches no configured root, a remote
+      cannot be cloned or pinned, or the language cannot be determined.
+  """
+  if not isinstance(target, str) or not target.strip():
+    raise SourceLoadError("target must be a non-empty string")
+  target = os.path.expanduser(target.strip())
+  remote = parse_remote_target(target)
+  if remote is not None:
+    return _load_remote(remote)
+  return _load_local(target, tuple(source_roots))
+
+
+def cleanup_loaded_source(loaded):
+  """Discard a temporary clone workspace; local workspaces are kept."""
+  if loaded.temp_workspace:
+    shutil.rmtree(loaded.workspace_path, ignore_errors=True)
+
+
+class LoadedSource(
+    namedtuple(
+        "LoadedSourceBase",
+        [
+            "package",  # models.PackageRecord (identity + anchors)
+            "workspace_path",  # absolute path of the package root
+            "manifests",  # tuple[ManifestInfo] at the package root
+            "temp_workspace",  # True when workspace_path is a tmp clone
+        ],
+    )):
+  """Result of acquiring one package's source."""
+  __slots__ = ()
+
+
+# --------------------------------------------------------------------------
+# Remote target parsing (pure, unit-tested without network)
+# --------------------------------------------------------------------------
+
+_REMOTE_SCHEMES = ("http", "https", "ssh", "git", "file")
+_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+def parse_remote_target(target):
+  """Parse a URL-shaped target into a normalized remote descriptor.
+
+  Returns None when ``target`` does not look like a URL (the caller then
+  treats it as a local path). Descriptor fields:
+
+  * ``kind``: ``"github"`` or ``"git_url"``.
+  * ``clone_url``: URL to clone (SSH shortened forms normalized to
+    HTTPS, ``.git`` kept — some hosts require it).
+  * ``base_url``: browser-style base without ``.git`` for tier-4 URL
+    construction (``<base>/<version>/<repo_subpath>/<relative_path>``).
+  * ``ref``: branch/tag/SHA to pin, or None for the remote default.
+  * ``repo_subpath``: in-repo anchoring path, "" for the whole repo.
+  * ``identity_path``: stable path below the protocol that the package
+    id is built from (``org/repo[/sub]``).
+  """
+  if "://" not in target and not target.startswith("git@"):
+    return None
+  if target.startswith("git@"):
+    # git@github.com:org/repo.git -> https://github.com/org/repo.git
+    host, _, path = target.partition(":")
+    if not host.endswith(".com") and "." not in host.split("@")[-1]:
+      raise SourceLoadError(f"unrecognized scp-style git target: {target!r}")
+    host = host.split("@")[-1]
+    target = f"https://{host}/{path}"
+
+  parsed = urlparse(target)
+  if parsed.scheme not in _REMOTE_SCHEMES:
+    raise SourceLoadError(f"unsupported URL scheme in {target!r}")
+
+  ref = None
+  repo_subpath = ""
+  path = parsed.path
+  # Trailing ``@<ref>`` pins the clone; applies to every URL scheme
+  # (fixture file:// repos use it too).
+  if "@" in path.split("/")[-1]:
+    path, _, ref = path.rpartition("@")
+    ref = ref or None
+
+  had_git = path.endswith(".git")
+
+  is_github = parsed.netloc == "github.com"
+  segments = [s for s in path.split("/") if s]
+  if parsed.scheme == "file":
+    # A file URL has no owner/repo structure: the whole path is the
+    # repository, so ``/tree/<ref>[/<sub>]`` anchoring is located at
+    # the last occurrence of the separator.
+    before, sep, after = path.rpartition("/tree/")
+    if sep:
+      head, _, tail = after.partition("/")
+      ref = ref or head
+      repo_subpath = tail
+      path = before
+      identity_path = path.lstrip("/") + (f"/{tail}" if tail else "")
+    else:
+      identity_path = path.lstrip("/")
+  elif len(segments) < 2:
+    raise SourceLoadError(f"git URL must include <host>/<owner>/<repo>: {target!r}")
+  else:
+    if segments[0] == "github.com":
+      # scheme://github.com/... (host inside path) — normalize.
+      segments = segments[1:]
+    # ".git" is a clone-transport suffix, not part of the identity.
+    segments[1] = re.sub(r"\.git$", "", segments[1])
+    identity_path = "/".join(segments[:2])
+    if len(segments) >= 4 and segments[2] in ("tree", "blob"):
+      # ``/tree/<ref>[/<sub>]`` anchors the package at a subdirectory
+      # of the repo; ``blob`` URLs point at single files and are never
+      # package anchors.
+      if segments[2] == "blob":
+        raise SourceLoadError(
+            "file-blob URLs are not package anchors; use /tree/<ref>/..."
+            f" in {target!r}")
+      ref = segments[3] if ref is None else ref
+      repo_subpath = "/".join(s for s in segments[4:] if s)
+      if ".." in repo_subpath.split("/"):
+        raise SourceLoadError(f"subpath must not traverse up: {target!r}")
+      identity_path = "/".join(segments[:2] + segments[4:])
+    elif is_github and len(segments) > 2:
+      # org/repo/<unknown>/... — not an anchoring form we accept.
+      raise SourceLoadError(f"unexpected GitHub URL shape (use the repo root or "
+                            f"/tree/<ref>/<sub>): {target!r}")
+
+  if parsed.scheme == "file":
+    clone_url = f"file://{path}"
+  else:
+    owner_repo = "/".join(segments[:2])
+    suffix = ".git" if had_git else ""
+    if parsed.scheme == "ssh" and "@" in (parsed.netloc or ""):
+      # ssh://git@host/path -> https://host/path (credentials-free).
+      clone_url = (f"https://{parsed.netloc.split('@')[-1]}/{owner_repo}"
+                   f"{suffix}")
+    else:
+      clone_url = f"{parsed.scheme}://{parsed.netloc}/{owner_repo}{suffix}"
+  base_url = re.sub(r"\.git$", "", clone_url)
+
+  return {
+      "kind": "github" if is_github else "git_url",
+      "clone_url": clone_url,
+      "base_url": base_url,
+      "ref": ref,
+      "repo_subpath": repo_subpath,
+      "identity_path": identity_path,
+  }
+
+
+# --------------------------------------------------------------------------
+# Local acquisition
+# --------------------------------------------------------------------------
+
+
+def _load_local(directory, source_roots):
+  if not os.path.isdir(directory):
+    raise SourceLoadError(f"not an existing directory: {directory!r}")
+  real = os.path.realpath(directory)
+  relative_path = _trim_to_configured_root(real, source_roots)
+  package_id = f"local:{relative_path}"
+  root_folder_name = os.path.basename(relative_path.rstrip("/")) or relative_path
+  version = _local_version(real)
+  manifests = _scan_manifests(real)
+  language = _detect_language(real, manifests)
+  package = PackageRecord(
+      package_id=package_id,
+      name=root_folder_name,
+      version=version,
+      language=language,
+      origin_type="local",
+      root_folder_name=root_folder_name,
+  )
+  return LoadedSource(
+      package=package,
+      workspace_path=real,
+      manifests=manifests,
+      temp_workspace=False,
+  )
+
+
+def _trim_to_configured_root(real_path, source_roots):
+  """Longest-prefix match of the real path against configured roots.
+
+  Matching happens on whole path components, so root ``/A/B`` trims
+  ``/A/B/C/D`` to ``C/D`` but does *not* match ``/A/BC``. Paths outside
+  every root fail loudly: silently anchoring at the filesystem root
+  would break the moved-mount guarantee.
+  """
+  if not source_roots:
+    raise SourceLoadError(f"no source_roots configured; cannot anchor {real_path!r} — "
+                          "add its parent root to [indexing] source_lookup_paths")
+  best = None
+  for root in source_roots:
+    root_real = os.path.realpath(os.path.expanduser(root))
+    candidate = os.path.relpath(real_path, root_real)
+    if candidate.startswith("..") or os.path.isabs(candidate):
+      continue
+    if best is None or len(root_real) > len(best[0]):
+      best = (root_real, candidate)
+  if best is None:
+    raise SourceLoadError(f"{real_path!r} sits below none of the configured roots "
+                          f"{list(source_roots)!r} — add a root that contains it")
+  return best[1].replace(os.sep, "/")
+
+
+def _local_version(directory):
+  """Commit SHA when inside a git work tree, else a content hash."""
+  try:
+    proc = subprocess.run(
+        ["git", "-C", directory, "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    return proc.stdout.strip()
+  except (subprocess.SubprocessError, OSError):
+    return tree_content_hash(directory)
+
+
+def tree_content_hash(directory):
+  """Deterministic SHA-256 over the tree's file names and contents.
+
+  Sorted relative paths make the digest independent of directory
+  iteration order across machines; ignored directories and bytecode
+  keep tool churn out of the identity.
+  """
+  digest = hashlib.sha256()
+  entries = []
+  for current, dirs, files in os.walk(directory):
+    dirs[:] = sorted(d for d in dirs if d not in _IGNORED_DIRS)
+    for name in sorted(files):
+      if name.endswith(_IGNORED_SUFFIXES):
+        continue
+      full = os.path.join(current, name)
+      rel = os.path.relpath(full, directory).replace(os.sep, "/")
+      entries.append((rel, full))
+  for rel, full in sorted(entries):
+    digest.update(rel.encode("utf-8"))
+    digest.update(b"\0")
+    with open(full, "rb") as handle:
+      while True:
+        chunk = handle.read(1 << 20)
+        if not chunk:
+          break
+        digest.update(chunk)
+    digest.update(b"\0")
+  return "sha256:" + digest.hexdigest()
+
+
+# --------------------------------------------------------------------------
+# Remote acquisition (shallow clone + SHA pinning)
+# --------------------------------------------------------------------------
+
+
+def _load_remote(remote):
+  workspace_base = tempfile.mkdtemp(prefix="ai-librarian-src-")
+  clone_dir = os.path.join(workspace_base, "repo")
+  try:
+    _clone(remote, clone_dir)
+    commit = _git_output(["rev-parse", "HEAD"], cwd=clone_dir)
+    package_root = clone_dir
+    if remote["repo_subpath"]:
+      package_root = os.path.join(clone_dir, *remote["repo_subpath"].split("/"))
+      if not os.path.isdir(package_root):
+        raise SourceLoadError(
+            f"anchored subpath {remote['repo_subpath']!r} not found in "
+            f"{remote['clone_url']!r}")
+    manifests = _scan_manifests(package_root)
+    language = _detect_language(package_root, manifests)
+    package_id = f"{remote['kind']}:{remote['identity_path']}"
+    root_folder_name = (remote["repo_subpath"].rpartition("/")[2]
+                        if remote["repo_subpath"] else
+                        remote["identity_path"].rpartition("/")[2])
+    package = PackageRecord(
+        package_id=package_id,
+        name=root_folder_name,
+        version=commit,
+        language=language,
+        origin_type=remote["kind"],
+        repo_url=remote["base_url"],
+        root_folder_name=root_folder_name,
+        repo_subpath=remote["repo_subpath"],
+    )
+  except BaseException:
+    shutil.rmtree(workspace_base, ignore_errors=True)
+    raise
+  return LoadedSource(
+      package=package,
+      workspace_path=package_root,
+      manifests=manifests,
+      temp_workspace=True,
+  )
+
+
+def _clone(remote, clone_dir):
+  """Shallow clone pinned to ``ref``; exact SHAs use the fetch form."""
+  url = remote["clone_url"]
+  ref = remote["ref"]
+  if ref and _SHA_RE.match(ref):
+    _git_output(["init", "--quiet", clone_dir])
+    _git_output(["remote", "add", "origin", url], cwd=clone_dir)
+    _git_output(["fetch", "--depth", "1", "--quiet", "origin", ref], cwd=clone_dir)
+    _git_output(["checkout", "--quiet", "FETCH_HEAD"], cwd=clone_dir)
+    return
+  args = ["clone", "--quiet", "--depth", "1"]
+  if ref:
+    args += ["--branch", ref]
+  args += [url, clone_dir]
+  try:
+    _git_output(args, timeout=_GIT_TIMEOUT_SECONDS)
+  except SourceLoadError as error:
+    raise SourceLoadError(f"cloning {url!r} failed: {error}") from error
+
+
+def _git_output(args, cwd=None, timeout=30):
+  try:
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+  except (subprocess.SubprocessError, OSError) as error:
+    raise SourceLoadError(f"git {' '.join(args)} failed: {error}") from error
+  if proc.returncode != 0:
+    raise SourceLoadError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
+  return proc.stdout.strip()
+
+
+# --------------------------------------------------------------------------
+# Manifest scan (deterministic readers; setup.py is parsed, never run)
+# --------------------------------------------------------------------------
+
+
+def _scan_manifests(package_root):
+  found = []
+  for filename, kind in _MANIFEST_FILES:
+    full = os.path.join(package_root, filename)
+    if not os.path.isfile(full):
+      continue
+    reader = _MANIFEST_READERS[kind]
+    try:
+      project_name, dependencies = reader(full)
+    except (OSError, ValueError, SyntaxError, KeyError, json.JSONDecodeError,
+            AttributeError, IndexError) as error:
+      # A malformed manifest must not abort indexing; generation later
+      # re-reads it and validation distrusts anything unverifiable.
+      project_name, dependencies = None, ()
+      del error  # recorded by the caller through kind-level absence
+    found.append(
+        ManifestInfo(
+            path=filename,
+            kind=kind,
+            project_name=project_name,
+            declared_dependencies=tuple(dependencies),
+        ))
+  return tuple(found)
+
+
+def _read_pyproject(path):
+  import tomllib
+  with open(path, "rb") as handle:
+    data = tomllib.load(handle)
+  project = data.get("project") or {}
+  name = project.get("name")
+  deps = [_normalize_pep508(dep) for dep in (project.get("dependencies") or [])]
+  poetry_deps = ((data.get("tool") or {}).get("poetry") or {}).get("dependencies") or {}
+  deps.extend(_normalize_pep508(key) for key in poetry_deps if key != "python")
+  return name, deps
+
+
+def _read_setup_py(path):
+  """Extract ``setup(name=..., install_requires=[...])`` without running.
+
+  ``setup.py`` is arbitrary code; executing third-party files during
+  indexing would be an injection vector, so the AST is inspected
+  statically and anything not literally visible is left unknown.
+  """
+  with open(path, encoding="utf-8") as handle:
+    tree = ast.parse(handle.read(), filename=path)
+  name, deps = None, []
+  for node in ast.walk(tree):
+    if not isinstance(node, ast.Call):
+      continue
+    func = node.func
+    called = getattr(func, "id", None) or getattr(func, "attr", None)
+    if called != "setup":
+      continue
+    for keyword in node.keywords:
+      if keyword.arg == "name" and isinstance(keyword.value, ast.Constant):
+        name = keyword.value.value
+      if keyword.arg == "install_requires" and isinstance(keyword.value,
+                                                          (ast.List, ast.Tuple)):
+        for element in keyword.value.elts:
+          if isinstance(element, ast.Constant) and isinstance(element.value, str):
+            deps.append(_normalize_pep508(element.value))
+  return name, deps
+
+
+def _read_cmake(path):
+  text = _read_text(path)
+  name = None
+  deps = []
+  for match in re.finditer(r"\bproject\s*\(\s*([A-Za-z0-9_.-]+)", text):
+    name = match.group(1)
+    break
+  for pattern in (r"\bfind_package\s*\(\s*([A-Za-z0-9_.-]+)",
+                  r"\bFetchContent_Declare\s*\(\s*([A-Za-z0-9_.-]+)"):
+    deps.extend(m.group(1) for m in re.finditer(pattern, text))
+  return name, _dedup(deps)
+
+
+def _read_conanfile_txt(path):
+  text = _read_text(path)
+  section = re.search(r"\[requires\](.*?)(?:\n\[|\Z)", text, re.DOTALL)
+  deps = []
+  if section:
+    for line in section.group(1).splitlines():
+      token = line.strip().split("/")[0]
+      if token:
+        deps.append(token)
+  return None, _dedup(deps)
+
+
+def _read_vcpkg_json(path):
+  with open(path, encoding="utf-8") as handle:
+    data = json.load(handle)
+  deps = []
+  for dep in data.get("dependencies") or []:
+    if isinstance(dep, str):
+      deps.append(dep)
+    elif isinstance(dep, dict) and isinstance(dep.get("name"), str):
+      deps.append(dep["name"])
+  return data.get("name"), _dedup(deps)
+
+
+def _read_unparsed(path):
+  """Makefile / README: recorded for generation context, not parsed."""
+  return None, ()
+
+
+def _read_text(path):
+  with open(path, encoding="utf-8", errors="replace") as handle:
+    return handle.read()
+
+
+def _normalize_pep508(requirement):
+  """``requests[socks]>=2 ; python_version>'3'`` -> ``requests``."""
+  token = re.split(r"[;<>=!\[ \t]", requirement.strip(), maxsplit=1)[0]
+  return token.strip()
+
+
+def _dedup(items):
+  return tuple(dict.fromkeys(items))
+
+
+_MANIFEST_READERS = {
+    "pyproject": _read_pyproject,
+    "setup_py": _read_setup_py,
+    "cmake": _read_cmake,
+    "conanfile": _read_conanfile_txt,
+    "vcpkg": _read_vcpkg_json,
+    "makefile": _read_unparsed,
+    "readme": _read_unparsed,
+}
+
+# --------------------------------------------------------------------------
+# Language detection
+# --------------------------------------------------------------------------
+
+_CPP_EXTENSIONS = (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".h", ".hxx")
+
+
+def _detect_language(package_root, manifests):
+  """Decisive manifest first, then a file-extension census.
+
+  A Python manifest outranks a C++ one because ``pyproject.toml``/
+  ``setup.py`` are unambiguous statements of the package's primary
+  language; C++ manifests (CMake etc.) are also used by Python builds,
+  so the tiebreak matters. Census keeps manifest-less trees indexable.
+  """
+  kinds = {manifest.kind for manifest in manifests}
+  if kinds & set(_PYTHON_MANIFEST_KINDS):
+    return "python"
+  if kinds & set(_CPP_MANIFEST_KINDS):
+    return "cpp"
+  python_files = cpp_files = 0
+  for _current, dirs, files in os.walk(package_root):
+    dirs[:] = [d for d in dirs if d not in _IGNORED_DIRS]
+    for filename in files:
+      if filename.endswith(".py"):
+        python_files += 1
+      elif filename.endswith(_CPP_EXTENSIONS):
+        cpp_files += 1
+  if python_files >= cpp_files and python_files > 0:
+    return "python"
+  if cpp_files > 0:
+    return "cpp"
+  raise SourceLoadError(
+      f"cannot determine the language of {package_root!r}: no Python or "
+      "C++ manifests and no .py/.cpp/.hpp sources")
