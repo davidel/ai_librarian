@@ -209,7 +209,11 @@ class FailureTally:
 
   def record(self, what, detail):
     self.failures.setdefault(what, []).append(detail)
-    self.logger.warning("failure[%s]: %s", what, detail)
+    # ERROR, not WARNING: anything recorded here flips the process exit
+    # code to 1. A run that fails must say why at the strictest level a
+    # caller may configure, otherwise `--log_level error` hides the only
+    # diagnostic the operator gets.
+    self.logger.error("failure[%s]: %s", what, detail)
 
   @property
   def total(self):

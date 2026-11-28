@@ -125,6 +125,12 @@ class SQLiteIndexStore(IndexStore):
     # `_write_scope`, which serializes transactions on that lock.
     self._write_lock = threading.RLock()
     self._conn = sqlite3.connect(self.path, check_same_thread=False)
+    # Extension loading is opt-in per connection in the sqlite3 module:
+    # some CPython builds allow loads by default, others raise
+    # "not authorized". Build variants compiled with
+    # SQLITE_OMIT_LOAD_EXTENSION lack the method entirely, so gate it.
+    if hasattr(self._conn, "enable_load_extension"):
+      self._conn.enable_load_extension(True)
     sqlite_vec.load(self._conn)
     # The vec0 table's width must match the embedding transport's
     # output; the pipeline probes that dimension and passes it here.

@@ -1,5 +1,7 @@
 [build-system]
-requires = ["setuptools>=68"]
+# setuptools >= 77 is the first release that accepts `project.license`
+# as a plain SPDX string; older versions fail the build on that field.
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,7 +10,8 @@ version = "0.1.0"
 description = "Two-phase library discovery index for AI coding agents: search_library + fetch_symbol_source"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
   "openai>=1.30",
   "tenacity>=8.2",
