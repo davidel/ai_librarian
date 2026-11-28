@@ -3,12 +3,27 @@
 import pytest
 
 from ai_librarian.models import (
+    ExtractedSymbol,
     InstallSpec,
     PackageRecord,
     SourceCoordinate,
     SymbolMetadata,
     content_digest,
+    disambiguate_overloads,
 )
+
+
+def _extracted(name, rel_path="pkg/mod.cpp", start=1, end=5, package_id="local:pkg"):
+  return ExtractedSymbol(
+      symbol_id=ExtractedSymbol.make_symbol_id(package_id, name),
+      kind="function",
+      qualified_name=name,
+      signature=f"{name}()",
+      relative_path=rel_path,
+      start_line=start,
+      end_line=end,
+      ast_hash=f"ast-{name}-{start}",
+  )
 
 
 def test_install_spec_validations():
@@ -124,6 +139,56 @@ def test_source_coordinate_validations():
                      start_line=5,
                      end_line=2,
                      ast_hash="h")
+
+
+def test_disambiguate_overloads_suffixes_secondary_names():
+  first = _extracted("util::load", start=10, end=20)
+  second = _extracted("util::load", start=30, end=40)
+  other = _extracted("util::save", start=50, end=60)
+  result = disambiguate_overloads([second, first, other])
+  by_id = {s.symbol_id: s for s in result}
+  assert by_id["local:pkg::util::load"].qualified_name == "util::load"
+  assert by_id["local:pkg::util::load#2"].qualified_name == "util::load#2"
+  assert by_id["local:pkg::util::load#2"].start_line == 30
+  # Unique names pass through untouched, input order preserved.
+  assert by_id["local:pkg::util::save"].qualified_name == "util::save"
+  assert [s.symbol_id for s in result] == [
+      "local:pkg::util::load#2", "local:pkg::util::load", "local:pkg::util::save"
+  ]
+
+
+def test_disambiguate_overloads_order_is_positional_not_list_order():
+  listed_second = _extracted("ns::run", rel_path="pkg/a.cpp", start=40, end=50)
+  listed_first = _extracted("ns::run", rel_path="pkg/b.cpp", start=1, end=9)
+  # (relative_path, start_line) puts pkg/a.cpp first regardless of the
+  # order the symbols arrive in.
+  result = disambiguate_overloads([listed_second, listed_first])
+  assert result[0].symbol_id == "local:pkg::ns::run"
+  assert result[1].symbol_id == "local:pkg::ns::run#2"
+  # Reversing the input list keeps the same line -> id mapping.
+  result = disambiguate_overloads([listed_first, listed_second])
+  mapping = {(s.relative_path, s.start_line): s.symbol_id for s in result}
+  assert mapping[("pkg/a.cpp", 40)] == "local:pkg::ns::run"
+  assert mapping[("pkg/b.cpp", 1)] == "local:pkg::ns::run#2"
+
+
+def test_disambiguate_overloads_three_way_and_singletons():
+  symbols = [
+      _extracted("dup", start=1, end=2),
+      _extracted("dup", start=5, end=6),
+      _extracted("dup", start=9, end=10),
+      _extracted("solo", start=1, end=2),
+  ]
+  ids = {s.symbol_id for s in disambiguate_overloads(symbols)}
+  assert ids == {
+      "local:pkg::dup", "local:pkg::dup#2", "local:pkg::dup#3", "local:pkg::solo"
+  }
+
+
+def test_disambiguate_overloads_noop_without_collisions():
+  symbols = [_extracted("a"), _extracted("b", rel_path="pkg/other.cpp")]
+  result = disambiguate_overloads(symbols)
+  assert result == symbols
 
 
 def test_content_digest_deterministic_and_order_sensitive():

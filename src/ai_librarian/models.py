@@ -13,6 +13,7 @@ from collections import namedtuple
 __all__ = [
     "CallEdge",
     "DynamicCall",
+    "disambiguate_overloads",
     "ExtractedSymbol",
     "InstallSpec",
     "ModuleImports",
@@ -632,6 +633,57 @@ class ExtractedSymbol(ExtractedSymbolBase):
   def _replace_cooked(self, **kwargs):
     """`_replace` re-runs the cooked `__new__`, preserving validation."""
     return type(self)(**{**self._asdict(), **kwargs})
+
+
+def disambiguate_overloads(extracted_symbols):
+  """Assign deterministic ids when several symbols share one name.
+
+  Two C++ overloads of ``ns::func`` extract the same symbol_id (ids
+  hash the qualified name only), and a duplicate id with different
+  content is rejected downstream. Overloads are ordered by
+  ``(relative_path, start_line, end_line)``; the first keeps the bare
+  id and later ones gain a ``#2``, ``#3``, ... suffix. Symbols with
+  unique names are returned unchanged. Statically resolved call edges
+  are unaffected: edges were built against the bare id, which the
+  primary overload retains, so bare-name calls land on the primary.
+
+  Args:
+    extracted_symbols: iterable of ExtractedSymbol.
+
+  Returns:
+    list of ExtractedSymbol, in input order.
+  """
+  grouped = {}
+  for symbol in extracted_symbols:
+    grouped.setdefault(symbol.qualified_name, []).append(symbol)
+  suffixed = {}
+  for group in grouped.values():
+    if len(group) < 2:
+      continue
+    ranked = sorted(group, key=lambda s: (s.relative_path, s.start_line, s.end_line))
+    for position, symbol in enumerate(ranked):
+      if position:
+        suffixed[id(symbol)] = f"{symbol.qualified_name}#{position + 1}"
+  result = []
+  for symbol in extracted_symbols:
+    new_name = suffixed.get(id(symbol))
+    if new_name is None:
+      result.append(symbol)
+      continue
+    # Ids are `{package_id}::{qualified_name}` by construction; swap the
+    # name in the tail instead of re-deriving the prefix (ExtractedSymbol
+    # does not carry package_id as a field).
+    tail_len = len(symbol.qualified_name)
+    if symbol.symbol_id[-tail_len:] == symbol.qualified_name:
+      prefix = symbol.symbol_id[:-tail_len]
+    else:
+      prefix = symbol.symbol_id + "::"
+    result.append(
+        symbol._replace_cooked(
+            symbol_id=f"{prefix}{new_name}",
+            qualified_name=new_name,
+        ))
+  return result
 
 
 def content_digest(parts):

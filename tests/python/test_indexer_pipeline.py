@@ -369,3 +369,24 @@ def test_same_level_items_run_concurrently_without_loss(store, tmp_path):
   assert stats["llm_calls"] == 2
   assert store.get("symbol", "::pkg.mod_a.helper") is not None
   assert store.get("symbol", "::pkg.mod_b.caller") is not None
+
+
+def test_cpp_overloads_persist_with_distinct_ids(store, tmp_path):
+  root = os.path.join(str(tmp_path), "pkgov")
+  _write(root, "math.cpp",
+         ("namespace math {\n"
+          "int clamp(int v) { return v; }\n"
+          "int clamp(int v, int lo, int hi) { return v < lo ? lo : v; }\n"
+          "}\n"))
+  transport = FakeLLM(model="m1")
+  gateway = _gateway(transport)
+  _queue_summaries(transport, 12)
+  package = _package(package_id="local:pkgov", name="pkgov", language="cpp")
+  stats = IndexPipeline(store, gateway, package, str(tmp_path)).run()
+  assert stats["symbols"] == 2
+  # Namespace joins with ``::`` (class members join with ``.``);
+  # ids carry the adapters' empty package prefix.
+  assert store.get("symbol", "::math::clamp") is not None
+  secondary = store.get("symbol", "::math::clamp#2")
+  assert secondary is not None
+  assert secondary["qualified_name"] == "math::clamp#2"

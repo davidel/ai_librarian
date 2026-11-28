@@ -65,6 +65,7 @@ from ai_librarian.models import (
     SourceCoordinate,
     SymbolMetadata,
     content_digest,
+    disambiguate_overloads,
 )
 
 # Importing the adapter modules performs their `register_adapter`
@@ -231,7 +232,7 @@ class IndexPipeline:
     gate = self._gate_stage(parse_results)
     graph = self._graph_stage(parse_results)
     stats = self._summarize_stage(parse_results, graph)
-    removed = self._gc_stage(parse_results)
+    removed = self._gc_stage(graph)
     self._store.upsert_package(self._package)
     dep_tree_hash = graph.dependency_tree_hash()
     self._store.set("symbol", f"pkg:{self._package.package_id}:dep_tree_hash",
@@ -356,7 +357,13 @@ class IndexPipeline:
   def _graph_stage(self, parse_results):
     graph = SymbolGraph()
     for result in parse_results.values():
-      graph.add_symbols(result.symbols)
+      # Overload collisions (same qualified_name, same bare id) must be
+      # split before graph build: downstream validation rejects
+      # duplicate ids with different content, and everything after
+      # this point (summaries, edges, persisted records) reads
+      # graph.symbols. The bare id survives on the primary overload,
+      # so statically resolved call edges stay correct.
+      graph.add_symbols(disambiguate_overloads(result.symbols))
     return graph
 
   # ------------------------------------------------------------------
@@ -629,10 +636,11 @@ class IndexPipeline:
   # Stage 5: GC
   # ------------------------------------------------------------------
 
-  def _gc_stage(self, parse_results):
-    current = set()
-    for result in parse_results.values():
-      current.update(symbol.symbol_id for symbol in result.symbols)
+  def _gc_stage(self, graph):
+    # GC's live set must be the *persisted* id set: the graph carries the
+    # post-disambiguation ids (overload secondaries gained suffixes), so
+    # deriving it from raw parse results would delete fresh records.
+    current = set(graph.symbols)
     removed = 0
     for record in list(self._store.scan("symbol")):
       # Only real symbol records carry package_id; bookkeeping records
