@@ -1,1 +1,1 @@
-"""Storage abstraction package (plan §5.5)."""
+"""Storage abstraction package."""

@@ -1,9 +1,9 @@
-"""Shared data contracts (plan §4).
+"""Shared data contracts.
 
 Read-only record-like values are `collections.namedtuple` instances,
 constructed with keyword arguments. Every contract exposes explicit
 `to_dict()` / `from_dict()` serialization with strict runtime checks
-where data crosses process or storage boundaries (plan §4).
+where data crosses process or storage boundaries.
 """
 
 import hashlib
@@ -32,7 +32,7 @@ def _freeze_jsonish(value):
 
 
 def _require_tuple_span(name, value):
-  """Validate a ``(relative_path, start_line, end_line)`` triple (§4.3)."""
+  """Validate a ``(relative_path, start_line, end_line)`` triple."""
   if (not isinstance(value, tuple) or len(value) != 3 or
       not isinstance(value[0], str) or not isinstance(value[1], int) or
       not isinstance(value[2], int) or value[1] < 1 or value[2] < value[1]):
@@ -118,7 +118,7 @@ SymbolMetadataBase.__new__.__defaults__ = (None, None)
 
 
 class InstallSpec(InstallSpecBase):
-  """How a coding agent installs and imports the owning library (§4.1)."""
+  """How a coding agent installs and imports the owning library."""
 
   METHODS = (
       "pip",
@@ -162,7 +162,7 @@ class InstallSpec(InstallSpecBase):
 
 
 class PackageRecord(PackageRecordBase):
-  """Package identity, origin, and portable path anchors (§4.2)."""
+  """Package identity, origin, and portable path anchors."""
 
   ORIGIN_TYPES = ("local", "github", "git_url")
   LANGUAGES = ("python", "cpp")
@@ -213,7 +213,7 @@ class PackageRecord(PackageRecordBase):
 
 
 class SourceCoordinate(SourceCoordinateBase):
-  """Portable file+line location of a symbol definition (§4.3)."""
+  """Portable file+line location of a symbol definition."""
 
   def __new__(cls, package_id, version, relative_path, start_line, end_line, ast_hash):
     for name in ("package_id", "version", "relative_path", "ast_hash"):
@@ -238,7 +238,7 @@ class SourceCoordinate(SourceCoordinateBase):
 
 
 class SymbolMetadata(SymbolMetadataBase):
-  """The core searchable unit stored in the index (§4.4)."""
+  """The core searchable unit stored in the index."""
 
   KINDS = ("function", "method", "class", "struct")
 
@@ -262,7 +262,7 @@ class SymbolMetadata(SymbolMetadataBase):
     if kind == "method" and not parent_symbol_id:
       raise ValueError('kind == "method" requires parent_symbol_id')
     if len(summary) > 300:
-      raise ValueError("summary must be <= 300 characters (plan §4.4)")
+      raise ValueError("summary must be <= 300 characters")
     self = super().__new__(
         cls,
         symbol_id=symbol_id,
@@ -321,7 +321,7 @@ CallEdgeBase.__new__.__defaults__ = ("", None)
 
 
 class CallEdge(CallEdgeBase):
-  """One syntactic call site discovered in a symbol body (§5.4.3).
+  """One syntactic call site discovered in a symbol body.
 
   This is *evidence*, not a graph edge: `resolved_target` is only set when
   the callee was statically resolved to a symbol in the same package at
@@ -382,7 +382,7 @@ DynamicCallBase.__new__.__defaults__ = ((),)
 
 
 class DynamicCall(DynamicCallBase):
-  """A dynamic dispatch site with no statically resolvable target (§5.4.3).
+  """A dynamic dispatch site with no statically resolvable target.
 
   Typical shape: ``self._strategy.run()`` where ``_strategy`` is set from
   several possible types. These records never become graph edges; they are
@@ -431,7 +431,7 @@ ModuleImportsBase.__new__.__defaults__ = ((), (), ())
 
 
 class ModuleImports(ModuleImportsBase):
-  """All imports/includes of exactly one source file (§5.4.2).
+  """All imports/includes of exactly one source file.
 
   Import data is file-level, not symbol-level: a C++ header/impl merge
   produces one symbol from two files, so per-symbol imports would be
@@ -505,11 +505,11 @@ ExtractedSymbolBase.__new__.__defaults__ = (
 
 
 class ExtractedSymbol(ExtractedSymbolBase):
-  """A symbol discovered by a LanguageAdapter, pre-IndexStore (§5.3).
+  """A symbol discovered by a LanguageAdapter, pre-IndexStore.
 
   This is the raw material for Phase 3: the indexer assigns summaries,
   installs specs, and builds the final `SymbolMetadata` records from it.
-  Validation and serialization mirror the other §4 contracts so the same
+  Validation and serialization mirror the other data contracts so the same
   JSON pipeline applies. Sets are stored as sorted tuples to keep
   `to_dict()` -> `from_dict()` round-trips byte-stable.
 
@@ -521,17 +521,17 @@ class ExtractedSymbol(ExtractedSymbolBase):
     signature: One-line signature, no body.
     relative_path: Package-root-relative file of the *definition*.
     start_line, end_line: 1-based inclusive definition span.
-    ast_hash: Normalized-AST hash (plan §5.3) of the definition subtree.
+    ast_hash: Normalized-AST hash of the definition subtree.
     docstring: Extracted doc comment ("" if none).
     parent_symbol_id: Enclosing class/struct symbol_id for methods.
     calls: Tuple of `CallEdge` call sites found in the body.
     dynamic_calls: Tuple of `DynamicCall` dispatch sites.
     keywords: Decorators / specifiers worth surfacing in summaries, sorted
       (e.g. ``("@staticmethod",)``, C++ ``("override", "constexpr")``).
-    has_body: False only for C++ body-less declarations (§5.3); the
+    has_body: False only for C++ body-less declarations; the
       header/impl merge pairs these with their out-of-line definitions.
     decl_coordinates: ``(relative_path, start_line, end_line)`` of the
-      *declaration* when the definition lives elsewhere (§4.3), else
+      *declaration* when the definition lives elsewhere, else
       None. Set by the C++ header/impl merge.
   """
 
@@ -637,7 +637,7 @@ class ExtractedSymbol(ExtractedSymbolBase):
 def content_digest(parts):
   """SHA-256 over a canonical serialization of the given parts.
 
-  Used for SCC cluster hashes and summary-input fingerprints (§5.4):
+  Used for SCC cluster hashes and summary-input fingerprints:
   the input order is caller-fixed; elements are hashed in the given
   order, dicts are sorted-key normalized.
   """

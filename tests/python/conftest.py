@@ -1,6 +1,6 @@
 """Shared fixtures: sys.path bootstrap, FakeLLM re-export, store factory.
 
-The `FakeLLM` double lives here per plan §5.2: scripted queues
+The `FakeLLM` double lives here: scripted queues
 (`queue` / `queue_error`), an invocation log filled before every call,
 and a deterministic sha256-based `embed()`.
 """

@@ -1,4 +1,4 @@
-"""Language adapter for Python sources (plan §5.3).
+"""Language adapter for Python sources.
 
 Extracts module-level functions and classes plus their methods, records
 imports (``import x.y`` / ``from x import y as z`` — aliases normalized
@@ -17,7 +17,7 @@ and classifies every call site:
 Design choice: ``@property``/``@staticmethod``/``@classmethod`` are
 recorded in ``keywords`` rather than changing ``kind`` — the summarizer
 needs the decorator text, and Phase 3 needs kind == ``method`` to build
-the class→method containment edges (§5.4.3).
+the class→method containment edges.
 """
 
 from __future__ import annotations
@@ -52,9 +52,9 @@ class PythonAdapter(LanguageAdapter):
   def _module_prefix(file_path):
     """Dotted module path from a package-root-relative ``.py`` path.
 
-    ``pkg/mod.py`` → ``pkg.mod``; ``pkg/__init__.py`` → ``pkg``. Plan
-    §5.3 fixes Python qualified names as ``mod.fn``: the module prefix
-    makes intra-package symbol ids unique across files (two modules may
+    ``pkg/mod.py`` → ``pkg.mod``; ``pkg/__init__.py`` → ``pkg``. Python
+    qualified names are ``mod.fn``: the module prefix
+    makes intra-package symbol ids unique across files
     both define ``helper``) and gives Phase 3's import gate the exact
     dotted names import statements resolve to.
     """
@@ -65,7 +65,7 @@ class PythonAdapter(LanguageAdapter):
     return ".".join(parts)
 
   def extract_file(self, file_path, content):
-    """Extract top-level defs/classes with their methods (plan §5.3)."""
+    """Extract top-level defs/classes with their methods."""
     # tree-sitter imports are deferred: the C-extension import costs
     # ~10ms and parsing/ is imported by tools that never parse.
     from tree_sitter import Language, Parser
@@ -83,7 +83,7 @@ class PythonAdapter(LanguageAdapter):
     symbols = []
     # Grammar trivia: a decorated def/class is wrapped in a
     # decorated_definition node, whose decorator children must surface
-    # in ExtractedSymbol.keywords (plan §5.3) and whose inner
+    # in ExtractedSymbol.keywords and whose inner
     # def/class carries the actual span.
     for node in root.named_children:
       if node.type == "decorated_definition":
@@ -171,8 +171,8 @@ class PythonAdapter(LanguageAdapter):
     # must be identical.
     parameters = " ".join(
         _node_text(node.child_by_field_name("parameters"), source).split())
-    # Module-level defs carry the dotted module prefix (plan §5.3
-    # ``mod.fn``); methods nest under the (already prefixed) class.
+    # Module-level defs carry the dotted module prefix (``mod.fn``);
+    # methods nest under the (already prefixed) class.
     qualified = (f"{parent.qualified_name}.{name}" if parent else
                  (f"{module_prefix}.{name}" if module_prefix else name))
     # The definition span must include decorator lines: they are part of
@@ -186,7 +186,7 @@ class PythonAdapter(LanguageAdapter):
         signature=f"{name}{parameters}",
         relative_path=file_path,
         # tree-sitter rows are 0-based; ExtractedSymbol spans are
-        # 1-based inclusive, matching SourceCoordinate (§4.3).
+        # 1-based inclusive, matching SourceCoordinate.
         start_line=start + 1,
         end_line=node.end_point[0] + 1,
         ast_hash=self.normalized_hash(node, source),
@@ -203,7 +203,7 @@ class PythonAdapter(LanguageAdapter):
     Args:
       module_prefix: Dotted module path (see `_module_prefix`); the
         class qualified name becomes ``mod.Name`` so symbol ids are
-        unique across modules (plan §5.3 ``mod.fn`` naming).
+        unique across modules (``mod.fn`` naming).
     """
     name = _node_text(node.child_by_field_name("name"), source)
     dotted_name = f"{module_prefix}.{name}" if module_prefix else name
@@ -252,7 +252,7 @@ class PythonAdapter(LanguageAdapter):
     return [class_symbol, *methods]
 
   def _keywords(self, node, source):
-    """Decorators worth surfacing in summaries (plan §5.3 keywords).
+    """Decorators worth surfacing in summaries as keywords.
 
     Decorators live on the *decorated_definition* wrapper (grammar
     shape: ``decorated_definition(decorator, function_definition)``).

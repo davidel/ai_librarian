@@ -1,4 +1,4 @@
-"""Multi-profile configuration (plan §5.1).
+"""Multi-profile configuration.
 
 Precedence: CLI Flags > Environment Variables (`AI_LIBRARIAN_*`) >
 TOML/YAML Config File > Built-in Defaults.
@@ -140,7 +140,7 @@ def key_path(path):
 
 
 class LlmProfile:
-  """One named LLM endpoint definition with a resolved model stack (§5.1).
+  """One named LLM endpoint definition with a resolved model stack.
 
   `model` keeps the raw (possibly stacked) string for display; `stack`
   holds one resolved `ModelStackEntry` per comma-separated element in
@@ -218,7 +218,7 @@ ModelStackEntryBase = namedtuple(
 
 
 class ModelStackEntry(ModelStackEntryBase):
-  """One resolved element of a profile's model stack (§5.1).
+  """One resolved element of a profile's model stack.
 
   Read-only record: the element exactly as written in the config
   (`raw`), the registry provider it resolved to (or `None` for a bare
@@ -240,7 +240,7 @@ ProviderSpecBase = namedtuple(
 
 
 class ProviderSpec(ProviderSpecBase):
-  """`[providers.<name>]` registry entry (§5.1). Read-only record."""
+  """`[providers.<name>]` registry entry. Read-only record."""
   pass
 
 

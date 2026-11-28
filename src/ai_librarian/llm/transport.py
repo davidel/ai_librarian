@@ -1,4 +1,4 @@
-"""Transport seam for the LLM gateway (plan §5.2).
+"""Transport seam for the LLM gateway.
 
 The transport is the *only* component that talks to an endpoint:
 `OpenAITransport` is the production implementation (any
@@ -111,7 +111,7 @@ class OpenAITransport(LLMTransport):
 
 
 class FakeLLM(LLMTransport):
-  """Scripted offline double (plan §5.2 transport seam rules).
+  """Scripted offline double for tests.
 
   - `queue(profile_name, payload)` scripts chat responses (or
     `TransportError` instances to exercise retries on purpose).
@@ -151,11 +151,11 @@ class FakeLLM(LLMTransport):
            temperature=None,
            max_tokens=None,
            json_mode=False):
-    # Log first, then serve from the scripted queue (plan rule).
+    # Log first, then serve from the scripted queue.
     self.invocations.append((self._model, hash(prompt) & 0xFFFF))
     queue = self._queues.setdefault(self._model, [])
     if not queue:
-      # Unscripted calls are loud (§5.2): a silent canned response
+      # Unscripted calls are loud: a silent canned response
       # would mask rotation/retry bugs in the gateway.
       raise TransportError(f"no scripted response queued for model {self._model!r}")
     item = queue.pop(0)

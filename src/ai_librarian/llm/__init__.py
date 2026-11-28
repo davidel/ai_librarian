@@ -1,1 +1,1 @@
-"""LLM gateway package (plan §5.2)."""
+"""LLM gateway package."""

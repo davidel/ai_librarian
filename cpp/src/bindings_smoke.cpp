@@ -1,4 +1,4 @@
-// Phase 1 pybind11 smoke module (plan §2.2): proves the
+// Phase 1 pybind11 smoke module: proves the
 // Python<->C++ binding toolchain end to end. Real acceleration
 // modules (AST/graph hot paths) plug into the same build pattern.
 #include <pybind11/pybind11.h>

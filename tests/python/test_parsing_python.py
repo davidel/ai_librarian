@@ -1,4 +1,4 @@
-"""Tests for the Python tree-sitter adapter (plan §5.3).
+"""Tests for the Python tree-sitter adapter.
 
 Everything runs offline: sources are strings fed straight to the
 adapter, no filesystem, no LLM.
@@ -40,8 +40,8 @@ class Greeter:
     def greet(self, name):
         return self.norm(len(name)) + helper(name)
 """)
-  # Module prefix: plan §5.3 names Python symbols ``mod.fn`` (the path
-  # here is pkg/mod.py), keeping ids unique across modules.
+  # Module prefix: Python symbols are named ``mod.fn`` (the path here
+  # is pkg/mod.py), keeping ids unique across modules.
   by_name = {s.qualified_name: s for s in result.symbols}
   assert set(by_name) == {
       "pkg.mod.helper",
@@ -57,8 +57,8 @@ class Greeter:
   greet = by_name["pkg.mod.Greeter.greet"]
   assert greet.kind == "method"
   assert greet.parent_symbol_id == "::pkg.mod.Greeter"
-  # Decorators surface as keywords without changing `kind` (plan §5.3:
-  # Phase 3 needs kind == method to build containment edges).
+  # Decorators surface as keywords without changing `kind` — Phase 3
+  # needs kind == method to build containment edges.
   assert by_name["pkg.mod.Greeter.norm"].keywords == ("staticmethod",)
   assert by_name["pkg.mod.Greeter.label"].keywords == ("property",)
   assert by_name["pkg.mod.Greeter"].docstring == "Greets people."
@@ -111,7 +111,7 @@ class Runner:
 
 
 def test_ast_hash_invariant_under_formatting_and_comments():
-  """Formatting-only edits must not change the hash (plan §5.3)."""
+  """Formatting-only edits must not change the hash."""
   original = "def f(x):\n    return x + 1\n"
   reformatted = ("# a leading comment\n"
                  "def f( x ):\n"
@@ -150,7 +150,7 @@ def test_invalid_symbol_kinds_rejected():
         ast_hash="abc",
     )
   with pytest.raises(ValueError):
-    # method without parent_symbol_id is invalid (§4 contract).
+    # method without parent_symbol_id is invalid.
     ExtractedSymbol(
         symbol_id="::C.f",
         kind="method",
@@ -168,7 +168,7 @@ def test_parse_error_on_grammar_failure():
   (partial) function_definition. The adapter must not crash, and must
   still extract the *rest* of the file."""
   # Malformed input does not throw: ERROR-tolerant parsing yields a
-  # degraded symbol record (graceful degradation, plan §5.3).
+  # degraded symbol record (graceful degradation).
   broken = _extract("def f(:\n")
   assert [s.qualified_name for s in broken.symbols] == ["pkg.mod.f"]
   # The rest of the file still parses normally.

@@ -1,4 +1,4 @@
-"""Tests for multi-profile configuration (plan §5.1)."""
+"""Tests for multi-profile configuration."""
 
 import pytest
 

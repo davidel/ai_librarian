@@ -1,4 +1,4 @@
-"""Language-agnostic AST extraction (plan §5.3).
+"""Language-agnostic AST extraction.
 
 A `LanguageAdapter` turns one source file into raw `ExtractedSymbol`
 records plus module-level imports. The interesting, heavily documented
@@ -17,7 +17,7 @@ Design choices recorded here for future archaeology:
 * *Why not use line/column positions in the hash?* They shift when
   unrelated lines are added above a symbol — a pure-move or a comment
   insertion would invalidate summaries for no semantic reason.
-* *Why are call edges separate from graph edges?* §5.4.3 requires that a
+* *Why are call edges separate from graph edges?* The indexer requires that a
   receiver call (``obj.method()``) without static resolution stays
   *evidence* — creating an edge for it would couple unrelated methods and
   poison SCC collapse (a false cycle makes two summarize-as-one units).
@@ -40,7 +40,7 @@ class ParseError(Exception):
 
 
 class LanguageAdapter:
-  """Base class for per-language symbol extractors (plan §5.3).
+  """Base class for per-language symbol extractors.
 
   Subclasses implement `extract_file`; they must also set `language_name`
   and `extensions` (used by `get_adapter` dispatch). Instances are cheap
@@ -97,8 +97,8 @@ class LanguageAdapter:
     stack = [node]
     while stack:
       current = stack.pop()
-      # Comments carry zero semantic identity (plan §5.3: formatting and
-      # documentation churn must not invalidate summaries) — excluded at
+      # Comments carry zero semantic identity: formatting and
+      # documentation churn must not invalidate summaries — excluded at
       # *both* stages below, because in these grammars comment nodes are
       # named leaves: their type line would otherwise leak through the
       # first stage and their text through the second.

@@ -1,4 +1,4 @@
-"""Gateway tests: rate limiting, stack rotation, JSON enforcement (§5.2)."""
+"""Gateway tests: rate limiting, stack rotation, JSON enforcement."""
 
 import pytest
 

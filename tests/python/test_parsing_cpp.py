@@ -1,4 +1,4 @@
-"""Tests for the C++ tree-sitter adapter (plan §5.3) and header/impl merge."""
+"""Tests for the C++ tree-sitter adapter and header/impl merge."""
 
 from ai_librarian.parsing.base import get_adapter
 from ai_librarian.parsing.cpp_adapter import CppAdapter, merge_header_and_impl
@@ -47,7 +47,7 @@ class Shape {
   # with PythonAdapter so the graph resolves uniformly.
   assert by_name["geometry::Shape.area"].kind == "method"
   assert (by_name["geometry::Shape.area"].parent_symbol_id == "::geometry::Shape")
-  # Body-less declarations flagged for the header/impl merge (§5.3).
+  # Body-less declarations flagged for the header/impl merge.
   assert by_name["geometry::Shape.area"].has_body is False
   assert by_name["geometry::Shape.helper"].has_body is True
 
@@ -148,7 +148,7 @@ double geometry::Shape::area() { return 1.0; }
   }
   count = merged["geometry::Shape.count"]
   assert count.has_body is True
-  # §4.3: coordinates = definition, decl_coordinates = header decl.
+  # coordinates = definition, decl_coordinates = header decl.
   assert count.decl_coordinates == ("geometry/shape.hpp", 7, 7)
   assert count.relative_path == "geometry/shape.cpp"
   area = merged["geometry::Shape.area"]

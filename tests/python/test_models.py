@@ -1,4 +1,4 @@
-"""Tests for the §4 data contracts (models.py)."""
+"""Tests for the data contracts (models.py)."""
 
 import pytest
 

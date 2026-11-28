@@ -1,4 +1,4 @@
-"""Language adapter for C++ sources (plan §5.3).
+"""Language adapter for C++ sources.
 
 Extracts free functions, classes/structs, namespaces (qualified with
 ``::``), and primary templates, plus member functions declared in-class
@@ -14,13 +14,13 @@ Design choices recorded for future archaeology:
 * *Why merge at package level, not inside `extract_file`?* A single
   ``extract_file`` call sees one file; pairing a header with its impl
   requires the whole file set. Keeping `extract_file` pure per-file
-  (plan §5.3: "adapter never touches the filesystem") and making the
+  ("the adapter never touches the filesystem") and making the
   merge a pure function of ``list[ParseResult]`` keeps both testable.
 * *Why `#include <x>` vs `#include "x"` split?* Angle-bracket includes
   are the ecosystem signal (stdlib/boost/Eigen — KnownEcosystemRegistry
   input); quoted includes are intra-package wiring. They must not be
   conflated, or the Phase 3 INTERNAL/EXTERNAL gate gets noise.
-* *Why record both decl and def spans?* §4.3: ``coordinates`` point at
+* *Why record both decl and def spans?* ``coordinates`` point at
   the definition (fetch_symbol_source shows the body);
   ``decl_coordinates`` point at the header declaration (where an agent
   would read the interface). For in-class definitions the spans coincide.
@@ -52,7 +52,7 @@ class CppAdapter(LanguageAdapter):
   extensions = (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".h", ".hxx")
 
   def extract_file(self, file_path, content):
-    """Extract symbols + includes from one C++ source file (plan §5.3)."""
+    """Extract symbols + includes from one C++ source file."""
     # Deferred import: the C-extension load costs ~10ms and parsing/ is
     # imported by tools that never parse.
     from tree_sitter import Language, Parser
@@ -77,7 +77,7 @@ class CppAdapter(LanguageAdapter):
   # -- include extraction --------------------------------------------------
 
   def _extract_includes(self, module_node, source):
-    """Split includes into system (angle) and local (quoted) (§5.4.2).
+    """Split includes into system (angle) and local (quoted).
 
     The split matters because KnownEcosystemRegistry (Phase 3) matches
     ecosystem headers like ``<vector>`` / ``<boost/optional.hpp>``,
@@ -121,7 +121,7 @@ class CppAdapter(LanguageAdapter):
       elif child.type == "template_declaration":
         # Primary template only: specializations are separate
         # declarations with the same name and would explode the symbol
-        # count for no discovery value (plan §5.3 scope note).
+        # count for no discovery value.
         for inner in child.named_children:
           if inner.type == "function_definition":
             out.append(self._function_symbol(inner, source, file_path, namespace))
@@ -286,7 +286,7 @@ class CppAdapter(LanguageAdapter):
     return tuple(sorted(keywords))
 
   def _collect_calls(self, node, source):
-    """Record call sites inside the function body (plan §5.4.3).
+    """Record call sites inside the function body.
 
     Shapes classified here (see module docstring for why receivers stay
     evidence rather than edges):
@@ -348,7 +348,7 @@ _LANGUAGE = _Language()
 
 
 def merge_header_and_impl(parse_results):
-  """Pair header declarations with out-of-line definitions (plan §4.3).
+  """Pair header declarations with out-of-line definitions.
 
   C++ convention splits a symbol across files: the class/inline
   declaration lives in ``shape.hpp``, the body in ``shape.cpp``. This
@@ -385,7 +385,7 @@ def merge_header_and_impl(parse_results):
           continue  # the definition's record carries the merged form
       kept.append(symbol)
     merged_symbols.extend(kept)
-  # Second pass: attach decl spans to surviving definitions (§4.3).
+  # Second pass: attach decl spans to surviving definitions.
   final = []
   for symbol in merged_symbols:
     if symbol.kind == "method" and symbol.has_body:

@@ -1,4 +1,4 @@
-# ai_librarian configuration example (plan §5.1).
+# ai_librarian configuration example.
 #
 # Precedence: CLI flags > AI_LIBRARIAN_* env vars > this file > defaults.
 # Env vars map onto this structure with `__` separators, e.g.
@@ -61,7 +61,7 @@ dimension = 768
 index_store_uri = "sqlite://~/.ai_librarian/index.db"
 
 # --------------------------------------------------------------- indexing ---
-# --auto-index caps package discovery to avoid runaway indexing (§5.4).
+# --auto-index caps package discovery to avoid runaway indexing.
 auto_index_max_packages = 5
 
 # ------------------------------------------------------------- sourcePaths --

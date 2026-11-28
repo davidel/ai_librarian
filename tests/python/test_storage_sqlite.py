@@ -1,4 +1,4 @@
-"""SQLite storage tests — the Phase 1 exit criterion (§7.1).
+"""SQLite storage tests.
 
 Covers BM25 ranking, vector nearest-neighbor search, partial updates
 without full index rewrites, and crash-resume hash queries.
@@ -129,7 +129,7 @@ def test_parameter_names_are_not_indexed(store):
                         })
   store.upsert_symbol(symbol)
   # Searching the *name* of the placeholder parameter must not hit:
-  # parameter names are index noise (§5.5) — only descriptions enter.
+  # parameter names are index noise — only descriptions enter.
   hits = store.search_text("xyzzy_quantum_parameter", limit=5)
   assert hits == []
 

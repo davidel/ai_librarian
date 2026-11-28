@@ -1,4 +1,4 @@
-"""Tests for the KnownEcosystemRegistry (plan §5.4.2).
+"""Tests for the KnownEcosystemRegistry.
 
 The registry is an allowlist only: KNOWN = curated hit, UNLISTED = no
 claim (stdlib / internal / typo — Phase 3's gate decides). These tests

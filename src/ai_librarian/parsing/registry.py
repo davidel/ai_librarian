@@ -1,4 +1,4 @@
-"""Known-ecosystem registry (plan §5.4.2).
+"""Known-ecosystem registry.
 
 Classifies import strings as KNOWN vs UNLISTED against curated lists of
 ecosystem packages. This is deliberately an **allowlist only**: a hit is
@@ -8,7 +8,7 @@ an internal module, or a typo. Resolving UNLISTED imports into
 INTERNAL (package-internal module) vs EXTERNAL is the Phase 3
 import-resolution gate's job; the registry never decides that.
 
-Why curated lists and not a live PyPI/npm index query? Plan §1: indexing
+Why curated lists and not a live PyPI/npm index query? Indexing
 runs offline against a local repo snapshot; a live query would make
 classification non-deterministic and untestable in CI. The lists below
 are frozen; extending them is a review-gated code change, which doubles
@@ -23,7 +23,7 @@ __all__ = ["EcosystemClassification", "KnownEcosystemRegistry"]
 
 
 class EcosystemClassification(enum.Enum):
-  """Verdict of a registry lookup (plan §5.4.2).
+  """Verdict of a registry lookup.
 
   Attributes:
     KNOWN: The import root matches a curated ecosystem entry.
@@ -126,7 +126,7 @@ _CPP_ROOTS = _CPP_ECOSYSTEM
 
 
 class KnownEcosystemRegistry:
-  """Curated allowlist of ecosystem import roots (plan §5.4.2).
+  """Curated allowlist of ecosystem import roots.
 
   All methods are static: the registry is stateless configuration, not a
   service — instantiating it would suggest per-instance curation, which

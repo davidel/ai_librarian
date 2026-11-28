@@ -1,4 +1,4 @@
-"""Prompt templates for InstallSpec, Summary, Query & Rerank (§5.3, §5.6).
+"""Prompt templates for InstallSpec, Summary, Query & Rerank.
 
 Phase 1 ships the structural templates only; Phase 2/4 wiring fills in
 the callers. All templates request strict raw JSON (no code fences).

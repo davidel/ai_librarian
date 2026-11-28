@@ -1,11 +1,11 @@
-"""Tests for SymbolGraph: static edges, Tarjan SCC, leveling, hashes (§5.4.3).
+"""Tests for SymbolGraph: static edges, Tarjan SCC, leveling, hashes.
 
 The core invariant under test: *only statically resolvable calls become
 edges*; unresolved evidence must never join two symbols (a false edge
 would corrupt SCC collapse and dependency_tree_hash).
 
-Python qualified names carry the dotted module prefix (plan §5.3
-``mod.fn``), so all ids below look like ``::mod.Class.method``.
+Python qualified names carry the dotted module prefix (``mod.fn``),
+so all ids below look like ``::mod.Class.method``.
 """
 
 import pytest

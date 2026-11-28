@@ -1,6 +1,6 @@
-"""LLM gateway: rate limiting, stack rotation, JSON enforcement (§5.2).
+"""LLM gateway: rate limiting, stack rotation, JSON enforcement.
 
-Sync implementation (per plan §5.6): a thread-safe token-bucket rate
+Sync implementation: a thread-safe token-bucket rate
 limiter per endpoint, a bounded concurrency gate per profile, and a
 model stack walked left-to-right with a cool-off on failure and
 primary re-promotion after the cool-off expires. Structured-output
@@ -189,7 +189,7 @@ class LLMGateway:
                 schema_hint=None,
                 temperature=None,
                 max_tokens=None):
-    """Structured-output call (§5.2): strict JSON, ≤3 corrective retries.
+    """Structured-output call: strict JSON, ≤3 corrective retries.
 
     Prompts request raw JSON (no code fences) because weak local models
     produce scaffolded output; unparseable responses are treated as

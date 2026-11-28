@@ -1,9 +1,9 @@
-"""SQLite v1 backend for IndexStore (plan §5.5).
+"""SQLite v1 backend for IndexStore.
 
 Relational tables (`packages`, `symbols`, `symbol_dependencies`) plus
 the FTS5 lexical table and the vec0 vector table, in one file. Symbol
 upserts write the KV record, FTS row, vector row, and filestamp keys in
-one SQLite transaction (§5.5), so a crash mid-write can never leave a
+one SQLite transaction, so a crash mid-write can never leave a
 symbol half-searchable. Opened via `open_index_store()` with
 `index_store_uri` schemes `sqlite:`, `sqlite://`, or `sqlite:/`.
 """
@@ -115,7 +115,7 @@ class SQLiteIndexStore(IndexStore):
       os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
     self._conn = sqlite3.connect(self.path)
     sqlite_vec.load(self._conn)
-    # Depth of open explicit transactions (non-nestable, §5.5).
+    # Depth of open explicit transactions (non-nestable).
     self._txn_depth = 0
     with self._conn:
       self._conn.executescript(_SCHEMA)
@@ -130,7 +130,7 @@ class SQLiteIndexStore(IndexStore):
 
     A nested `with self._conn:` would commit an enclosing transaction
     early; inside an explicit scope the transaction itself owns the
-    commit/rollback (§5.5 transactional consistency).
+    commit/rollback (transactional consistency).
     """
     if self._txn_depth > 0:
       yield
@@ -218,7 +218,7 @@ class SQLiteIndexStore(IndexStore):
     self._conn.close()
 
   def upsert_symbol(self, symbol, dependencies=(), embedding=None, filestamps=()):
-    """One-transaction symbol upsert (KV + FTS + vec + filestamps, §5.5).
+    """One-transaction symbol upsert (KV + FTS + vec + filestamps).
 
     Writes the KV record (`symbol:<id>`), the FTS5 row, the vec0 row,
     and any filestamp keys in a single SQLite transaction, so a crash
@@ -227,7 +227,7 @@ class SQLiteIndexStore(IndexStore):
     record = symbol.to_dict()
     params_desc = "; ".join(str(v) for v in (symbol.parameters_desc or {}).values())
     # `keywords` is indexer-populated (Phase 2/3); tolerate records that
-    # predate it. Parameter *names* are never indexed (§5.5).
+    # predate it. Parameter *names* are never indexed.
     keywords = " ".join(getattr(symbol, "keywords", None) or ())
     with self._write_scope():
       # 1) KV record
@@ -324,7 +324,7 @@ class SQLiteIndexStore(IndexStore):
 
 
 class _ConnectionTransaction:
-  """Opt-in transaction scope (§5.5): commit on exit, rollback on error.
+  """Opt-in transaction scope: commit on exit, rollback on error.
 
   Non-nestable: opening one while another is active raises. Unscoped
   methods stay on the autocommit path; transactions wrap multi-key

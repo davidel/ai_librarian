@@ -1,4 +1,4 @@
-"""Tests for the alog-style logging setup (plan §2, §5.7)."""
+"""Tests for the alog-style logging setup."""
 
 import logging
 import os

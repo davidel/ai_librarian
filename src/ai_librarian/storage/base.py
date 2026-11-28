@@ -1,4 +1,4 @@
-"""IndexStore: the single seam between persistence and consumers (§5.5).
+"""IndexStore: the single seam between persistence and consumers.
 
 The interface is KV-shaped: consumers pass opaque keys and JSON blobs;
 no lookup mechanisms or schema details are exposed (no BM25/ANN
@@ -33,7 +33,7 @@ class UnsupportedCapabilityError(RuntimeError):
 
 
 class IndexStore:
-  """Abstract KV-shaped index store interface (§5.5)."""
+  """Abstract KV-shaped index store interface."""
 
   #: frozenset of capability names this backend supports.
   capabilities = frozenset()
@@ -79,7 +79,7 @@ def _require_capability(store, name):
 
 
 def open_index_store(uri, **kwargs):
-  """Open a store from `index_store_uri` (§5.1).
+  """Open a store from `index_store_uri`.
 
   `sqlite:<path>` opens the v1 embedded backend (`~` expands to the
   home directory). Unknown schemes raise `UnsupportedCapabilityError`

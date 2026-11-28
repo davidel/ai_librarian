@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-# pybind11 (Python<->C++ bindings, plan §2.2) is fetched at configure
+# pybind11 (Python<->C++ bindings) is fetched at configure
 # time with a pinned tag; binding targets added in Phase 2+ reuse this
 # dependency without further build-system work.
 include(FetchContent)

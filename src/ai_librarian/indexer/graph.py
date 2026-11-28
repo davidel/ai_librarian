@@ -1,4 +1,4 @@
-"""Symbol dependency graph: static edges, SCC collapse, leveling (§5.4.3).
+"""Symbol dependency graph: static edges, SCC collapse, leveling.
 
 This module turns per-symbol `CallEdge` evidence into the graph Phase 3
 summarizes bottom-up:
@@ -7,7 +7,7 @@ summarizes bottom-up:
 * **Edges:** created *only* from statically resolvable evidence.
   Unresolved receivers stay evidence and never become edges — a false
   edge would join two unrelated summarize-as-one units and poison
-  `dependency_tree_hash` (§5.4.3).
+  `dependency_tree_hash`.
 
 Resolution rules (all conservative — ambiguous means "no edge"):
 
@@ -26,7 +26,7 @@ Resolution rules (all conservative — ambiguous means "no edge"):
 
 Design choices recorded for future archaeology:
 
-* *Why Tarjan and not Kahn's algorithm?* §5.4.3 clusters are *SCCs*:
+* *Why Tarjan and not Kahn's algorithm?* Clusters are *SCCs*:
   mutually recursive symbols are summarized as one unit, and Kahn gives
   no SCCs. Tarjan yields both the SCCs and a valid topological order of
   the condensation in one pass.
@@ -59,7 +59,7 @@ _CLASS_KINDS = frozenset({"class", "struct"})
 
 
 class SymbolGraph:
-  """Static call graph over ExtractedSymbols with SCC + leveling (§5.4.3).
+  """Static call graph over ExtractedSymbols with SCC + leveling.
 
   Attributes:
     symbols: dict symbol_id -> ExtractedSymbol. Insertion order is kept
@@ -178,7 +178,7 @@ class SymbolGraph:
     #     symbol exists at exactly that qualified name)
     # All candidates together must hit exactly one symbol or the edge
     # is dropped — Python name lookup crosses files only via imports,
-    # which the Phase 3 gate resolves (§5.4.2), so a bare call never
+    # which the Phase 3 gate resolves, so a bare call never
     # binds to another module's symbol here.
     candidates = []
     parent = self.symbols.get(symbol.parent_symbol_id)
@@ -247,7 +247,7 @@ class SymbolGraph:
   # ------------------------------------------------------------------
 
   def sccs(self):
-    """Strongly connected components over static edges (§5.4.3).
+    """Strongly connected components over static edges.
 
     Returns:
       list of SCCs (tuples of symbol_ids) in Tarjan emission order:
@@ -316,7 +316,7 @@ class SymbolGraph:
     return sccs
 
   def topological_levels(self):
-    """Level per symbol over the SCC condensation (§5.4.3).
+    """Level per symbol over the SCC condensation.
 
     Level 0 = no internal call dependencies; level n = 1 + max level of
     the SCCs it depends on. Computed by a single pass over `sccs()` in
@@ -345,11 +345,11 @@ class SymbolGraph:
     return {member: level_of_scc[scc_of[member]] for member in self.symbols}
 
   # ------------------------------------------------------------------
-  # Cluster semantics (§5.4.3)
+  # Cluster semantics
   # ------------------------------------------------------------------
 
   def cluster_hash(self, cluster):
-    """Hash of one summarize-as-one unit (§5.4.3).
+    """Hash of one summarize-as-one unit.
 
     Args:
       cluster: iterable of symbol_ids in one SCC (or any member set the
@@ -365,19 +365,19 @@ class SymbolGraph:
     return content_digest([self.symbols[member].ast_hash for member in members])
 
   def dependency_tree_hash(self):
-    """Hash over the canonical static edge set (§5.4.3).
+    """Hash over the canonical static edge set.
 
     Sorted edge tuples (see `edges`); unresolved evidence is excluded by
     construction, so reformatting or receiver-noise can never shift this
     hash — only *added/removed static edges* do, which is exactly the
-    invalidation trigger the plan wants.
+    invalidation trigger.
     """
     return content_digest(sorted(self.edges()))
 
   def containment_pairs(self):
     """(method_id, class_id) pairs for Phase 3 summarization order.
 
-    A class is summarized *after* its methods' cluster (§5.4.3), so the
+    A class is summarized *after* its methods' cluster, so the
     indexer needs this ordering alongside `topological_levels`. Only
     pairs whose class symbol is present in the graph are returned —
     dangling parents (C++ out-of-line definitions whose header class was

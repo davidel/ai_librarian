@@ -1,4 +1,4 @@
-"""Observability setup (plan §5.7, §2.5–§2.7).
+"""Observability setup.
 
 One module consumed by CLI and MCP entrypoints: installs the
 `alog`-style compact formatter and the extended levels (SPAM=8,
@@ -197,7 +197,7 @@ def setup_logging(log_level="info",
 
 
 class FailureTally:
-  """Failure policy ledger (§2.7): skip+warn+tally, non-zero exit.
+  """Failure policy ledger: skip+warn+tally, non-zero exit.
 
   Indexing failures never crash the run; each one is logged as WARNING
   (or the configured level) and tallied so the CLI can exit non-zero.
