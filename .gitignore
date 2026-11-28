@@ -1,2 +1,6 @@
 # Chatty backups
 .chatty/
+
+# Build artifacts
+build/
+*.egg-info/
