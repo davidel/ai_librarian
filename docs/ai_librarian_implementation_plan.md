@@ -273,8 +273,15 @@ ai_librarian/
 │       │   ├── __init__.py
 │       │   ├── engine.py            # Query Serving LLM + hybrid RRF search
 │       │   └── fetcher.py           # Snapshot / source_lookup_paths / GitHub fetcher
-│       ├── mcp_server.py            # FastMCP server exposing search_library & fetch_symbol_source
-│       └── cli.py                   # CLI entrypoint (index, search, fetch, serve, status)
+│       ├── websearch/
+│       │   ├── __init__.py
+│       │   ├── search.py            # Tavily/Brave/SearXNG/DDG backends, first-with-results chain
+│       │   └── fetch.py             # SSRF-guarded fetch_url: HTML | PDF | text
+│       ├── service.py               # Shared config/store/gateway/query wiring (CLI + MCP)
+│       ├── mcp/
+│       │   ├── __init__.py
+│       │   └── server.py            # MCP stdio server exposing search_library & fetch_symbol_source
+│       └── cli.py                   # CLI entrypoint (index, auto-index, search, fetch-source, mcp)
 ├── cpp/                             # Optional C++ acceleration modules (e.g., fast AST/graph ops);
 │                                    #   Python bindings use pybind11 (§2.2)
 │   ├── CMakeLists.txt
@@ -292,6 +299,7 @@ ai_librarian/
     │   ├── test_source_loader.py
     │   ├── test_query_engine.py
     │   ├── test_fetcher.py
+    │   ├── test_websearch.py
     │   └── test_mcp_server.py
     └── cpp/                         # CTest / GoogleTest suite
         ├── CMakeLists.txt
@@ -362,11 +370,23 @@ ai_librarian/
 
 ---
 
+### Phase 6: LLM Tool Loop & Web Knowledge for Unknown Packages
+
+* **Context:** The summarization LLM currently sees only local context. When the import gate finds an EXTERNAL package that cannot be indexed locally (private, or genuinely obscure), symbol descriptions are guesswork. Two levers, both landing in this phase: the read-only `lookup_indexed_symbol` tool call (resolves §8.1) and web knowledge via `web_search` + `fetch_url`, adapted and rewritten from chatty's `web_ops.py`/`utils.py` (no framework — see resolved §8.6).
+* **Tasks:**
+  1. **Gateway tool loop** (`llm/gateway.py`, `llm/transport.py`): extend the transport seam — `chat(messages, tools=None)` surfaces `tool_calls` (id/name/JSON arguments) from responses. Add a bounded sync `chat_with_tools(messages, tools, max_rounds=4)`: append `role=tool` results, re-ask, stop when the model answers in text. Rate limiting applies per round; every failure degrades like other LLM stages (warn + tally), never crashes a run. `FakeLLM` scripts tool rounds the same way it scripts text; unscripted rounds fail loudly in tests.
+  2. **Websearch module** (`websearch/`): `search.py` backends — Tavily, Brave, SearXNG, DuckDuckGo (kept as the keyless last resort; fragile scrape, but failure-safe: empty results, never a crash) — tried in configured order, first backend with results wins; structured dicts (`title`, `url`, `snippet`) plus a deterministic `format_for_llm()` renderer. `fetch.py`: `fetch_url` with an **SSRF guard** (scheme allowlist, private/loopback/link-local target rejection, response-size cap, content-type filter) — new vs. chatty, required because URLs here are LLM-invented; HTML text extraction via stdlib parser, PDF via `pypdf`, plain text passthrough. `requests` and `pypdf` become **hard dependencies**.
+  3. **Config** (`config.py`, `config.example.toml`): `[websearch]` section — `policy` (`fallback` default: consult the web only for packages the import gate marked EXTERNAL *and* that are not locally resolvable; `never` opts out), backend order, `searxng_url`, API keys read from the environment (`TAVILY_API_KEY`, `BRAVE_API_KEY`), `max_results`, `fetch_max_chars`, `timeout_s`.
+  4. **Pipeline integration** (`indexer/pipeline.py`): split the import gate's EXTERNAL verdict into the existing auto-index discovery lane (resolvable packages stay authoritative — real signatures, hashes, call edges) and a new **websearch lane**: when the package is unresolvable locally, offer the summarization LLM a per-run toolset of closures — `lookup_indexed_symbol`, `web_search`, `fetch_url`. Findings persist as **package notes** (`PackageRecord.notes["websearch_findings"]`, riding `upsert_package`/`delete_package`); re-indexing skips re-search when notes exist; package delete invalidates them. `websearch_calls` counted separately in the run tally; network failure degrades to a warned, lower-confidence description.
+  5. **Tests** (`tests/python/test_websearch.py`, gateway + pipeline additions): backend chain with injected fake transports (no live network in CI), SSRF guard as a table-driven test, fetch content-type branches, tool-loop scripts (rounds, `max_rounds` exhaustion, degradation), pipeline websearch lane with a fake websearch double, config precedence.
+* **Exit Criteria (`pytest`):** all of the above green; `ruff`/`yapf` clean; test suite performs no network I/O.
+
 ## 8. Open Questions & Engineering Items to Verify Later
 
 1. **Python Dynamic Method Resolution (`obj.method()`):**
    * *Context:* `tree-sitter` provides syntactic ASTs without full static type inference. When function `f()` calls `tracker.update()`, `tracker`'s class may not be syntactically obvious without type hints.
    * *Verification Item:* Test whether matching method names across classes imported in the same file provides sufficient dependency context, or whether the Indexer LLM should be given a lightweight read-only `lookup_indexed_symbol(name)` tool call during summarization.
+   * *Resolution (2025-11-29):* adopted — Phase 6 wires `lookup_indexed_symbol` into the gateway tool loop; same-file method-name matching stays the primary signal, the tool call is confirmation plus cross-package lookup.
 2. **C++ Template Heavy Libraries & Macro Expansion:**
    * *Context:* Header-only C++ libraries rely heavily on templates and preprocessor macros that can obscure function signatures in raw `tree-sitter-cpp` output.
    * *Verification Item:* Benchmark `CppAdapter` against real-world C++ headers (e.g., `Eigen` or `nlohmann/json`-style code) to verify that template parameter lists and `namespace` qualifiers are cleanly captured in `qualified_name` and `signature`.
@@ -379,9 +399,12 @@ ai_librarian/
 5. **Query Serving Latency vs. Accuracy (`rewrite`/`rerank` stage matrix):**
    * *Context:* The default search path spends two cheap `query_llm` calls — input-path translation and return-path filtering — plus an embedding API call; this buys context protection for the (expensive) caller rather than raw speed.
    * *Verification Item:* Benchmark end-to-end search latency using fast OpenRouter models (e.g., `google/gemini-2.5-flash` or `openai/gpt-4o-mini`) and benchmark the 2×2 stage matrix (`rewrite` × `rerank`), reporting per-mode p50/p95 latency *and* caller-context tokens saved by the return-path filter; use the measurements to decide whether weak fast results should later auto-escalate (retry with the other stage), keeping v1 behavior explicit and transparent.
-6. **Monorepo Sub-Package Anchoring:**
+6. **LLM Tool-Calling: Own Extension vs. Framework (RESOLVED 2025-11-29):**
+   * *Context:* Indexer and query stages need to offer tool calls to the LLM (`lookup_indexed_symbol`, `web_search`, `fetch_url`). Candidates evaluated: `instructor`, `litellm`, `openai-agents`, `pydantic-ai`.
+   * *Decision:* extend our own transport/gateway seam — no framework adoption. The gateway is a policy layer (stack rotation, cool-off, rate limiting, JSON enforcement, tallying) that no candidate provides; adopting one would mean keeping that layer *and* adding a second abstraction. `instructor` would replace already-tested `chat_json` logic but cannot do the raw-JSON prompt wrapping weak local models need; `litellm` is a 100-provider adapter hub, contrary to our "user declares an OpenAI-compatible base_url" provider model; `openai-agents` is async-under-the-hood (fails in sync contexts) and Responses-API-first with tool-calling-capable models required; `pydantic-ai` (V1, sync `run_sync`, provider-agnostic) is the strongest candidate and the designated one to **revisit** if an autonomous agent layer ever lands — not for bounded tool loops.
+7. **Monorepo Sub-Package Anchoring:**
    * *Context:* A single GitHub repository often contains multiple independent libraries (`libs/math`, `libs/io`), each with its own `CMakeLists.txt` or `pyproject.toml`.
    * *Verification Item:* Ensure `source_loader.py` accepts subpath URLs (e.g., `https://github.com/org/repo/tree/main/libs/math`) so `root_folder_name` anchors to `math` (`repo_subpath = "libs/math"`, §4.2), and that tier-4 URLs are constructed by the single formula `<raw_base>/<version>/<repo_subpath>/<relative_path>` for both monorepo and whole-repo packages.
-7. **C++ Offloading Threshold (`cpp/`):**
+8. **C++ Offloading Threshold (`cpp/`):**
    * *Context:* `tree-sitter` and `sqlite-vec` already execute in compiled C under the hood.
    * *Verification Item:* Profile AST hashing and Tarjan SCC graph construction on a 10,000-file repository first; only move graph/AST normalization into `cpp/` (built via `CMake` and tested via `CTest`) if Python processing exceeds ~1–2 seconds per thousand files.
