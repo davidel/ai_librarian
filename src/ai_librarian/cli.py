@@ -114,8 +114,9 @@ def _index_one(target,
                              fetch_url_fn=fetch_url_fn)
     stats = pipeline.run()
     _LOG.info("indexed %s: %s symbols, %s llm calls, %s websearch calls",
-              package.package_id, stats.get("symbols", "?"),
-              stats.get("llm_calls", "?"), stats.get("websearch_calls", 0))
+              package.package_id, stats.get("symbols",
+                                            "?"), stats.get("llm_calls", "?"),
+              stats.get("websearch_calls", 0))
     return package
   except MissingDependenciesError as error:
     if not defer_missing:
@@ -225,8 +226,13 @@ def _run_auto_index(args,
     if target in visited:
       continue
     visited.add(target)
-    package = _index_one(target, config, store, tally, websearch_config,
-                         web_searcher, fetch_url_fn,
+    package = _index_one(target,
+                         config,
+                         store,
+                         tally,
+                         websearch_config,
+                         web_searcher,
+                         fetch_url_fn,
                          defer_missing=True)
     if package is None:
       # A deferred target still reveals its externals: the pipeline
@@ -247,8 +253,8 @@ def _run_auto_index(args,
   # retry is allowed even at the cap: it never indexes a *new*
   # package, it completes one this run already attempted.
   for target in sorted(deferred):
-    package = _index_one(target, config, store, tally, websearch_config,
-                         web_searcher, fetch_url_fn)
+    package = _index_one(target, config, store, tally, websearch_config, web_searcher,
+                         fetch_url_fn)
     if package is not None:
       indexed_ids.add(package.package_id)
   return indexed_ids
@@ -383,11 +389,11 @@ def main(argv=None):
   try:
     if known.command == "index":
       for target in known.targets:
-        _index_one(target, config, store, tally, websearch_config,
-                   web_searcher, fetch_url_fn)
+        _index_one(target, config, store, tally, websearch_config, web_searcher,
+                   fetch_url_fn)
     elif known.command == "auto-index":
-      _run_auto_index(known, config, store, tally, websearch_config,
-                      web_searcher, fetch_url_fn)
+      _run_auto_index(known, config, store, tally, websearch_config, web_searcher,
+                      fetch_url_fn)
     elif known.command == "search":
       return _run_search(known, config, store)
     elif known.command == "fetch-source":
