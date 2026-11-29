@@ -28,7 +28,13 @@ dependencies = [
 
 [project.optional-dependencies]
 mcp = ["mcp>=2.3"]
-dev = ["pytest>=8.0", "ruff>=0.4", "yapf>=0.40"]
+# dev includes every optional extra so a plain `pip install -e .[dev]`
+# yields a complete test environment (mcp-server tests import the SDK
+# unconditionally).
+dev = ["pytest>=8.0", "ruff>=0.4", "yapf>=0.40", "ai-librarian[mcp]"]
+# Umbrella extra for CI: installs the project with every optional
+# feature enabled. New extras must be added here to reach CI.
+all = ["ai-librarian[mcp,dev]"]
 
 [project.scripts]
 ai-librarian = "ai_librarian.cli:main"
