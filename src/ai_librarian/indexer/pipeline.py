@@ -59,6 +59,7 @@ import os
 import sys
 
 from ai_librarian.indexer.graph import SymbolGraph
+from ai_librarian.indexer.usage import aggregate_usage
 from ai_librarian.llm import prompts
 from ai_librarian.llm.gateway import GatewayError
 from ai_librarian.models import (
@@ -88,6 +89,7 @@ __all__ = [
     "IMPORT_INTERNAL",
     "IMPORT_KNOWN",
     "IMPORT_EXTERNAL",
+    "IMPORT_EXTERNAL_UNRESOLVABLE",
 ]
 
 _LOG = logging.getLogger("ai_librarian.indexer.pipeline")
@@ -95,7 +97,13 @@ _LOG = logging.getLogger("ai_librarian.indexer.pipeline")
 #: Verdicts recorded in the run stats' import mapping.
 IMPORT_INTERNAL = "INTERNAL"
 IMPORT_KNOWN = "KNOWN"
+#: External with source found under the configured lookup paths — the
+#: CLI's auto-index pass can resolve it (deps-first indexing lane).
 IMPORT_EXTERNAL = "EXTERNAL"
+#: External whose source cannot be located anywhere local — the lane
+#: choice (reindex vs websearch vs fail) decided by the gate stage and
+#: policy, never by guessing.
+IMPORT_EXTERNAL_UNRESOLVABLE = "EXTERNAL_UNRESOLVABLE"
 
 _IGNORED_DIRS = frozenset([
     ".git",
@@ -123,6 +131,28 @@ class MissingDependenciesError(IndexingError):
 def _normalized(name):
   """Python import-name normalization: lowercase, ``-``≡``_``."""
   return name.lower().replace("-", "_")
+
+
+def _resolve_external_source(root, source_lookup_paths):
+  """Probe lookup paths for an importable root's directory (CLI parity).
+
+  Mirrors `cli._resolve_cli_target` for non-URL candidates: a directory
+  named after the root under one of the lookup paths. Returns the
+  absolute probe path or None. Kept in sync with the CLI by the shared
+  semantics documented in both docstrings.
+
+  Args:
+    root: first component of a dotted import (the importable name).
+    source_lookup_paths: configured directories to probe (may be empty).
+
+  Returns:
+    str | None: absolute path of the located directory, else None.
+  """
+  for lookup_path in source_lookup_paths or ():
+    probe = os.path.join(os.path.expanduser(lookup_path), root)
+    if os.path.isdir(probe):
+      return probe
+  return None
 
 
 def _walk_source_files(workspace):
@@ -212,15 +242,23 @@ class ImportGate:
 class IndexPipeline:
   """Drive one package through parse → gate → graph → summarize → GC."""
 
-  def __init__(self, store, gateway, package, workspace, max_workers=4):
+  def __init__(self,
+               store,
+               gateway,
+               package,
+               workspace,
+               max_workers=4,
+               source_lookup_paths=()):
     self._store = store
     self._gateway = gateway
     self._package = package
     self._workspace = workspace
     self._max_workers = max(1, int(max_workers))
+    self._source_lookup_paths = list(source_lookup_paths or ())
     self._file_texts = {}
     self._summaries = {}
     self._graph_symbols = {}
+    self._usage = {}
 
   # ------------------------------------------------------------------
   # Public entry
@@ -251,6 +289,9 @@ class IndexPipeline:
         "removed_stale": removed,
         "dep_tree_hash": dep_tree_hash,
         "import_mapping": dict(gate.mapping),
+        # 6.5: per-import-root usage surface (distinct APIs / call sites
+        # / consumer symbols), computed pre-gate from the parse alone.
+        "usage_surface": self._usage,
     })
     _LOG.info("indexed %s: %s symbols, %s llm calls, %s fresh skips",
               self._package.package_id, stats["symbols"], stats["llm_calls"],
@@ -302,26 +343,71 @@ class IndexPipeline:
     package = self._package
     local_modules = self._local_modules(parse_results, package)
     gate = ImportGate(indexed_names)
+    # Usage surface is computed from the parse alone (pure AST join, no
+    # LLM): per import root, the qualified APIs the package actually
+    # calls. Attached to the run stats and later used to decide between
+    # the reindex and websearch lanes for unresolvable externals.
+    self._usage = aggregate_usage(parse_results)
     externals = []
+    unresolvables = []
     for rel, result in sorted(parse_results.items()):
       imports = result.module_imports
       for raw in imports.python:
-        if gate.classify(raw, "python", local_modules)[0] == IMPORT_EXTERNAL:
+        if gate.classify(raw, "python", local_modules)[0] != IMPORT_EXTERNAL:
+          continue
+        if _resolve_external_source(raw.split(".")[0],
+                                    self._source_lookup_paths) is None:
+          # No local source anywhere under the lookup paths: a distinct
+          # verdict so the CLI's discovery pass (EXTERNAL-only) skips
+          # it. The lane decision (reindex vs websearch vs fail) is the
+          # gate stage's job, driven by policy — never a guess.
+          gate.mapping[f"python:{raw}"] = (
+              IMPORT_EXTERNAL_UNRESOLVABLE,
+              raw,
+          )
+          unresolvables.append((rel, raw))
+        else:
           externals.append((rel, raw))
       for raw in imports.cpp_system + imports.cpp_local:
-        if gate.classify(raw, "cpp", local_modules)[0] == IMPORT_EXTERNAL:
+        if gate.classify(raw, "cpp", local_modules)[0] != IMPORT_EXTERNAL:
+          continue
+        resolved = False
+        for root in ImportGate._cpp_roots(raw):
+          if _resolve_external_source(root, self._source_lookup_paths):
+            resolved = True
+            break
+        if not resolved:
+          gate.mapping[f"cpp:{raw}"] = (
+              IMPORT_EXTERNAL_UNRESOLVABLE,
+              raw,
+          )
+          unresolvables.append((rel, raw))
+        else:
           externals.append((rel, raw))
-    if externals:
+    if externals or unresolvables:
       # Verdicts are persisted even on the failure path: the CLI's
       # auto-index reads them to discover which providers to index
-      # before retrying this package.
+      # before retrying this package. EXTERNAL_UNRESOLVABLE entries are
+      # persisted too — the websearch lane reads them on the retry.
       self._store.set("symbol", f"pkg:{package.package_id}:imports", {
           raw: list(verdict) for raw, verdict in gate.mapping.items()
       })
+    if externals or unresolvables:
+      # Resolvable externals keep today's deps-first invariant: their
+      # providers must be indexed before this consumer. Unresolvable
+      # ones are surfaced in the same error (the websearch lane, next
+      # phase, will gate them on the [websearch] policy setting) while
+      # their verdicts are already persisted for that lane to read.
+      detail = []
+      if externals:
+        detail.append(f"index the providing packages first or extend the "
+                      f"known-ecosystem registry: {externals}")
+      if unresolvables:
+        detail.append(f"no local source found under the lookup paths "
+                      f"(websearch-lane candidates): {unresolvables}")
       raise MissingDependenciesError(
-          f"unresolved external dependencies in {package.package_id}: "
-          f"{externals} — index the providing packages first or extend the "
-          "known-ecosystem registry")
+          f"unresolved external dependencies in {package.package_id}: " +
+          "; ".join(detail))
     return gate
 
   @staticmethod

@@ -77,8 +77,11 @@ def _index_one(target, config, store, tally, defer_missing=False):
                                          loaded.manifests,
                                          workspace_root=loaded.workspace_path)
     package = _replace_install_spec(package, install_spec)
-    pipeline = IndexPipeline(store, _open_gateway(config), package,
-                             loaded.workspace_path)
+    pipeline = IndexPipeline(store,
+                             _open_gateway(config),
+                             package,
+                             loaded.workspace_path,
+                             source_lookup_paths=config.source_lookup_paths)
     stats = pipeline.run()
     _LOG.info("indexed %s: %s symbols, %s llm calls", package.package_id,
               stats.get("symbols", "?"), stats.get("llm_calls", "?"))

@@ -82,6 +82,35 @@ from .relative import thing
   ]
 
 
+def test_import_bindings_cover_alias_dotted_and_from_forms():
+  """Binding map: the in-file name -> the path it denotes.
+
+  Plain dotted imports bind their first component (Python semantics:
+  ``import numpy.linalg`` binds ``numpy``); aliased imports bind the
+  alias; from-imports bind each imported name (``as`` renames
+  included). Relative imports are intra-package wiring and bind
+  nothing.
+  """
+  result = _extract("""
+import os
+import numpy.linalg
+import numpy.linalg as la
+import pandas as pd
+from pandas import DataFrame as DF
+from numpy import linalg
+from . import sibling
+from .relative import thing
+""")
+  assert result.module_imports.to_dict()["bindings"] == [
+      "DF=pandas.DataFrame",
+      "la=numpy.linalg",
+      "linalg=numpy.linalg",
+      "numpy=numpy",
+      "os=os",
+      "pd=pandas",
+  ]
+
+
 def test_call_classification_self_vs_plain_vs_attribute():
   result = _extract("""
 class Widget:

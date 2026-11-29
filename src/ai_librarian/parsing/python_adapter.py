@@ -122,38 +122,71 @@ class PythonAdapter(LanguageAdapter):
   # -- import extraction -------------------------------------------------
 
   def _extract_imports(self, module_node, source):
-    """Collect import statements; aliases dropped, dotted roots kept.
+    """Collect import statements and the binding map for call attribution.
 
-    Examples of the normalization contract (matched later against the
-    KnownEcosystemRegistry by Phase 3):
+    ``python`` roots keep the Phase 3 normalization contract (matched
+    later against the KnownEcosystemRegistry):
       ``import numpy.linalg``        -> "numpy.linalg"
       ``from numpy import linalg``   -> "numpy"
       ``import pandas as pd``        -> "pandas"
       ``from x import y``            -> "x"
 
-    Aliases are dropped deliberately: the registry matches the *module
-    identity*, not the binding name, and alias text varies per codebase.
+    Aliases are dropped from the roots deliberately: the registry matches
+    the *module identity*, not the binding name, and alias text varies
+    per codebase.
+
+    ``bindings`` keeps what the roots drop — the in-file name a call site
+    references, mapped to the dotted path it denotes, e.g.:
+      ``import numpy.linalg``      -> "numpy=numpy"
+      ``import pandas as pd``      -> "pd=pandas"
+      ``from numpy import linalg`` -> "linalg=numpy.linalg"
+      ``from x import y as z``     -> "z=x.y"
+    Plain imports bind the name to its first component because that is
+    Python's actual semantics: ``import numpy.linalg`` binds ``numpy`` to
+    the package; ``numpy.linalg`` in code is attribute traversal from
+    there. The usage-surface aggregator joins ``CallEdge.receiver``
+    source text (``pd``, ``np.linalg``) and bare callee names against
+    these bindings to attribute calls to module paths.
     """
     imports = []
+    bindings = []
     for node in module_node.named_children:
       if node.type == "import_statement":
-        # Aliased import: ``dotted_name as alias`` — the aliased_import
-        # wrapper node carries the name field; alias is grammar trivia
-        # for our purposes and dropped.
         for name in node.children_by_field_name("name"):
           if name.type == "aliased_import":
             dotted = name.child_by_field_name("name")
+            alias = name.child_by_field_name("alias")
+            dotted_text = _node_text(dotted, source).strip()
+            imports.append(dotted_text)
+            bindings.append(f"{_node_text(alias, source).strip()}={dotted_text}")
           else:
-            dotted = name
-          imports.append(_node_text(dotted, source).strip())
+            dotted_text = _node_text(name, source).strip()
+            imports.append(dotted_text)
+            # Python semantics: a plain import binds its first component
+            # to the package; ``import numpy.linalg`` is referenced in
+            # code as ``numpy.<...>`` via attribute traversal.
+            bindings.append(f"{dotted_text.split('.')[0]}={dotted_text.split('.')[0]}")
       elif node.type == "import_from_statement":
         module = node.child_by_field_name("module_name")
-        if module is not None and module.type == "dotted_name":
+        if module is None or module.type != "dotted_name":
           # Skip relative_import nodes (``from . import x``): relative
           # imports are intra-package wiring, not ecosystem signals —
           # Phase 3 resolves them via the package's own module table.
-          imports.append(_node_text(module, source).strip())
-    return ModuleImports.build(python=imports)
+          continue
+        module_text = _node_text(module, source).strip()
+        imports.append(module_text)
+        for child in node.named_children:
+          if child.id == module.id:
+            continue
+          if child.type == "aliased_import":
+            name = child.child_by_field_name("name")
+            alias = child.child_by_field_name("alias")
+            bindings.append(f"{_node_text(alias, source).strip()}="
+                            f"{module_text}.{_node_text(name, source).strip()}")
+          elif child.type == "dotted_name":
+            name_text = _node_text(child, source).strip()
+            bindings.append(f"{name_text}={module_text}.{name_text}")
+    return ModuleImports.build(python=imports, bindings=bindings)
 
   # -- symbol extraction ---------------------------------------------------
 

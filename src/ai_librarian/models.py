@@ -426,9 +426,10 @@ ModuleImportsBase = namedtuple(
         "python",
         "cpp_system",
         "cpp_local",
+        "bindings",
     ],
 )
-ModuleImportsBase.__new__.__defaults__ = ((), (), ())
+ModuleImportsBase.__new__.__defaults__ = ((), (), (), ())
 
 
 class ModuleImports(ModuleImportsBase):
@@ -445,23 +446,32 @@ class ModuleImports(ModuleImportsBase):
     cpp_system: Sorted ``#include <...>`` headers (bracket form kept
       verbatim, e.g. ``<vector>``).
     cpp_local: Sorted ``#include "..."`` headers (quote form kept verbatim).
+    bindings: Sorted ``binding=dotted.path`` strings — the in-file name a
+      call site references (``pd.read_csv``) mapped to the module it was
+      imported from (``pd=pandas``). Deliberately redundant with
+      ``python`` (the same dotted root appears in both): the Python
+      adapter emits aliases *and* roots, the C++ adapter cannot emit
+      bindings at all, and the usage-surface aggregator joins
+      ``CallEdge.receiver`` against this map.
   """
 
-  def __new__(cls, python=(), cpp_system=(), cpp_local=()):
+  def __new__(cls, python=(), cpp_system=(), cpp_local=(), bindings=()):
     return super().__new__(
         cls,
         python=tuple(_validate_string_list("python", list(python))),
         cpp_system=tuple(_validate_string_list("cpp_system", list(cpp_system))),
         cpp_local=tuple(_validate_string_list("cpp_local", list(cpp_local))),
+        bindings=tuple(_validate_string_list("bindings", list(bindings))),
     )
 
   @classmethod
-  def build(cls, python=(), cpp_system=(), cpp_local=()):
+  def build(cls, python=(), cpp_system=(), cpp_local=(), bindings=()):
     """Deduplicate and sort; call this instead of the raw constructor."""
     return cls(
         python=sorted(set(python)),
         cpp_system=sorted(set(cpp_system)),
         cpp_local=sorted(set(cpp_local)),
+        bindings=sorted(set(bindings)),
     )
 
   def to_dict(self):

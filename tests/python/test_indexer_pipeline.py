@@ -15,6 +15,7 @@ import pytest
 from ai_librarian.config import load_config
 from ai_librarian.indexer.pipeline import (
     IMPORT_EXTERNAL,
+    IMPORT_EXTERNAL_UNRESOLVABLE,
     IMPORT_INTERNAL,
     IMPORT_KNOWN,
     ImportGate,
@@ -22,9 +23,10 @@ from ai_librarian.indexer.pipeline import (
     IndexPipeline,
     MissingDependenciesError,
 )
+from ai_librarian.indexer.usage import parse_bindings, qualified_api
 from ai_librarian.llm.gateway import LLMGateway
 from ai_librarian.llm.transport import FakeLLM, TransportError
-from ai_librarian.models import PackageRecord
+from ai_librarian.models import CallEdge, PackageRecord
 from ai_librarian.storage.sqlite_store import SQLiteIndexStore
 
 __all__ = []
@@ -369,6 +371,125 @@ def test_same_level_items_run_concurrently_without_loss(store, tmp_path):
   assert stats["llm_calls"] == 2
   assert store.get("symbol", "::pkg.mod_a.helper") is not None
   assert store.get("symbol", "::pkg.mod_b.caller") is not None
+
+
+def test_usage_module_attributes_calls_across_binding_forms():
+  """Unit tests for the pure join (no pipeline, no LLM)."""
+  bindings = parse_bindings(["np=numpy", "pd=pandas", "linalg=numpy.linalg"])
+  edge = qualified_api(
+      CallEdge(receiver="np.linalg", callee_name="norm", call_kind="attribute"),
+      bindings)
+  assert edge == "numpy.linalg.norm"
+  # Longest-prefix rule: two bindings sharing a stem never fight.
+  bindings = parse_bindings(["sql=sqlglot", "exp=sqlglot.expressions"])
+  assert qualified_api(
+      CallEdge(receiver="exp", callee_name="select", call_kind="attribute"),
+      bindings) == "sqlglot.expressions.select"
+  assert qualified_api(
+      CallEdge(receiver="sql", callee_name="parse_one", call_kind="attribute"),
+      bindings) == "sqlglot.parse_one"
+
+
+def test_usage_unknown_receivers_and_self_calls_are_dropped():
+  bindings = parse_bindings(["pd=pandas"])
+  assert qualified_api(
+      CallEdge(receiver="unknown", callee_name="x", call_kind="attribute"),
+      bindings) is None
+  assert qualified_api(CallEdge(receiver="self", callee_name="run", call_kind="self"),
+                       bindings) is None
+
+
+def test_usage_aggregation_counts_apis_sites_and_symbols(store, tmp_path):
+  """KNOWN imports surface their usage too (no fail-fast, stats returned).
+
+  A KNOWN root never trips the gate, so the successful run's stats
+  carry the usage summary: distinct qualified APIs, call-site count,
+  distinct consumer symbols.
+  """
+  workspace = os.path.join(str(tmp_path), "agg")
+  _write(
+      workspace, "n_reader.py", """import pandas as pd
+
+def read(path):
+    return pd.read_csv(path) + pd.read_csv(path)
+
+def frame(x):
+    return pd.DataFrame(x)
+""")
+  _write(workspace, "other.py", "def other():\n  return 1\n")
+  transport = FakeLLM(model="m1")
+  gateway = _gateway(transport)
+  package = _package(package_id="local:agg", name="agg")
+  stats = IndexPipeline(store, gateway, package, workspace).run()
+  assert stats["usage_surface"]["pandas"]["apis"] == [
+      "pandas.DataFrame",
+      "pandas.read_csv",
+  ]
+  assert stats["usage_surface"]["pandas"]["call_sites"] == 3
+  assert stats["usage_surface"]["pandas"]["symbols"] == [
+      "::n_reader.frame",
+      "::n_reader.read",
+  ]
+  # Files with no attributable calls contribute nothing.
+  assert "agg" not in stats["usage_surface"]
+
+
+def test_gate_marks_unresolvable_externals_distinctly(store, tmp_path):
+  workspace = os.path.join(str(tmp_path), "gated")
+  _write(workspace, "mod.py", "import ghostlib\n\ndef f():\n    return ghostlib.g()\n")
+  transport = FakeLLM(model="m1")
+  gateway = _gateway(transport)
+  package = _package(package_id="local:gated", name="gated")
+  with pytest.raises(MissingDependenciesError):
+    IndexPipeline(store, gateway, package, workspace).run()
+  verdicts = store.get("symbol", "pkg:local:gated:imports")
+  assert verdicts["python:ghostlib"] == [IMPORT_EXTERNAL_UNRESOLVABLE, "ghostlib"]
+
+
+def test_resolvable_external_keeps_old_verdict(store, tmp_path):
+  # CLI/gate convention: a lookup path contains one directory *named
+  # after the import root* (import prov -> <lookup>/prov/), so the
+  # provider package lives in tmp_path/prov and the lookup path is the
+  # parent directory.
+  _write(os.path.join(str(tmp_path), "prov"), "prov.py", "def g():\n"
+         "  return 1\n")
+  workspace = os.path.join(str(tmp_path), "consumer")
+  _write(workspace, "mod.py", "import prov\n\ndef f():\n    return prov.g()\n")
+  transport = FakeLLM(model="m1")
+  gateway = _gateway(transport)
+  package = _package(package_id="local:consumer", name="consumer")
+  with pytest.raises(MissingDependenciesError):
+    IndexPipeline(store,
+                  gateway,
+                  package,
+                  workspace,
+                  source_lookup_paths=[str(tmp_path)]).run()
+  verdicts = store.get("symbol", "pkg:local:consumer:imports")
+  assert verdicts["python:prov"] == [IMPORT_EXTERNAL, "prov"]
+
+
+def test_fail_fast_now_lists_both_kinds(store, tmp_path):
+  """Mixed package: resolvable + unresolvable both fail the run (6.5)."""
+  _write(os.path.join(str(tmp_path), "prov"), "prov.py", "def g():\n"
+         "  return 1\n")
+  workspace = os.path.join(str(tmp_path), "mixed")
+  _write(
+      workspace, "mod.py", "import prov\nimport ghostlib\n\n"
+      "def f():\n    return prov.g() + ghostlib.g()\n")
+  transport = FakeLLM(model="m1")
+  gateway = _gateway(transport)
+  package = _package(package_id="local:mixed", name="mixed")
+  with pytest.raises(MissingDependenciesError) as exc_info:
+    IndexPipeline(store,
+                  gateway,
+                  package,
+                  workspace,
+                  source_lookup_paths=[str(tmp_path)]).run()
+  message = str(exc_info.value)
+  assert "prov" in message
+  assert "ghostlib" in message
+  # Zero LLM spend on a doomed run — the pre-scan invariant.
+  assert transport.invocations == []
 
 
 def test_cpp_overloads_persist_with_distinct_ids(store, tmp_path):
