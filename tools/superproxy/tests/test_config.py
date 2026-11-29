@@ -172,6 +172,28 @@ def test_setup_logging_installs_stderr_handlers_by_default():
     assert isinstance(handler.formatter, Formatter)
 
 
+def test_main_list_handlers_prints_env_state(capsys):
+  from superproxy.app import main
+
+  exit_code = main(["--list-handlers"])
+  captured = capsys.readouterr()
+  assert exit_code == 0
+  # With no keys in the test environment every handler is disabled and
+  # names its missing variable.
+  assert "disabled: serper" in captured.out
+  assert "SERPER_API_KEY" in captured.out
+  assert "enabled:" not in captured.out
+
+
+def test_main_list_handlers_shows_enabled_with_key(capsys, monkeypatch):
+  from superproxy.app import main
+
+  monkeypatch.setenv("SERPER_API_KEY", "k")
+  assert main(["--list-handlers"]) == 0
+  captured = capsys.readouterr()
+  assert "enabled:  serper" in captured.out
+
+
 def test_setup_logging_log_file_gets_formatted_records(tmp_path):
   log_path = tmp_path / "superproxy.log"
   setup_logging(log_level="info", log_file=str(log_path))
