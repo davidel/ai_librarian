@@ -26,7 +26,7 @@ import os
 import sys
 
 from ai_librarian import service
-from ai_librarian.config import load_config
+from ai_librarian.config import load_config, overrides_from_specs
 from ai_librarian.indexer.install_spec import generate_install_spec
 from ai_librarian.indexer.pipeline import (
     IMPORT_EXTERNAL,
@@ -355,33 +355,71 @@ def _run_fetch_source(known, config, store):
   return 0
 
 
+def _add_config_override_args(sub):
+  """Attach the --config override flag to a subcommand parser.
+
+  It must appear *after* the positional arguments on the command
+  line: with nargs="+" argparse consumes every following token, so
+  the invocation shape is `ai_librarian index TARGET --config a.b=1`.
+  """
+  sub.add_argument("--config",
+                   nargs="+",
+                   dest="config_overrides",
+                   metavar="CFG_PATH=VALUE",
+                   help="override parsed YAML values; CFG_PATH is a dot-separated "
+                   "path into the config tree, so a.b.c=17 sets cfg['a']['b']['c']; "
+                   "use a /-separated path to keep dots literal in key names; VALUE "
+                   "is parsed with ast.literal_eval (plain words fall back to the "
+                   "raw string); repeatable, later values win")
+
+
 def _build_parsers():
   parser = argparse.ArgumentParser(
       prog="ai_librarian",
       description="Index internal/private code libraries for AI agents.")
-  parser.add_argument("--config", help="path to a TOML config file")
-  parser.add_argument("--log_level", default="info")
-  parser.add_argument("--log_file", default=None)
-  parser.add_argument("--log_mod_levels", default=None)
+  parser.add_argument(
+      "--config-file",
+      help="path to the YAML config file (default: the "
+      "AI_LIBRARIAN_CONFIG environment variable, else built-in defaults)")
+  parser.add_argument("--log_level",
+                      default="info",
+                      help="minimum log level for stderr and the log file")
+  parser.add_argument("--log_file",
+                      default=None,
+                      help="also append the log to this file (same lines as stderr)")
+  parser.add_argument("--log_mod_levels",
+                      default=None,
+                      help="per-module log levels, comma-separated: mod.name=level,...")
   subparsers = parser.add_subparsers(dest="command", required=True)
   for name in ("index", "auto-index"):
     sub = subparsers.add_parser(name)
-    sub.add_argument("targets", nargs="+", help="local path or git URL")
+    sub.add_argument("targets",
+                     nargs="+",
+                     help="local source path or git URL of the package(s) to index")
+    _add_config_override_args(sub)
   search = subparsers.add_parser("search",
                                  help="search_library: hybrid recall + LLM stages")
-  search.add_argument("query", help="natural-language query")
-  search.add_argument("--limit", type=int, default=10)
-  search.add_argument("--no-rewrite", action="store_true")
-  search.add_argument("--no-rerank", action="store_true")
+  search.add_argument("query", help="natural-language query for the indexed libraries")
+  search.add_argument("--limit", type=int, default=10, help="maximum results to return")
+  search.add_argument("--no-rewrite",
+                      action="store_true",
+                      help="skip the LLM query-rewrite stage")
+  search.add_argument("--no-rerank",
+                      action="store_true",
+                      help="skip the LLM rerank stage")
   search.add_argument("--json", action="store_true", help="machine-readable output")
+  _add_config_override_args(search)
   fetch = subparsers.add_parser("fetch-source",
                                 help="fetch_symbol_source: text, URL, or neither")
-  fetch.add_argument("symbol_id")
+  fetch.add_argument("symbol_id",
+                     help="symbol id to fetch source for (from search results)")
   fetch.add_argument("--with-deps",
                      action="store_true",
                      help="attach depth-1 cross-package internal deps")
   fetch.add_argument("--json", action="store_true", help="machine-readable output")
-  subparsers.add_parser("mcp", help="serve the MCP stdio server")
+  _add_config_override_args(fetch)
+  mcp = subparsers.add_parser("mcp", help="serve the MCP stdio server")
+  _add_config_override_args(mcp)
   return parser
 
 
@@ -391,7 +429,8 @@ def main(argv=None):
   setup_logging(log_level=known.log_level,
                 log_file=known.log_file,
                 log_mod_levels=known.log_mod_levels)
-  config = load_config(environ=os.environ, overrides={}, path=known.config)
+  overrides = overrides_from_specs(known.config_overrides or [])
+  config = load_config(environ=os.environ, overrides=overrides, path=known.config_file)
   store = _open_store(config)
   if known.command == "mcp":
     # The MCP server opens and closes its own store; serve blocks until

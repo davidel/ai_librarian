@@ -4,7 +4,12 @@ import logging
 
 import pytest
 
-from ai_librarian.config import ConfigError, load_config
+from ai_librarian.config import (
+    ConfigError,
+    load_config,
+    overrides_from_specs,
+    parse_config_override,
+)
 
 
 def test_builtin_defaults():
@@ -14,6 +19,77 @@ def test_builtin_defaults():
   assert profile.base_url == "http://localhost:11434/v1"
   assert profile.embedding_dimension == 768
   assert config.index_store_uri == "sqlite://~/.ai_librarian/index.db"
+
+
+def test_parse_config_override_types_and_fallback():
+  """--config values: literal_eval for typed values, raw string for
+  plain words (unquoted words must work: policy=fallback)."""
+  assert parse_config_override("a.b.c=17") == (["a", "b", "c"], 17)
+  assert parse_config_override("a.b.c=2.5") == (["a", "b", "c"], 2.5)
+  assert parse_config_override("a.b.c=True") == (["a", "b", "c"], True)
+  assert parse_config_override("websearch.policy=fallback") == (["websearch",
+                                                                 "policy"], "fallback")
+  assert parse_config_override('websearch.backends=["duckduckgo","yahoo"]') == ([
+      "websearch", "backends"
+  ], ["duckduckgo", "yahoo"])
+  assert parse_config_override('store.uri="sqlite://x.db"') == (["store", "uri"],
+                                                                "sqlite://x.db")
+
+
+def test_parse_config_override_slash_path_keeps_dots():
+  """A /-separated spec splits only on slashes: dots stay literal in
+  every segment, so keys whose NAME contains a dot stay addressable
+  (cfg["llm"]["indexer_llm.model"] here)."""
+  keys, value = parse_config_override('llm/indexer_llm.model="openrouter:x"')
+  assert keys == ["llm", "indexer_llm.model"]
+  assert value == "openrouter:x"
+
+
+def test_parse_config_override_errors():
+  with pytest.raises(ConfigError, match="must be CFG_PATH=VALUE"):
+    parse_config_override("noequals")
+  with pytest.raises(ConfigError, match="empty or padded segment"):
+    parse_config_override("a..b=1")
+  with pytest.raises(ConfigError, match="empty or padded segment"):
+    parse_config_override(" a.b=1")
+
+
+def test_overrides_from_specs_nests_and_last_wins():
+  tree = overrides_from_specs([
+      "a.b=1",
+      "a.b=2",
+      "a.c.x=True",
+      'websearch.policy="fallback"',
+  ])
+  assert tree == {
+      "a": {
+          "b": 2,
+          "c": {
+              "x": True
+          },
+      },
+      "websearch": {
+          "policy": "fallback"
+      },
+  }
+
+
+def test_overrides_from_specs_scalar_collision():
+  with pytest.raises(ConfigError, match="collides with a scalar"):
+    overrides_from_specs(["a=1", "a.b=2"])
+
+
+def test_load_config_overrides_win_over_file(tmp_path):
+  config_file = tmp_path / "cfg.yaml"
+  config_file.write_text("websearch:\n"
+                         "  policy: never\n"
+                         "  max_results: 5\n")
+  config = load_config(path=str(config_file),
+                       environ={},
+                       overrides=overrides_from_specs(
+                           ["websearch.policy=fallback", "websearch.max_results=9"]))
+  assert config.websearch["policy"] == "fallback"
+  assert config.websearch["max_results"] == 9
 
 
 def test_provider_stack_resolution(tmp_path):

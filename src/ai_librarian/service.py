@@ -1,7 +1,7 @@
 """Shared service construction for the CLI and the MCP server.
 
 Both entrypoints need the same three pieces — a resolved `Config`
-(discovered from the standard locations or `--config`), an open
+(discovered from the standard locations or `--config-file`), an open
 `IndexStore` sized by the indexer profile's embedding dimension, and an
 `LLMGateway` — plus, for query paths, a `(SearchEngine, SourceFetcher)`
 pair built from the configured source roots and symbol-lookup policy.
@@ -39,7 +39,7 @@ def discover_config(environ=None):
   the `AI_LIBRARIAN_CONFIG` environment variable (a reserved name in the
   config module) points at the TOML/YAML file when one exists; without
   it the built-in defaults apply. The CLI keeps flag handling and passes
-  the explicit `--config` path to `load_config` itself.
+  the explicit `--config-file` path to `load_config` itself.
   """
   environ = os.environ if environ is None else environ
   path = environ.get(_CONFIG_ENV_VAR) or None

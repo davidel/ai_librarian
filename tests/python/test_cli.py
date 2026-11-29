@@ -9,7 +9,10 @@ is swapped for scripted doubles through monkeypatching.
 import json
 import os
 
+import pytest
+
 from ai_librarian.cli import main
+from ai_librarian.config import ConfigError
 from ai_librarian.llm.transport import FakeLLM, TransportError
 from ai_librarian.models import PackageRecord, SourceCoordinate, SymbolMetadata
 from ai_librarian.storage.sqlite_store import SQLiteIndexStore
@@ -166,6 +169,58 @@ def test_index_rerun_repairs_deferred_and_exits_0(tmp_path, monkeypatch):
   assert stored and stored["summary"]
   assert store.get("symbol", "pkg:local:mylib:deferred") is None
   store.close()
+
+
+class _StopAfterLoad(Exception):
+  """Sentinel: stop main() right after load_config was called."""
+
+
+def test_cli_config_override_specs_reach_load_config(tmp_path, monkeypatch):
+  """Contract: `--config CFG=VALUE` specs are parsed and handed to
+  load_config as the overrides kwarg (and --config-file as path).
+  The recorder raises before any store or gateway is touched."""
+  import ai_librarian.cli as cli
+
+  recorded = {}
+
+  def recorder(**kwargs):
+    recorded.update(kwargs)
+    raise _StopAfterLoad()
+
+  monkeypatch.setattr(cli, "load_config", recorder)
+  config_file = tmp_path / "cfg.yaml"
+  # --config must come AFTER the subcommand/positionals: with nargs="+"
+  # argparse consumes every token that follows it.
+  argv = [
+      "--log_level",
+      "error",
+      "--config-file",
+      str(config_file),
+      "index",
+      str(tmp_path / "whatever"),
+      "--config",
+      "websearch.max_results=9",
+      "websearch.policy=fallback",
+  ]
+  with pytest.raises(_StopAfterLoad):
+    cli.main(argv)
+  assert recorded["path"] == str(config_file)
+  assert recorded["overrides"] == {
+      "websearch": {
+          "max_results": 9,
+          "policy": "fallback",
+      },
+  }
+
+
+def test_cli_config_bad_spec_raises_config_error(monkeypatch, tmp_path):
+  """A malformed CFG_PATH=VALUE fails fast with ConfigError."""
+  import ai_librarian.cli as cli
+
+  monkeypatch.setattr(cli, "load_config", lambda **kwargs:
+                      (_ for _ in ()).throw(_StopAfterLoad()))
+  with pytest.raises(ConfigError):
+    cli.main(["--log_level", "error", "index", "-", "--config", "noequals"])
 
 
 def test_index_missing_target_tallies_failure(tmp_path, monkeypatch):
