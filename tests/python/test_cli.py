@@ -10,7 +10,7 @@ import json
 import os
 
 from ai_librarian.cli import main
-from ai_librarian.llm.transport import FakeLLM
+from ai_librarian.llm.transport import FakeLLM, TransportError
 from ai_librarian.models import PackageRecord, SourceCoordinate, SymbolMetadata
 from ai_librarian.storage.sqlite_store import SQLiteIndexStore
 
@@ -114,6 +114,57 @@ def test_index_local_path_indexes_and_persists(tmp_path, monkeypatch):
   stored = store.get("symbol", "::mod_a.helper")
   assert stored and stored["summary"]
   assert store.kind_size("package") == 1
+  store.close()
+
+
+def test_index_llm_failure_exits_2_with_deferred(tmp_path, monkeypatch):
+  """Summaries failing mid-run must not lose the parsed package: exit
+  2 (completed with deferrals), structural rows and the package
+  record persisted, store searchable."""
+  roots = str(tmp_path / "A" / "B")
+  os.makedirs(roots)
+  lib = _make_lib(roots, "mylib")
+  db = str(tmp_path / "index.db")
+  transport = FakeLLM(model="m1")
+  transport.queue("m1", json.dumps(dict(_INSTALL_SPEC)))
+  transport.queue_error("m1", TransportError("dead"))
+  _patch_cli(monkeypatch, transport, db, source_roots=[roots])
+  code = main(["--log_level", "error", "index", lib])
+  assert code == 2
+  store = _open_db(db)
+  stored = store.get("symbol", "::mod_a.helper")
+  assert stored is not None, "structural row must survive the failure"
+  assert stored.get("summary") in (None, "")
+  assert store.kind_size("package") == 1
+  ledger = store.get("symbol", "pkg:local:mylib:deferred")
+  assert ledger, "deferred ledger must persist for the repair run"
+  store.close()
+
+
+def test_index_rerun_repairs_deferred_and_exits_0(tmp_path, monkeypatch):
+  """The repair contract end to end: re-running the same target with
+  a healthy transport completes the deferred items (summaries +
+  vectors), clears the ledger, and flips the exit code to 0."""
+  roots = str(tmp_path / "A" / "B")
+  os.makedirs(roots)
+  lib = _make_lib(roots, "mylib")
+  db = str(tmp_path / "index.db")
+  dead = FakeLLM(model="m1")
+  dead.queue("m1", json.dumps(dict(_INSTALL_SPEC)))
+  dead.queue_error("m1", TransportError("dead"))
+  _patch_cli(monkeypatch, dead, db, source_roots=[roots])
+  assert main(["--log_level", "error", "index", lib]) == 2
+  healthy = FakeLLM(model="m1")
+  healthy.queue("m1", json.dumps(dict(_INSTALL_SPEC)))
+  for _ in range(4):
+    healthy.queue("m1", json.dumps(dict(_SUMMARY)))
+  _patch_cli(monkeypatch, healthy, db, source_roots=[roots])
+  code = main(["--log_level", "error", "index", lib])
+  assert code == 0
+  store = _open_db(db)
+  stored = store.get("symbol", "::mod_a.helper")
+  assert stored and stored["summary"]
+  assert store.get("symbol", "pkg:local:mylib:deferred") is None
   store.close()
 
 

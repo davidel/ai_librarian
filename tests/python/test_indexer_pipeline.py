@@ -24,7 +24,7 @@ from ai_librarian.indexer.pipeline import (
     MissingDependenciesError,
 )
 from ai_librarian.indexer.usage import parse_bindings, qualified_api
-from ai_librarian.llm.gateway import LLMGateway
+from ai_librarian.llm.gateway import GatewayError, LLMGateway
 from ai_librarian.llm.transport import FakeLLM, TransportError
 from ai_librarian.models import CallEdge, PackageRecord
 from ai_librarian.storage.sqlite_store import SQLiteIndexStore
@@ -104,6 +104,126 @@ def _make_pkg_tree(tmp_path, name="pkg", imports_a=""):
 def _queue_summaries(transport, count, model="m1"):
   for _ in range(count):
     transport.queue(model, json.dumps(dict(_SUMMARY)))
+
+
+# ---------------------------------------------------------------------------
+# Deferred items: LLM/embedding failure -> structural persist + repair
+# ---------------------------------------------------------------------------
+
+
+def test_llm_failure_persists_structural_row_and_defers(store, tmp_path):
+  """A dead chat transport must not erase a fully parsed package.
+
+  Regression for the real-repo run that lost 3163 parsed files to a
+  mid-summarize 401: symbols keep structural records (text-searchable,
+  no vector), the item lands in the deferred ledger, and the run
+  reports the deferral instead of dropping everything.
+  """
+  transport = FakeLLM(model="m1")
+  transport.queue_error("m1", TransportError("boom"))
+  gateway = _gateway(transport)
+  workspace = _make_pkg_tree(tmp_path)
+  stats = IndexPipeline(store, gateway, _package(), workspace).run()
+  assert stats["deferred_symbols"] == 2
+  assert stats["llm_calls"] == 0
+  stored = store.get("symbol", "::pkg.mod_a.helper")
+  assert stored is not None, "structural row must survive the failure"
+  assert stored.get("summary") in (None, "")
+  assert stored["package_id"] == "local:pkg"
+  assert stored["coordinates"]["relative_path"] == "pkg/mod_a.py"
+  assert any(result["symbol_id"] == "::pkg.mod_a.helper"
+             for result in store.search_text("helper", limit=5))
+  ledger = store.get("symbol", "pkg:local:pkg:deferred")
+  assert ledger, "deferred ledger must survive the run"
+  reasons = {entry["reason"] for entry in ledger.values()}
+  # The producer failed hard; its consumer cascade-deferred.
+  assert "llm" in reasons
+  assert "cascade:pkg.mod_a.helper" in reasons
+
+
+def test_cascade_defers_consumers_of_failed_dependency(store, tmp_path):
+  """A consumer summarized while its dependency is deferred would bake
+  '(no summary yet)' placeholders into the index; it must defer too
+  and repair in a later round once the dependency heals."""
+  transport = FakeLLM(model="m1")
+  # First round: mod_a's item fails (hard), mod_b then cascade-skips.
+  # Repair round: mod_a succeeds, freeing mod_b in the final round.
+  transport.queue_error("m1", TransportError("blip"))
+  transport.queue("m1", json.dumps(dict(_SUMMARY)))
+  transport.queue("m1", json.dumps(dict(_SUMMARY)))
+  gateway = _gateway(transport)
+  workspace = _make_pkg_tree(tmp_path)
+  stats = IndexPipeline(store, gateway, _package(), workspace).run()
+  assert stats["deferred_symbols"] == 0, "transient blip must heal in-run"
+  stored = store.get("symbol", "::pkg.mod_b.caller")
+  assert stored is not None and stored["summary"]
+  hits = store.search_text("caller", limit=5)
+  assert any(result["symbol_id"] == "::pkg.mod_b.caller" for result in hits)
+
+
+def test_permanent_llm_failure_keeps_cascade_deferred(store, tmp_path):
+  """When the provider stays dead, every level settles deferred: the
+  producer with reason llm, the consumer with reason cascade — nothing
+  summarized, nothing lost."""
+  transport = FakeLLM(model="m1")
+  transport.queue_error("m1", TransportError("dead"))
+  gateway = _gateway(transport)
+  workspace = _make_pkg_tree(tmp_path)
+  stats = IndexPipeline(store, gateway, _package(), workspace).run()
+  assert stats["deferred_symbols"] == 2
+  ledger = store.get("symbol", "pkg:local:pkg:deferred")
+  reasons = sorted(entry["reason"] for entry in ledger.values())
+  assert reasons == ["cascade:pkg.mod_a.helper", "llm"]
+  assert store.get("symbol", "::pkg.mod_b.caller") is not None
+
+
+def test_embedding_failure_defers_but_keeps_summary(store, tmp_path):
+  """Embed-only failure: the LLM summary must persist (text search
+  works), the symbol is deferred for the vector backfill, and a
+  repaired re-run completes the vector."""
+  transport = FakeLLM(model="m1")
+  transport.queue("m1", json.dumps(dict(_SUMMARY)))
+  transport.queue("m1", json.dumps(dict(_SUMMARY)))
+  gateway = _gateway(transport)
+  workspace = _make_pkg_tree(tmp_path)
+  real_embed = LLMGateway.embed
+
+  def flaky_embed(self, text):
+    if text.startswith("ai-librarian:dimension-probe"):
+      return real_embed(self, text)  # the dimension probe must succeed
+    raise GatewayError("no key")
+
+  with pytest.MonkeyPatch.context() as mp:
+    mp.setattr(LLMGateway, "embed", flaky_embed)
+    stats = IndexPipeline(store, gateway, _package(), workspace).run()
+  assert stats["deferred_symbols"] == 2
+  stored = store.get("symbol", "::pkg.mod_a.helper")
+  assert stored["summary"], "summary must persist on embed-only failure"
+  ledger = store.get("symbol", "pkg:local:pkg:deferred")
+  reasons = {entry["reason"] for entry in ledger.values()}
+  assert "embed" in reasons
+  assert "cascade:pkg.mod_a.helper" in reasons
+  # Repair run: healthy transport, fresh summaries queued for the
+  # cascade-deferred consumer; the embed-deferred producer needs none.
+  transport2 = FakeLLM(model="m1")
+  _queue_summaries(transport2, 2)
+  stats2 = IndexPipeline(store, _gateway(transport2), _package(), workspace).run()
+  assert stats2["deferred_symbols"] == 0
+  assert store.get("symbol", "pkg:local:pkg:deferred") is None
+
+
+def test_fresh_symbols_skipped_when_nothing_deferred(store, tmp_path):
+  """Clean re-run: with nothing deferred, fresh items skip (no LLM
+  calls) — the repair machinery must not force redundant work."""
+  transport = FakeLLM(model="m1")
+  _queue_summaries(transport, 2)
+  gateway = _gateway(transport)
+  workspace = _make_pkg_tree(tmp_path)
+  pipeline = IndexPipeline(store, gateway, _package(), workspace)
+  assert pipeline.run()["deferred_symbols"] == 0
+  rerun = IndexPipeline(store, gateway, _package(), workspace).run()
+  assert rerun["llm_calls"] == 0
+  assert rerun["deferred_symbols"] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -314,7 +434,12 @@ def test_crash_resume_via_public_run_only(store, tmp_path):
   IndexPipeline(store, gateway, _package(), workspace).run()
   crashed = store.get("symbol", "::pkg.mod_a.helper")
   assert crashed is not None
-  assert store.get("symbol", "::pkg.mod_b.caller") is None
+  # New failure policy: the deferred consumer persists structurally
+  # (empty summary, in the ledger) instead of vanishing from the index.
+  crashed_caller = store.get("symbol", "::pkg.mod_b.caller")
+  assert crashed_caller is not None
+  assert crashed_caller.get("summary") in (None, "")
+  assert store.get("symbol", "pkg:local:pkg:deferred")
   # Run 2: a fresh gateway (the crashed run exhausted and cooled off
   # the first one) with a healthy transport; the crashed run's
   # completed symbol must NOT be re-summarized (zero redundant calls),
@@ -326,6 +451,9 @@ def test_crash_resume_via_public_run_only(store, tmp_path):
   assert stats["llm_calls"] == 1
   assert store.get("symbol", "::pkg.mod_a.helper")["summary"] == crashed["summary"]
   assert store.get("symbol", "::pkg.mod_b.caller") is not None
+  assert store.get("symbol", "::pkg.mod_b.caller")["summary"]
+  # The repair cleared the ledger.
+  assert store.get("symbol", "pkg:local:pkg:deferred") is None
 
 
 # ---------------------------------------------------------------------------

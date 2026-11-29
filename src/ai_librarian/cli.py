@@ -308,6 +308,19 @@ def _print_fetch_result(result, as_json):
           f"({dep_loc})")
 
 
+def _count_deferred(store, package_ids):
+  """Total deferred symbols across packages (0 when none).
+
+  Reads each package's deferred side record; members are stored per
+  entry so callers can name them without re-parsing.
+  """
+  total = 0
+  for package_id in package_ids:
+    record = store.get("symbol", f"pkg:{package_id}:deferred") or {}
+    total += sum(len(entry["members"]) for entry in record.values())
+  return total
+
+
 def _run_search(known, config, store):
   """`search` subcommand: engine pipeline, exit 1 on refused queries."""
   gateway = _open_gateway(config)
@@ -388,12 +401,31 @@ def main(argv=None):
   websearch_config, web_searcher, fetch_url_fn = _websearch_tools(config)
   try:
     if known.command == "index":
-      for target in known.targets:
-        _index_one(target, config, store, tally, websearch_config, web_searcher,
-                   fetch_url_fn)
+      packages = [
+          package
+          for package in (_index_one(target, config, store, tally, websearch_config,
+                                     web_searcher, fetch_url_fn)
+                          for target in known.targets)
+          if package is not None
+      ]
+      deferred = _count_deferred(store, (package.package_id for package in packages))
+      # Exit 2: the index is search-complete but some symbols deferred;
+      # a re-run repairs them (structural records survived). A hard
+      # failure still wins: it falls through to the tally's exit 1.
+      if deferred and not tally.failures:
+        _LOG.warning(
+            "%d symbol(s) deferred (LLM/embedding failure); "
+            "re-run `index` to repair them", deferred)
+        return 2
     elif known.command == "auto-index":
-      _run_auto_index(known, config, store, tally, websearch_config, web_searcher,
-                      fetch_url_fn)
+      indexed_ids = _run_auto_index(known, config, store, tally, websearch_config,
+                                    web_searcher, fetch_url_fn)
+      deferred = _count_deferred(store, indexed_ids)
+      if deferred and not tally.failures:
+        _LOG.warning(
+            "%d symbol(s) deferred (LLM/embedding failure); "
+            "re-run `auto-index` to repair them", deferred)
+        return 2
     elif known.command == "search":
       return _run_search(known, config, store)
     elif known.command == "fetch-source":

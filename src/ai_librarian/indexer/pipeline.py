@@ -57,6 +57,7 @@ import hashlib
 import logging
 import os
 import sys
+import threading
 
 from ai_librarian.indexer.graph import SymbolGraph
 from ai_librarian.indexer.usage import aggregate_usage
@@ -93,6 +94,28 @@ __all__ = [
 ]
 
 _LOG = logging.getLogger("ai_librarian.indexer.pipeline")
+
+#: Extra worker rounds over still-deferred items whose dependencies
+#: completed during the run; heals transient LLM failures in-run.
+DEFERRED_RETRY_ROUNDS = 2
+
+
+class _EmbeddingError(Exception):
+  """Embedding failed after the structural row was persisted.
+
+  Raised by ``_upsert_member`` so the item lands in the deferred
+  ledger while the symbol stays text-searchable (summary, no vector).
+  """
+
+
+# Minimal summary entry for structural-only metadata: items deferred
+# before (or without) an LLM response get empty-summary records that
+# the repair pass overwrites.
+_NO_SUMMARY_ENTRY = {
+    "summary": "",
+    "returns_desc": None,
+    "parameters_desc": {},
+}
 
 #: Verdicts recorded in the run stats' import mapping.
 IMPORT_INTERNAL = "INTERNAL"
@@ -272,6 +295,16 @@ class IndexPipeline:
     self._websearch_findings = {}
     #: run tally input: websearch calls issued by the lane.
     self.websearch_calls = 0
+    #: Item-level deferral ledger (repair-pass bookkeeping): key is the
+    #: tuple of the item's member ids, value carries reason ("llm",
+    #: "embed" or "cascade:<member>"), attempts and the last error.
+    #: Seeded from the persisted side record, pruned by GC, persisted
+    #: back at run end so the next run repairs only what failed.
+    self._deferred = {}
+    #: member id -> items consuming it as a dependency (cascade skip).
+    self._item_reverse_deps = {}
+    #: Guard for ``_deferred``: mutated from worker threads.
+    self._deferred_lock = threading.Lock()
 
   # ------------------------------------------------------------------
   # Public entry
@@ -299,6 +332,9 @@ class IndexPipeline:
     self._store.set("symbol", f"pkg:{self._package.package_id}:imports", {
         raw: list(verdict) for raw, verdict in gate.mapping.items()
     })
+    # Deferred-ledger bookkeeping: persist what failed this run so the
+    # next one repairs it (empty ledger deletes the previous record).
+    self._persist_deferred()
     self._store.set_completed(
         f"package:{self._package.package_id}:{self._package.version}")
     stats.update({
@@ -312,10 +348,11 @@ class IndexPipeline:
         "websearch_lanes": dict(self._websearch_lanes),
         "websearch_calls": self.websearch_calls,
         "websearch_findings": dict(self._websearch_findings),
+        "deferred_symbols": self._deferred_count(),
     })
-    _LOG.info("indexed %s: %s symbols, %s llm calls, %s fresh skips",
-              self._package.package_id, stats["symbols"], stats["llm_calls"],
-              stats["skipped_fresh"])
+    _LOG.info("indexed %s: %s symbols, %s llm calls, %s fresh skips, "
+              "%s deferred", self._package.package_id, stats["symbols"],
+              stats["llm_calls"], stats["skipped_fresh"], stats["deferred_symbols"])
     return stats
 
   # ------------------------------------------------------------------
@@ -589,6 +626,8 @@ class IndexPipeline:
     clusters = graph.sccs()
     items = self._build_work_items(graph, levels, clusters)
     self._probe_embedding_dimension()
+    self._rehydrate_deferred()
+    self._item_reverse_deps = self._build_reverse_deps(items, graph)
     llm_calls = 0
     skipped = 0
     batched = {}
@@ -603,11 +642,100 @@ class IndexPipeline:
           calls, fresh = future.result()
           llm_calls += calls
           skipped += fresh
+      # Repair rounds: retry deferred items until a round stops making
+      # progress. Repairing an item un-blocks its cascade consumers, so
+      # one healed item can unlock several; transient failures heal
+      # here, permanent ones stay deferred for the next run.
+      for _round in range(DEFERRED_RETRY_ROUNDS):
+        pending = [
+            item for item in items
+            if any(member in self._deferred_members() for member in item["members"])
+        ]
+        if not pending:
+          break
+        progressed = 0
+        for level in sorted({item["level"] for item in pending}):
+          futures = [
+              pool.submit(self._process_item, item, graph)
+              for item in pending
+              if item["level"] == level
+          ]
+          for future in futures:
+            calls, _fresh = future.result()
+            llm_calls += calls
+            progressed += calls
+        if not progressed:
+          break
     return {
         "symbols": len(graph.symbols),
         "llm_calls": llm_calls,
         "skipped_fresh": skipped,
+        "deferred_symbols": self._deferred_count(),
     }
+
+  def _build_reverse_deps(self, items, graph):
+    """member id -> items consuming it (static edges + containment).
+
+    The cascade skip consults this map: when any dependency item is
+    deferred, the consumer is deferred too — summarizing it now would
+    bake "(no summary yet)" placeholders into its prompt and index.
+    """
+    reverse = {}
+    for item in items:
+      dep_ids = set(self._static_dependencies(item["members"], graph))
+      dep_ids.update(item.get("methods", ()))
+      for dep_id in dep_ids:
+        reverse.setdefault(dep_id, []).append(item)
+    return reverse
+
+  def _deferred_members(self):
+    """Set of member ids currently sitting in the deferred ledger."""
+    with self._deferred_lock:
+      return {
+          member for entry in self._deferred.values() for member in entry["members"]
+      }
+
+  def _deferred_count(self):
+    return len(self._deferred_members())
+
+  def _deferred_mark(self, members, reason, error):
+    key = tuple(members)
+    with self._deferred_lock:
+      existing = self._deferred.get(key)
+      self._deferred[key] = {
+          "members": list(key),
+          "reason": reason,
+          "attempts": (existing["attempts"] if existing else 0) + 1,
+          "last_error": str(error)[:200],
+      }
+
+  def _deferred_clear(self, members):
+    with self._deferred_lock:
+      self._deferred.pop(tuple(members), None)
+
+  def _rehydrate_deferred(self):
+    """Seed the ledger from the previous run's side record."""
+    stored = self._store.get("symbol", f"pkg:{self._package.package_id}:deferred") or {}
+    with self._deferred_lock:
+      self._deferred = {}
+      for key, entry in stored.items():
+        members = tuple(key.split(","))
+        self._deferred[members] = {
+            "members": list(members),
+            "reason": entry.get("reason", "llm"),
+            "attempts": int(entry.get("attempts", 0)),
+            "last_error": entry.get("last_error"),
+        }
+
+  def _persist_deferred(self):
+    """Write (or clear) the package's deferred side record."""
+    with self._deferred_lock:
+      entries = {",".join(entry["members"]): entry for entry in self._deferred.values()}
+    key = f"pkg:{self._package.package_id}:deferred"
+    if not entries:
+      self._store.delete("symbol", key)
+      return
+    self._store.set("symbol", key, entries)
 
   def _probe_embedding_dimension(self):
     """One probe call pins the transport's vector dimension.
@@ -668,18 +796,65 @@ class IndexPipeline:
     return items
 
   def _process_item(self, item, graph):
-    """Failure policy wrapper: skip+warn on LLM errors, never crash."""
+    """Failure policy wrapper: defer on LLM errors, never crash.
+
+    A failed item's members land in the deferred ledger instead of
+    silently disappearing; the repair rounds and the next run retry
+    them, and consumer items cascade-defer until then.
+    """
     try:
       return self._process_item_inner(item, graph)
+    except _EmbeddingError as error:
+      # Chat succeeded, embed failed: the members already persisted
+      # structurally inside _upsert_member.
+      self._deferred_mark(item["members"], "embed", error)
+      _LOG.warning("embedding failed for %s: %s", item["members"], error)
+      return (0, 0)
     except GatewayError as error:
+      # Chat never produced a summary: persist the structural rows so
+      # the symbols stay text-searchable despite the deferral.
+      for member in item["members"]:
+        self._persist_structural(
+            member, self._build_member_metadata(member, _NO_SUMMARY_ENTRY, graph),
+            graph)
+      self._deferred_mark(item["members"], "llm", error)
       _LOG.warning("summarization failed for %s: %s", item["members"], error)
       return (0, 0)
 
   def _process_item_inner(self, item, graph):
     members = item["members"]
     inputs = self._item_inputs(item, graph)
+    blocked = self._deferred_members()
+    dep_ids = set(self._static_dependencies(members, graph))
+    dep_ids.update(item.get("methods", ()))
+    for dep_id in sorted(dep_ids):
+      if dep_id not in blocked or dep_id in members:
+        continue  # intra-item edges cannot block; only foreign deps do
+      for member in members:
+        self._persist_structural(
+            member, self._build_member_metadata(member, _NO_SUMMARY_ENTRY, graph),
+            graph)
+      self._deferred_mark(members, f"cascade:{dep_id.lstrip(':')}",
+                          "upstream dependency deferred")
+      return (0, 0)
     if self._item_is_fresh(members, inputs):
       return (0, len(members))
+    # Embed-only repair: summaries are hash-fresh and the item sits in
+    # the ledger as embed-deferred — skip the chat round-trip and
+    # re-embed straight from the stored records.
+    marked = self._deferred.get(tuple(members))
+    if marked and marked["reason"] == "embed" and self._summary_is_fresh(
+        members, inputs):
+      for member in members:
+        stored = self._store.get("symbol", member) or {}
+        entry = {
+            "summary": stored.get("summary") or "",
+            "returns_desc": None,
+            "parameters_desc": stored.get("parameters_desc") or {},
+        }
+        self._upsert_member(member, entry, inputs, graph)
+      self._deferred_clear(members)
+      return (0, 0)
     prompt = self._build_prompt(item, inputs)
     if len(members) == 1:
       member = members[0]
@@ -695,6 +870,7 @@ class IndexPipeline:
           "parameters_desc": raw.get("parameters_desc") or {},
       }
       self._upsert_member(member, entry, inputs, graph)
+      self._deferred_clear(members)
       return (1, 0)
     raw = self._gateway.chat_json(
         prompt,
@@ -704,11 +880,20 @@ class IndexPipeline:
     by_id = {entry["symbol_id"]: entry for entry in raw["symbols"]}
     for member in members:
       self._upsert_member(member, by_id[member], inputs, graph)
+    self._deferred_clear(members)
     return (1, len(members))
 
   # -- freshness ------------------------------------------------------
 
   def _item_is_fresh(self, members, inputs):
+    # A deferred member is never fresh: its summary/vector must be
+    # repaired even though its structural record may already exist.
+    if any(member in self._deferred_members() for member in members):
+      return False
+    return self._summary_is_fresh(members, inputs)
+
+  def _summary_is_fresh(self, members, inputs):
+    """Hash-based freshness of the *summaries* (vector not consulted)."""
     for member in members:
       stored = self._store.get("symbol", member)
       record = self._store.get("symbol", f"index:{member}") or {}
@@ -842,6 +1027,35 @@ class IndexPipeline:
 
   def _upsert_member(self, member, entry, inputs, graph):
     symbol = self._graph_symbols[member]
+    metadata = self._build_member_metadata(member, entry, graph)
+    try:
+      embedding = self._gateway.embed(self._embedding_text(metadata, symbol))
+    except GatewayError as error:
+      # Summary intact, vector missing: persist structurally (keeps the
+      # symbol text-searchable) and mark the item embed-deferred. The
+      # freshness marker lets the repair pass go embed-only.
+      self._persist_structural(member, metadata, graph)
+      self._store.set(
+          "symbol", f"index:{member}", {
+              "summary_input_hash": inputs["input_hash"],
+              "updated_at_version": self._package.version,
+          })
+      self._summaries[member] = metadata.summary
+      raise _EmbeddingError(str(error)) from error
+    self._store.upsert_symbol(
+        metadata,
+        dependencies=sorted(self._static_dependencies([member], graph)),
+        embedding=embedding,
+    )
+    self._store.set(
+        "symbol", f"index:{member}", {
+            "summary_input_hash": inputs["input_hash"],
+            "updated_at_version": self._package.version,
+        })
+    self._summaries[member] = metadata.summary
+
+  def _build_member_metadata(self, member, entry, graph):
+    symbol = self._graph_symbols[member]
     summary = entry["summary"]
     if entry.get("returns_desc"):
       summary = f"{summary} Returns: {entry['returns_desc']}"
@@ -866,17 +1080,20 @@ class IndexPipeline:
         coordinates=coordinates,
         decl_coordinates=symbol.decl_coordinates,
     )
-    embedding = self._gateway.embed(self._embedding_text(metadata, symbol))
+    return metadata
+
+  def _persist_structural(self, member, metadata, graph):
+    """Persist the structural record before any embedding call.
+
+    Every deferral path (chat failure, cascade skip, embed failure)
+    leaves the symbol text-searchable — the regression guard for the
+    real-repo run where a mid-summarize 401 erased the whole package.
+    """
     self._store.upsert_symbol(
         metadata,
         dependencies=sorted(self._static_dependencies([member], graph)),
-        embedding=embedding,
+        embedding=None,
     )
-    self._store.set("symbol", f"index:{member}", {
-        "summary_input_hash": inputs["input_hash"],
-        "updated_at_version": package.version,
-    })
-    self._summaries[member] = summary
 
   @staticmethod
   def _embedding_text(metadata, symbol):
@@ -904,6 +1121,12 @@ class IndexPipeline:
         self._store.delete_symbol(symbol_id)
         self._store.delete("symbol", f"index:{symbol_id}")
         removed += 1
+    # Deferred marks for symbols that vanished from the graph are
+    # stale bookkeeping; drop them so the side record stays truthful.
+    for key, entry in list(self._deferred.items()):
+      entry["members"] = [m for m in entry["members"] if m in current]
+      if not entry["members"]:
+        del self._deferred[key]
     return removed
 
 
