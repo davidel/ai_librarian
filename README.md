@@ -63,13 +63,15 @@ index + symbol graph) — no services to run.
 Pre-1.0 and moving fast, but honest about what exists:
 
 - **Works today:** indexing (`index`, `auto-index` with automatic
-  dependency-package discovery), the full query pipeline, `fetch_symbol_source`
-  with local/URL/unavailable fallback, the MCP stdio server, the CLI
+  dependency-package discovery and the websearch lane for unresolvable
+  imports), the full query pipeline, `fetch_symbol_source` with
+  local/URL/unavailable fallback, the MCP stdio server, the CLI
   subcommands. Every phase ships with its test suite; CI runs it on
   every push.
-- **Next:** stabilized CLI with a proper example-driven usage guide (this
-  README's examples section is deliberately deferred until the surface stops
-  moving).
+- **Next:** see the [roadmap](docs/roadmap.md) — the open verification
+  items and their triggers — plus a stabilized CLI with a proper
+  example-driven usage guide (this README's examples section is
+  deliberately deferred until the surface stops moving).
 - **Conditional:** C++ acceleration modules — only if profiling shows the
   Python path is too slow (tree-sitter and sqlite-vec already execute in
   compiled C underneath).
@@ -168,7 +170,21 @@ Component map (all under `src/ai_librarian/`):
   parses, hashes, generates install specs and per-symbol semantic metadata
   through the gateway, and persists everything. Failures are
   logged+counted, never raised mid-run; a run ends with a failure tally
-  and a non-zero exit if anything was skipped.
+  and a non-zero exit if anything was skipped. Unresolvable EXTERNAL
+  imports do not necessarily fail the run: a usage-surface pre-scan
+  (`indexer/usage.py`) routes light usage to the websearch lane and
+  queues an advisory reindex for heavy whole-library usage.
+- **`websearch/`** — web knowledge for unresolvable external imports.
+  When an imported package has no known or declared provider, the
+  pipeline searches public documentation — one search plus a top-hit
+  fetch per package, the digest injected into the summarize prompts —
+  instead of describing blind, and every lookup failure degrades to a
+  warning. The default backend chain is keyless (DuckDuckGo, Yahoo);
+  keyed providers (Tavily, Brave, Google, Serper, SerpAPI, Brightdata)
+  and a self-hosted SearXNG are opt-in via the `[websearch]` config
+  section; `policy = "never"` restores the historical fail-fast.
+  Findings are cached as a per-package side record, so re-indexes skip
+  the network.
 - **`query/`** — `SearchEngine` and `SourceFetcher`. The engine's pipeline:
   query rewrite (LLM, skippable) → hybrid recall per sub-query (FTS5 +
   embeddings, with LLM keyword smoothing) → reciprocal-rank fusion (k=60)
@@ -227,14 +243,13 @@ Repository layout:
 src/ai_librarian/    the package (see Architecture above)
 cpp/                 optional C++ acceleration modules (pybind11, CMake/CTest)
 tests/python/        pytest suite (public API only)
-docs/                the living implementation plan
+docs/roadmap.md      what remains to be done (open verification items)
 config.example.toml  every configuration knob, documented
 ```
 
-The design source of truth is
-[`docs/ai_librarian_implementation_plan.md`](docs/ai_librarian_implementation_plan.md) —
-it is kept in sync with reality as phases land; read it before changing
-architecture-level behavior.
+The source of truth for how the system works is the code and this
+README; [`docs/roadmap.md`](docs/roadmap.md) tracks what remains to be
+done. Read both before changing architecture-level behavior.
 
 House rules for contributions:
 
@@ -245,7 +260,8 @@ House rules for contributions:
   justification, not a blanket `# noqa`.
 - Tests exercise the **public API only** — no poking at `_`-prefixed
   internals — and assert on behavior, not private attributes.
-- Design decisions are recorded in the plan doc, not in code comments alone.
+- The [roadmap](docs/roadmap.md) tracks what remains to be done; design
+  decisions are recorded in commit messages, not in code comments alone.
 
 ```Shell
 # Check formatting (picks up the .style.yapf config in the repo root)

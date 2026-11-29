@@ -47,6 +47,19 @@ _open_store = service.open_store
 _open_gateway = service.open_gateway
 
 
+def _websearch_tools(config):
+  """(config, searcher, fetch) for one CLI run, or all-None under "never".
+
+  Built once per run and shared across every package the command
+  touches; transport reuse matters when the backend chain has rate
+  limits.
+  """
+  if (config.websearch or {}).get("policy") == "never":
+    return None, None, None
+  searcher, fetch = service.websearch_services(config)
+  return config.websearch, searcher, fetch
+
+
 def _replace_install_spec(package, install_spec):
   """PackageRecord with the generated InstallSpec attached."""
   return type(package)(**{
@@ -55,7 +68,14 @@ def _replace_install_spec(package, install_spec):
   })
 
 
-def _index_one(target, config, store, tally, defer_missing=False):
+def _index_one(target,
+               config,
+               store,
+               tally,
+               websearch_config=None,
+               web_searcher=None,
+               fetch_url_fn=None,
+               defer_missing=False):
   """Acquire, install-spec, pipeline-index one target; returns package.
 
   Failure policy: every failure is logged + tallied, never raised.
@@ -77,14 +97,25 @@ def _index_one(target, config, store, tally, defer_missing=False):
                                          loaded.manifests,
                                          workspace_root=loaded.workspace_path)
     package = _replace_install_spec(package, install_spec)
+    # Websearch lane (6.6): policy "never" keeps the historical
+    # fail-fast; anything else hands the pipeline the configured
+    # toolset. Fallback policy degrades gracefully when tools fail.
+    websearch_config, web_searcher, fetch_url_fn = None, None, None
+    if (config.websearch or {}).get("policy") != "never":
+      websearch_config = config.websearch
+      web_searcher, fetch_url_fn = service.websearch_services(config)
     pipeline = IndexPipeline(store,
                              _open_gateway(config),
                              package,
                              loaded.workspace_path,
-                             source_lookup_paths=config.source_lookup_paths)
+                             source_lookup_paths=config.source_lookup_paths,
+                             websearch_config=websearch_config,
+                             web_searcher=web_searcher,
+                             fetch_url_fn=fetch_url_fn)
     stats = pipeline.run()
-    _LOG.info("indexed %s: %s symbols, %s llm calls", package.package_id,
-              stats.get("symbols", "?"), stats.get("llm_calls", "?"))
+    _LOG.info("indexed %s: %s symbols, %s llm calls, %s websearch calls",
+              package.package_id, stats.get("symbols", "?"),
+              stats.get("llm_calls", "?"), stats.get("websearch_calls", 0))
     return package
   except MissingDependenciesError as error:
     if not defer_missing:
@@ -163,7 +194,13 @@ def _discover_externals(config, store, package_id):
   return candidates
 
 
-def _run_auto_index(args, config, store, tally):
+def _run_auto_index(args,
+                    config,
+                    store,
+                    tally,
+                    websearch_config=None,
+                    web_searcher=None,
+                    fetch_url_fn=None):
   """Recursive DAG indexing up to the MAX_PACKAGES cap.
 
   Two-phase rounds: a round indexes every queued target, tolerating
@@ -188,7 +225,9 @@ def _run_auto_index(args, config, store, tally):
     if target in visited:
       continue
     visited.add(target)
-    package = _index_one(target, config, store, tally, defer_missing=True)
+    package = _index_one(target, config, store, tally, websearch_config,
+                         web_searcher, fetch_url_fn,
+                         defer_missing=True)
     if package is None:
       # A deferred target still reveals its externals: the pipeline
       # persisted the failed run's import verdicts, so the providers
@@ -208,7 +247,8 @@ def _run_auto_index(args, config, store, tally):
   # retry is allowed even at the cap: it never indexes a *new*
   # package, it completes one this run already attempted.
   for target in sorted(deferred):
-    package = _index_one(target, config, store, tally)
+    package = _index_one(target, config, store, tally, websearch_config,
+                         web_searcher, fetch_url_fn)
     if package is not None:
       indexed_ids.add(package.package_id)
   return indexed_ids
@@ -339,12 +379,15 @@ def main(argv=None):
     serve(config)
     return 0
   tally = FailureTally()
+  websearch_config, web_searcher, fetch_url_fn = _websearch_tools(config)
   try:
     if known.command == "index":
       for target in known.targets:
-        _index_one(target, config, store, tally)
+        _index_one(target, config, store, tally, websearch_config,
+                   web_searcher, fetch_url_fn)
     elif known.command == "auto-index":
-      _run_auto_index(known, config, store, tally)
+      _run_auto_index(known, config, store, tally, websearch_config,
+                      web_searcher, fetch_url_fn)
     elif known.command == "search":
       return _run_search(known, config, store)
     elif known.command == "fetch-source":

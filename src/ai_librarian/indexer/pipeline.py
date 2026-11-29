@@ -520,6 +520,10 @@ class IndexPipeline:
   def _lane_for_root(self, root):
     """Reindex vs websearch lane for one unresolvable import root.
 
+    Light usage (within max_unknown_apis) goes to the websearch lane:
+    a handful of API symbols can be described from public docs more
+    cheaply than indexing the whole provider.
+
     Heavy usage (more distinct used APIs than max_unknown_apis) means
     the package is used as a library — websearching a handful of APIs
     would misdescribe a whole-package dependency, so it is queued for
