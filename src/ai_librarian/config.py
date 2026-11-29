@@ -13,6 +13,7 @@ import copy
 import logging
 import os
 from collections import namedtuple
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -540,12 +541,13 @@ def _materialize_websearch(raw_websearch, config, environ):
       "fetch_max_chars",
       "timeout_s",
       "max_unknown_apis",
+      "backend_urls",
   }
   if unknown:
     raise ConfigError(f"unknown websearch fields: {sorted(unknown)!r} "
-                      "(allowed: ['backends', 'brightdata_zone', 'fetch_max_chars', "
-                      "'max_results', 'max_unknown_apis', 'policy', 'searxng_url', "
-                      "'timeout_s'])")
+                      "(allowed: ['backends', 'backend_urls', 'brightdata_zone', "
+                      "'fetch_max_chars', 'max_results', 'max_unknown_apis', "
+                      "'policy', 'searxng_url', 'timeout_s'])")
   policy = _as_str(raw_websearch.get("policy", "fallback"), "websearch.policy")
   if policy not in ("fallback", "never"):
     raise ConfigError("websearch.policy must be 'fallback' or 'never', "
@@ -565,6 +567,14 @@ def _materialize_websearch(raw_websearch, config, environ):
       "duckduckgo",
       "yahoo",
   }
+  # Endpoint overrides relax the key requirement: a keyed backend
+  # pointed at an auth-injecting proxy (tools/superproxy) does not
+  # need the key in this process — the proxy holds it. A placeholder
+  # key is sent; the proxy overwrites it.
+  override_urls = raw_websearch.get("backend_urls") or {}
+  if not isinstance(override_urls, dict):
+    raise ConfigError("websearch.backend_urls must be a table of "
+                      "backend name -> full endpoint URL")
   resolved = []
   seen = set()
   missing_keys = []
@@ -579,18 +589,23 @@ def _materialize_websearch(raw_websearch, config, environ):
     seen.add(backend_name)
     key_env = _BACKEND_KEY_ENV.get(backend_name)
     if key_env and not environ.get(key_env):
-      missing_keys.append(f"{backend_name} (env {key_env})")
-      continue
+      if backend_name in override_urls:
+        backend_keys[backend_name] = ""
+      else:
+        missing_keys.append(f"{backend_name} (env {key_env})")
+        continue
+    else:
+      if key_env:
+        backend_keys[backend_name] = environ[key_env]
     resolved.append(backend_name)
-    if key_env:
-      backend_keys[backend_name] = environ[key_env]
   # Google Programmable Search needs its engine id alongside the key.
   if "google" in resolved:
     cse_id = environ.get("GOOGLE_CSE_ID")
-    if not cse_id:
+    if not cse_id and "google" not in override_urls:
       raise ConfigError("GOOGLE_CSE_ID must be set when 'google' is in "
-                        "websearch.backends")
-    backend_keys["google_cse_id"] = cse_id
+                        "websearch.backends (unless backend_urls override "
+                        "google, e.g. via an auth-injecting proxy)")
+    backend_keys["google_cse_id"] = cse_id or ""
   if not resolved:
     raise ConfigError("websearch.backends resolved to no usable backend "
                       f"(missing keys: {missing_keys})")
@@ -598,11 +613,32 @@ def _materialize_websearch(raw_websearch, config, environ):
                                            "websearch.searxng_url"):
     raise ConfigError("websearch.searxng_url is required when "
                       "'searxng' is in websearch.backends")
+  backend_urls = raw_websearch.get("backend_urls") or {}
+  if not isinstance(backend_urls, dict):
+    raise ConfigError("websearch.backend_urls must be a table of "
+                      "backend name -> full endpoint URL")
+  urls = {}
+  for backend_name, url in sorted(override_urls.items()):
+    if backend_name not in resolved:
+      raise ConfigError(f"websearch.backend_urls.{backend_name} names a "
+                        "backend that is not configured")
+    try:
+      parts = urlsplit(url)
+    except ValueError as exc:
+      raise ConfigError(f"websearch.backend_urls.{backend_name}: {exc}") from None
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+      raise ConfigError(f"websearch.backend_urls.{backend_name} must be an "
+                        f"absolute http(s) URL with a host, got {url!r}")
+    urls[backend_name] = url.rstrip("/")
   config.websearch = {
       "policy":
           policy,
       "backends":
           resolved,
+      # Full endpoint URL overrides, taking precedence over the class
+      # defaults; the websearch lane never re-reads the environment.
+      "backend_urls":
+          dict(urls),
       # Resolved API keys (values, not env names) so consumers never
       # re-read the environment; Google carries its engine id here too.
       "backend_keys":

@@ -73,8 +73,8 @@ pip install 'ai-librarian[mcp] @ git+https://github.com/davidel/ai_librarian.git
 pip install -e '.[dev]'
 ```
 
-Point it at an LLM with a config file, see
-[`config.example.toml`](config.example.toml) for the knobs. Precedence:
+Point it at an LLM with a config file (YAML), see
+[`config.example.yaml`](config.example.yaml) for the knobs. Precedence:
 CLI flags, then `AI_LIBRARIAN_*` env vars, then the file, then
 defaults.
 

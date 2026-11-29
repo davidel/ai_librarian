@@ -106,17 +106,23 @@ def websearch_services(config):
     return None, None
   http = RequestsHttp(timeout_s=settings["timeout_s"])
   keys = settings["backend_keys"]
+  # Endpoint overrides from [websearch].backend_urls: keyed backends
+  # can be pointed at an auth-injecting proxy (tools/superproxy) or a
+  # private mirror instead of their vendor URL. Keyless backends and
+  # SearXNG already carry their URL through config or have none.
+  urls = settings.get("backend_urls", {})
   constructors = {
       "tavily":
-          lambda: TavilySearch(http, keys["tavily"]),
+          lambda: TavilySearch(http, keys["tavily"], endpoint=urls.get("tavily")),
       "brave":
-          lambda: BraveSearch(http, keys["brave"]),
+          lambda: BraveSearch(http, keys["brave"], endpoint=urls.get("brave")),
       "google":
-          lambda: GoogleCustomSearch(http, keys["google"], keys["google_cse_id"]),
+          lambda: GoogleCustomSearch(
+              http, keys["google"], keys["google_cse_id"], endpoint=urls.get("google")),
       "serper":
-          lambda: SerperSearch(http, keys["serper"]),
+          lambda: SerperSearch(http, keys["serper"], endpoint=urls.get("serper")),
       "serpapi":
-          lambda: SerpApiSearch(http, keys["serpapi"]),
+          lambda: SerpApiSearch(http, keys["serpapi"], endpoint=urls.get("serpapi")),
       "brightdata":
           lambda: BrightDataSearch(http, keys["brightdata"], settings["brightdata_zone"]
                                   ),

@@ -91,13 +91,14 @@ class TavilySearch(SearchBackend):
   name = "tavily"
   _ENDPOINT = "https://api.tavily.com/search"
 
-  def __init__(self, http, api_key):
+  def __init__(self, http, api_key, endpoint=None):
     super().__init__(http)
     self._api_key = api_key
+    self._endpoint = endpoint or self._ENDPOINT
 
   def search(self, query, max_results):
     response = self._http.request("POST",
-                                  self._ENDPOINT,
+                                  self._endpoint,
                                   headers={
                                       "Authorization": f"Bearer {self._api_key}",
                                       "Content-Type": "application/json",
@@ -118,13 +119,14 @@ class BraveSearch(SearchBackend):
   name = "brave"
   _ENDPOINT = "https://api.search.brave.com/res/v1/web/search"
 
-  def __init__(self, http, api_key):
+  def __init__(self, http, api_key, endpoint=None):
     super().__init__(http)
     self._api_key = api_key
+    self._endpoint = endpoint or self._ENDPOINT
 
   def search(self, query, max_results):
     response = self._http.request("GET",
-                                  self._ENDPOINT,
+                                  self._endpoint,
                                   headers={
                                       "X-Subscription-Token": self._api_key,
                                       "Accept": "application/json",
@@ -149,14 +151,15 @@ class GoogleCustomSearch(SearchBackend):
   name = "google"
   _ENDPOINT = "https://www.googleapis.com/customsearch/v1"
 
-  def __init__(self, http, api_key, cx):
+  def __init__(self, http, api_key, cx, endpoint=None):
     super().__init__(http)
     self._api_key = api_key
     self._cx = cx
+    self._endpoint = endpoint or self._ENDPOINT
 
   def search(self, query, max_results):
     response = self._http.request("GET",
-                                  self._ENDPOINT,
+                                  self._endpoint,
                                   params={
                                       "key": self._api_key,
                                       "cx": self._cx,
@@ -175,13 +178,14 @@ class SerperSearch(SearchBackend):
   name = "serper"
   _ENDPOINT = "https://google.serper.dev/search"
 
-  def __init__(self, http, api_key):
+  def __init__(self, http, api_key, endpoint=None):
     super().__init__(http)
     self._api_key = api_key
+    self._endpoint = endpoint or self._ENDPOINT
 
   def search(self, query, max_results):
     response = self._http.request("POST",
-                                  self._ENDPOINT,
+                                  self._endpoint,
                                   headers={
                                       "X-API-KEY": self._api_key,
                                       "Content-Type": "application/json",
@@ -202,13 +206,14 @@ class SerpApiSearch(SearchBackend):
   name = "serpapi"
   _ENDPOINT = "https://serpapi.com/search"
 
-  def __init__(self, http, api_key):
+  def __init__(self, http, api_key, endpoint=None):
     super().__init__(http)
     self._api_key = api_key
+    self._endpoint = endpoint or self._ENDPOINT
 
   def search(self, query, max_results):
     response = self._http.request("GET",
-                                  self._ENDPOINT,
+                                  self._endpoint,
                                   params={
                                       "engine": "google",
                                       "q": query,

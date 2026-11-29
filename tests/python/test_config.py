@@ -245,3 +245,60 @@ def test_websearch_zone_config_value_used_when_env_unset():
                            "brightdata_zone": "from-config"
                        }})
   assert config.websearch["brightdata_zone"] == "from-env"
+
+
+def test_websearch_backend_urls_pass_through_when_valid():
+  config = load_config(environ={},
+                       overrides={
+                           "websearch": {
+                               "backends": ["tavily", "serper"],
+                               "backend_urls": {
+                                   "tavily": "http://127.0.0.1:9400/tavily/search",
+                                   "serper": "http://10.0.0.5:9400/serper/search/",
+                               }
+                           }
+                       })
+  urls = config.websearch["backend_urls"]
+  assert urls["tavily"] == "http://127.0.0.1:9400/tavily/search"
+  # A trailing slash is stripped so endpoint concatenation stays clean.
+  assert urls["serper"] == "http://10.0.0.5:9400/serper/search"
+
+
+def test_websearch_backend_urls_reject_unknown_backend():
+  with pytest.raises(ConfigError, match="not configured"):
+    load_config(environ={},
+                overrides={
+                    "websearch": {
+                        "backend_urls": {
+                            "brave": "http://127.0.0.1:9400/brave/res/search",
+                        }
+                    }
+                })
+
+
+def test_websearch_backend_urls_reject_bad_url():
+  for bad in ("ftp://x/search", "not-a-url", "//host/path"):
+    with pytest.raises(ConfigError, match="absolute http"):
+      load_config(environ={},
+                  overrides={
+                      "websearch": {
+                          "backends": ["tavily"],
+                          "backend_urls": {
+                              "tavily": bad,
+                          }
+                      }
+                  })
+
+
+def test_config_file_yaml_is_loaded(tmp_path):
+  config_file = tmp_path / "cfg.yaml"
+  config_file.write_text("websearch:\n"
+                         "  backends:\n"
+                         "    - serper\n"
+                         "  backend_urls:\n"
+                         "    serper: http://127.0.0.1:9400/serper/search\n")
+  config = load_config(environ={}, path=str(config_file))
+  assert config.websearch["backends"] == ["serper"]
+  assert (config.websearch["backend_urls"]["serper"] ==
+          "http://127.0.0.1:9400/serper/search")
+  assert config.websearch["backend_keys"]["serper"] == ""
