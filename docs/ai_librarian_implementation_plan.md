@@ -337,22 +337,27 @@ ai_librarian/
   * Import mapping tests: every import-classification rule (KNOWN/INTERNAL/EXTERNAL per §5.4) is covered on fixture repos, including the Python `-`≡`_` normalization and C++ include-root anchoring.
 
 ### Phase 4: Query Serving Engine & Portable Source Fetcher
+* **Status:** 4.1–4.3 complete and committed (as of the doc-sync commit); 4.4 MCP server and 4.5 CLI subcommands remain.
 * **Tasks:**
-  1. Implement `query/engine.py` per §5.6: translation stage (`query_llm`, skippable via `rewrite=False`) $\rightarrow$ capability-based retrieval (text and/or vector search in parallel) $\rightarrow$ RRF fusion $\rightarrow$ response filtering & compression (`query_llm`, skippable via `rerank=False`; supports empty-result returns when no candidate qualifies).
-  2. Implement `query/fetcher.py`: tiered source resolution (source snapshot → lookup paths → remote fetch) with `ast_hash` drift detection.
+  1. *(4.1, done)* Overload id disambiguation in `models.disambiguate_overloads()`, applied in the pipeline before graph build: within a colliding group the first overload by `(relative_path, start_line, end_line)` keeps the bare symbol_id; the rest gain `#2`/`#3`… suffixes. The bare id surviving on the primary keeps statically resolved call edges correct without edge rewriting; GC reads the same graph id set (it previously deleted fresh secondaries — latent bug surfaced and fixed).
+  2. *(4.2, done)* `query/engine.py` `SearchEngine.search()`: query rewrite (`query_llm`, skippable via `rewrite=False`) → hybrid recall (FTS5 + vec0 via the `IndexStore` seam) → Reciprocal Rank Fusion (k=60, deterministic first-seen tie-break) → LLM rerank over the top fused pool (skippable via `rerank=False`, permutation-validated) → materialization into agent-lean dicts (identity + summary, no source text). Every LLM stage degrades with a logged warning (raw query / lexical-only / fused order) instead of failing; empty index raises a clean `LookupError`.
+  3. *(4.3, done)* `query/fetcher.py` `SourceFetcher.fetch()`: local text first — for `local:` packages the `package_id` *is* the configured-root-relative anchor, replayed against `source_lookup_paths` to read the definition span off disk — else the tier-4 viewer URL (`<base>/<version>/<repo_subpath>/<relative_path>` with per-host line anchors); nothing resolvable → `unavailable`. `[lookup_paths]` policies honored (`auto`/`first_match`; ambiguous `auto` is loud). `include_internal_deps` attaches depth-1 callees from other indexed packages via the new public `IndexStore.dependencies()` read. No HTTP fetch layer in v1; `source_snapshot` remains empty; `ast_hash` drift detection is deferred (see §8).
+  4. *(4.4, todo)* `mcp/server.py`: stdio MCP server exposing exactly `search_library` and `fetch_symbol_source`; `mcp` imported lazily (optional extra); stderr-only logging; shares config/store/gateway construction with the CLI.
+  5. *(4.5, todo)* CLI subcommands `search`, `fetch-source`, `mcp` (flags: `--no-rewrite`, `--no-rerank`, `--limit`, `--json`, `--with-deps`); human-readable default, `--json` for scripts; FailureTally exit codes.
 * **Exit Criteria (`pytest`):**
-  * `pytest tests/python/test_query_engine.py tests/python/test_fetcher.py` verifies semantic recall on synonym queries, empty results on unrelated queries, portable path resolution after relocating a local repo to a new directory listed in `source_lookup_paths`, and staleness warnings when local files change post-indexing.
-  * Offline remote-fetch tests via a stubbed HTTP layer (same seam style as `FakeLLM`): tier-4 URL construction including the `repo_subpath` formula, `AI_LIBRARIAN_GITHUB_TOKEN` auth, 403/404 diagnostics, and path-containment rejection.
+  * `pytest tests/python/test_query_engine.py tests/python/test_query_fetcher.py` verifies: RRF ordering + tie determinism, rewrite/rerank degradation on scripted LLM failures (FakeLLM), empty-index and empty-query errors, exact GitHub/GitLab URL shapes, local text resolution against declared roots (incl. the relocatable-root path test), ambiguity loudness, `first_match` policy, and depth-1 internal-dep attachment with intra-package exclusion.
+* **Deferred to §8:** remote fetch layer (no HTTP in v1), `ast_hash` drift detection, `source_snapshot` population, SDK client.
 
-### Phase 5: Python SDK, CLI & MCP Server Integration
+### Phase 5: CLI & MCP Server Integration
+* **Status:** deferred scope (locked during Phase 4 planning): no SDK client (`client.py`/`LibrarianClient`) in v1 — the CLI and the MCP server are the public surfaces. Stdio is the only MCP transport in v1; Streamable HTTP is deferred (see §8).
 * **Tasks:**
-  1. Implement `client.py` (`LibrarianClient`) providing clean synchronous methods for indexing, searching, and fetching.
-  2. Implement `cli.py` commands: `index`, `search`, `fetch`, `serve`, and `status`.
-  3. Implement `mcp_server.py` exposing `search_library` and `fetch_symbol_source` over `stdio` and Streamable HTTP transports.
-  4. Build any C++ performance modules (if needed) under `cpp/` and verify with `cmake --build` and `ctest`.
+  1. Implement `mcp/server.py` (4.4): stdio MCP server exposing exactly the two discovery tools `search_library` and `fetch_symbol_source`; `mcp` imported lazily (optional extra — base installs and tests stay green without it); stderr-only logging (stdout is the protocol channel); shares config/store/gateway construction with the CLI.
+  2. Implement CLI subcommands (4.5): `search` (`--no-rewrite`, `--no-rerank`, `--limit`, `--json`), `fetch-source` (`--with-deps`, `--json`), `mcp`; human-readable tables by default, `--json` for scripts/agents; FailureTally exit codes.
+  3. Build any C++ performance modules (if needed) under `cpp/` and verify with `cmake --build` and `ctest`.
 * **Exit Criteria (`pytest` & `ctest`):**
-  * Full `pytest` suite passes, `ctest` passes, and an end-to-end MCP client test successfully discovers an indexed function and fetches its source code.
-  * Per-tool MCP contract tests (response schema shape, `rewrite`/`rerank` flags honored, `part=` argument, `include_internal_deps` attachment, error cases), CLI subcommand smoke tests, and `LibrarianClient` API tests all pass.
+  * Full `pytest` suite passes, `ctest` passes, and an end-to-end MCP stdio test successfully discovers an indexed function and fetches its source.
+  * Per-tool MCP contract tests (response shape, `rewrite`/`rerank` flags honored, `include_internal_deps` attachment, error cases), CLI subcommand smoke tests with exit codes, and a lazy-import guard test (no `mcp` extra installed → server import fails loudly but the rest of the package imports clean) all pass.
+  * The 4.5 engine flags surface the `rewrite`/`rerank` stage matrix from §8 item 4 (with the `part=` argument reclassified there as an §8 open question — not an explicit task item).
 
 ---
 
@@ -367,12 +372,15 @@ ai_librarian/
 3. **Embedding Vector Dimension Consistency in `sqlite-vec`:**
    * *Context:* `sqlite-vec` `vec0` tables fix their float array length when created (e.g., `1536` vs `768`).
    * *Verification Item:* Store `embedding_model` and `embedding_dim` in the store's opaque metadata blob (see §5.5) on initialization; raise an explicit error instructing the user to run `ai-librarian reindex-embeddings` if they switch to an embedding model with a different output dimension *or identity*.
-4. **Query Serving Latency vs. Accuracy (`rewrite`/`rerank` stage matrix):**
+4. **C++ Overload Mangling (post-`#N` disambiguation):**
+   * *Context:* Phase 4.1 ships ordinal suffixes (`ns::func#2`) so overloaded C++ packages index instead of crashing. The bare id surviving on the primary keeps statically resolved call edges correct, but the suffix is positional (source order), not type-derived — two overloads can hold `#2` across files, and search results must be read with that in mind.
+   * *Verification Item:* Evaluate real mangling (Itanium-style names or an authoritative param-type string from a compiler front-end) only if duplicate-`#N` ambiguity becomes a real retrieval problem; requires a package symbol table (deferred with the C++ overload decision).
+5. **Query Serving Latency vs. Accuracy (`rewrite`/`rerank` stage matrix):**
    * *Context:* The default search path spends two cheap `query_llm` calls — input-path translation and return-path filtering — plus an embedding API call; this buys context protection for the (expensive) caller rather than raw speed.
    * *Verification Item:* Benchmark end-to-end search latency using fast OpenRouter models (e.g., `google/gemini-2.5-flash` or `openai/gpt-4o-mini`) and benchmark the 2×2 stage matrix (`rewrite` × `rerank`), reporting per-mode p50/p95 latency *and* caller-context tokens saved by the return-path filter; use the measurements to decide whether weak fast results should later auto-escalate (retry with the other stage), keeping v1 behavior explicit and transparent.
-5. **Monorepo Sub-Package Anchoring:**
+6. **Monorepo Sub-Package Anchoring:**
    * *Context:* A single GitHub repository often contains multiple independent libraries (`libs/math`, `libs/io`), each with its own `CMakeLists.txt` or `pyproject.toml`.
    * *Verification Item:* Ensure `source_loader.py` accepts subpath URLs (e.g., `https://github.com/org/repo/tree/main/libs/math`) so `root_folder_name` anchors to `math` (`repo_subpath = "libs/math"`, §4.2), and that tier-4 URLs are constructed by the single formula `<raw_base>/<version>/<repo_subpath>/<relative_path>` for both monorepo and whole-repo packages.
-6. **C++ Offloading Threshold (`cpp/`):**
+7. **C++ Offloading Threshold (`cpp/`):**
    * *Context:* `tree-sitter` and `sqlite-vec` already execute in compiled C under the hood.
    * *Verification Item:* Profile AST hashing and Tarjan SCC graph construction on a 10,000-file repository first; only move graph/AST normalization into `cpp/` (built via `CMake` and tested via `CTest`) if Python processing exceeds ~1–2 seconds per thousand files.
