@@ -5,7 +5,9 @@ in the [README](../README.md); landed work is in the git history.
 
 Everything from the original plan is implemented. What is left is a
 handful of measurements and decisions that need the working system to
-exist first, plus one dependency we may revisit.
+exist first, plus one dependency we may revisit, plus two decisions
+opened by the first real-repo run (see "Decisions pending a ruling"
+below).
 
 ## Open verification items
 
@@ -60,6 +62,90 @@ Each item says when we would act; none is scheduled.
    first; move graph/AST normalization into `cpp/` (CMake + CTest)
    only if Python processing exceeds roughly 1–2 seconds per thousand
    files.
+
+## Decisions pending a ruling
+
+Two design decisions were opened by the first real-repo indexing run
+(a full pydantic clone at `/tmp/pydantic`: 3163 files parsed, 178
+import roots classified, 53 EXTERNAL_UNRESOLVABLE). The deferral
+machinery landed in the same session resolves the second one; the
+scope question remains open.
+
+### Scope knob for whole-tree indexing (`source_ignore_globs`)
+
+The pydantic run indexed the whole tree, including vendored corpora
+(`tests/benchmarks/corpus/` pulled in `httpx2`, `pyodide`,
+`micropip`, `pytest_benchmark`, ...). Vendored code produced 53
+EXTERNAL_UNRESOLVABLE roots, consumed 22 of 26 websearch calls, and
+would pollute the final index. A scope knob would let an operator
+exclude files that are not part of the library surface.
+
+Still open:
+
+- **Where configured:** CLI flag vs config key. A CLI flag only
+  forces every operator to repeat exclusions; a config key only
+  prevents one-off exclusions. Both, with CLI winning over config,
+  is the pragmatic split to decide.
+- **Glob semantics:** anchored relative-path fnmatch (`tests/**`) vs
+  substring matching (`corpus/`). Anchored fnmatch with `**` and `*`
+  is the current leaning; it needs a written spec and tests.
+- **Interaction with existing filters:** how the knob composes with
+  the loader's existing ignore handling and with the parse stage's
+  per-file error skipping.
+- **Filestamps for excluded files:** skip filestamping excluded
+  files, or stamp-and-skip so a later narrowed-wider run still
+  reuses the cache when the glob list changes? Stamping keeps
+  filestamp reuse coherent across scope changes; skipping keeps the
+  store free of excluded-tree entries.
+
+Alternatives considered and declined:
+
+- **Auto-detect vendored code heuristically:** rejected — unreliable,
+  and it silently changes what gets indexed between runs.
+- **Index everything, filter at query time:** rejected — it spends
+  parse and websearch budget on content agents should never retrieve.
+
+### Persist-structural-index-on-LLM-failure (RESOLVED)
+
+The second decision is resolved by the deferral machinery (git
+`38a71bd`): a summarize or embedding failure defers the affected
+items with cascade to dependents, persists structural records (text
+search keeps working, no vector), retries within the run (2 repair
+rounds), and repair happens on the next index run. The CLI exits 2
+for "completed with deferrals"; hard failures still exit 1.
+
+Sub-decisions made en route, recorded for context:
+
+- **Item granularity:** one ledger entry per summarize item (symbol /
+  SCC cluster / class-with-methods) — one LLM call served those
+  members together, so they defer together.
+- **Embed-only repair:** an embed-deferred item whose summaries are
+  hash-fresh re-embeds from stored summaries without a chat
+  round-trip.
+- **Hard aborts unchanged:** the embedding-dimension probe and the
+  missing-dependencies gate remain run-level aborts; the per-package
+  completion marker stays all-or-nothing.
+- **Exit-code ordering:** a hard failure (non-empty tally) beats the
+  deferral exit 2.
+
+### Superproxy round-2 run (real keys through the proxy)
+
+The keyless websearch chain (ddg → yahoo) proved flaky in the pydantic
+run (22/22 searches empty, burst throttling). Round 2 should index a
+real repo with LLM and websearch routed through the superproxy with
+real keys (keys live in the proxy's env on the trusted host;
+`--list-handlers` as pre-flight). The run should probe:
+
+- whether keyed backends (brave, serper, tavily) fix the throttling;
+  the keyless fallback chain stays as the keyless deployment path and
+  all backends remain additive (no behavior change for existing
+  configs).
+- whether `backend_urls` routing changes search result quality or
+  latency enough to matter; compare direct-keyed vs proxied-keyed on
+  the same corpus.
+- how the exit-2 deferral count behaves under a real LLM provider via
+  the proxy (expected: 0 deferrals; any deferrals point at rate
+  limits to configure).
 
 ## Revisit triggers
 

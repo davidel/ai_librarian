@@ -13,7 +13,10 @@ Exit semantics (the failure policy): individual package failures are
 logged + tallied, the run continues; a non-empty tally exits 1.
 ``MissingDependenciesError`` without ``--auto-index`` is also a
 tallied failure (the operator must extend the registry, index the
-provider first, or enable recursion).
+provider first, or enable recursion). A run that completes but left
+deferred symbols (summarize/embedding failures that kept structural
+records; see the indexer's deferred ledger) exits 2 — re-run the
+same command to repair them. A hard failure beats the deferral exit.
 """
 
 import argparse
