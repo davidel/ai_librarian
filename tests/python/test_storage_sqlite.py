@@ -161,6 +161,16 @@ def test_partial_update_keeps_other_symbols_searchable(store):
   assert "demo::keep" in [h["symbol_id"] for h in vec_hits]
 
 
+def test_dependencies_read_returns_insertion_order(store):
+  """Public `dependencies()` read for the fetcher's dep attachment."""
+  sym = _make_symbol("demo::caller", "caller", "calls two things")
+  store.upsert_symbol(sym, dependencies=["demo::b", "demo::a"])
+  store.upsert_symbol(_make_symbol("demo::b", "b", "first callee"))
+  store.upsert_symbol(_make_symbol("demo::a", "a", "second callee"))
+  assert store.dependencies("demo::caller") == ["demo::b", "demo::a"]
+  assert store.dependencies("demo::missing") == []
+
+
 def test_delete_symbol_removes_every_row(store):
   sym = _make_symbol("demo::gone", "gone", "to be deleted")
   store.upsert_symbol(sym,

@@ -318,6 +318,14 @@ class SQLiteIndexStore(IndexStore):
   def get_symbol(self, symbol_id):
     return self.get("symbol", symbol_id)
 
+  def dependencies(self, symbol_id):
+    """Callee ids from the persisted edge table, insertion order kept."""
+    with self._conn_lock:
+      rows = self._conn.execute(
+          "SELECT dependency_id FROM symbol_dependencies"
+          " WHERE symbol_id = ? ORDER BY rowid", (symbol_id,)).fetchall()
+    return [row[0] for row in rows]
+
   def delete_symbol(self, symbol_id):
     with self._write_scope():
       self._conn.execute("DELETE FROM symbols WHERE symbol_id = ?", (symbol_id,))

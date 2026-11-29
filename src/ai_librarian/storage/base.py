@@ -71,6 +71,14 @@ class IndexStore:
   def transaction(self):
     raise NotImplementedError
 
+  def dependencies(self, symbol_id):
+    """symbol_ids of the callee edges persisted for one symbol.
+
+    Purely additive evidence attached by the indexer; a missing symbol
+    or an empty edge set is an empty result, not an error.
+    """
+    return []
+
 
 def _require_capability(store, name):
   if name not in store.capabilities:
