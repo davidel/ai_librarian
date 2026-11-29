@@ -2,6 +2,9 @@
 fetch extraction and redirect re-validation — all network-free."""
 
 import io
+import shutil
+import sys
+import types
 
 import pytest
 
@@ -10,9 +13,14 @@ from ai_librarian.websearch.guard import FetchGuardError, guard_url
 from ai_librarian.websearch.http import HttpResponse
 from ai_librarian.websearch.search import (
     BraveSearch,
+    BrightDataSearch,
     DuckDuckGoSearch,
+    GoogleCustomSearch,
+    SerpApiSearch,
+    SerperSearch,
     TavilySearch,
     WebSearch,
+    YahooSearch,
     format_for_llm,
 )
 
@@ -44,14 +52,17 @@ def _http_response(status=200, headers=None, content=b""):
   return HttpResponse(status, headers or {}, content)
 
 
-def _tavily_payload(results):
+def _json_bytes(payload):
   import json
-  return json.dumps({"results": results}).encode("utf-8")
+  return json.dumps(payload).encode("utf-8")
+
+
+def _tavily_payload(results):
+  return _json_bytes({"results": results})
 
 
 def _brave_payload(results):
-  import json
-  return json.dumps({"web": {"results": results}}).encode("utf-8")
+  return _json_bytes({"web": {"results": results}})
 
 
 def _ddg_page(results):
@@ -63,6 +74,55 @@ def _ddg_page(results):
                    f'{snippet}</a>')
   return ("<html><body><div class='results'>" + "".join(anchors) +
           "</div></body></html>").encode("utf-8")
+
+
+def _yahoo_page(results):
+  blocks = []
+  for title, url, snippet in results:
+    blocks.append(f'<div><h3 class="title"><a href="{url}">{title}</a></h3>'
+                  f'<a class="ac-abstract" href="#">{snippet}</a></div>')
+  return ("<html><body><div id='web'>" + "".join(blocks) +
+          "</div></body></html>").encode("utf-8")
+
+
+def _minimal_pdf_with_text(text="Hello PDF"):
+  """One-page PDF with a real text object, built to spec by hand.
+
+  pypdf's writer has no public API for adding text content, and the
+  suite must not poke third-party internals, so the file (including
+  its xref table) is assembled byte by byte from the PDF 1.4 spec.
+  """
+  stream = f"BT /F1 12 Tf 10 100 Td ({text}) Tj ET".encode("ascii")
+  objects = [
+      b"<</Type/Catalog/Pages 2 0 R>>",
+      b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+      b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]"
+      b"/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+      b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+      b"<</Length " + str(len(stream)).encode("ascii") + b">>stream\n" + stream +
+      b"\nendstream",
+  ]
+  header = b"%PDF-1.4\n"
+  body = b""
+  offsets = []
+  for number, obj in enumerate(objects, start=1):
+    offsets.append(len(header) + len(body))
+    body += f"{number} 0 obj".encode("ascii") + obj + b"endobj\n"
+  xref_offset = len(header) + len(body)
+  xref = b"xref\n0 6\n0000000000 65535 f \n"
+  for offset in offsets:
+    xref += f"{offset:010d} 00000 n \n".encode("ascii")
+  return (header + body + xref + b"trailer<</Root 1 0 R/Size 6>>\nstartxref\n" +
+          str(xref_offset).encode("ascii") + b"\n%%EOF\n")
+
+
+def _blank_pdf():
+  from pypdf import PdfWriter
+  writer = PdfWriter()
+  writer.add_blank_page(width=200, height=200)
+  buffer = io.BytesIO()
+  writer.write(buffer)
+  return buffer.getvalue()
 
 
 # ---------------------------------------------------------------- guard --
@@ -127,9 +187,68 @@ def test_tavily_and_brave_normalize_payloads():
           "description": "desc"
       }])))
   brave = BraveSearch(http, api_key="brave-key")
-  brave_results = brave.search("brave query", max_results=3)
+  brave_results = brave.search("brave query", max_results=30)
   assert brave_results[0]["snippet"] == "desc"
-  assert http.calls[1][3] == {"q": "brave query", "count": 3}
+  # Brave caps `count` at 20 (ported from chatty).
+  assert http.calls[1][3] == {"q": "brave query", "count": 20}
+
+
+def test_serper_serpapi_brightdata_google_normalize_payloads():
+  http = FakeHttp()
+  http.queue(
+      "https://google.serper.dev/search",
+      _http_response(content=_json_bytes({
+          "organic": [{
+              "title": "Serper hit",
+              "link": "https://s.example/",
+              "snippet": "sn"
+          }]
+      })))
+  serper = SerperSearch(http, api_key="spk")
+  assert serper.search("q", 5)[0]["url"] == "https://s.example/"
+  assert http.calls[0][4] == {"q": "q", "num": 5}
+
+  http.queue(
+      "https://serpapi.com/search",
+      _http_response(content=_json_bytes({
+          "organic_results": [{
+              "title": "SerpApi hit",
+              "link": "https://sa.example/",
+              "snippet": "sn"
+          }]
+      })))
+  serpapi = SerpApiSearch(http, api_key="sak")
+  assert serpapi.search("q", 5)[0]["url"] == "https://sa.example/"
+  assert http.calls[1][3] == {"engine": "google", "q": "q", "api_key": "sak", "num": 5}
+
+  http.queue(
+      "https://api.brightdata.com/request",
+      _http_response(content=_json_bytes({
+          "organic": [{
+              "title": "BD hit",
+              "link": "https://bd.example/",
+              "snippet": "sn"
+          }]
+      })))
+  brightdata = BrightDataSearch(http, api_key="bk", zone="serp")
+  assert brightdata.search("q", 5)[0]["url"] == "https://bd.example/"
+  assert http.calls[2][4]["zone"] == "serp"
+  assert "google.com/search?q=q" in http.calls[2][4]["url"]
+
+  http.queue(
+      "https://www.googleapis.com/customsearch/v1",
+      _http_response(content=_json_bytes({
+          "items": [{
+              "title": "CSE hit",
+              "link": "https://cse.example/",
+              "snippet": "sn"
+          }]
+      })))
+  google = GoogleCustomSearch(http, api_key="gk", cx="cx-id")
+  assert google.search("q", 5)[0]["url"] == "https://cse.example/"
+  assert http.calls[3][3]["key"] == "gk"
+  assert http.calls[3][3]["cx"] == "cx-id"
+  assert http.calls[3][3]["num"] == 5
 
 
 def test_chain_first_backend_with_results_wins():
@@ -159,6 +278,19 @@ def test_chain_all_backends_failing_returns_empty():
   assert chain.search("q", max_results=5) == []
 
 
+def test_yahoo_ddg_chain_keyless_fallback():
+  http = FakeHttp()
+  http.queue("https://search.yahoo.com/search?p=q",
+             _http_response(status=429, content=b"slow down"))
+  http.queue(
+      "https://html.duckduckgo.com/html/",
+      _http_response(content=_ddg_page([("DDG Result", "https://ddg.example/",
+                                         "snippet")])))
+  chain = WebSearch([YahooSearch(http), DuckDuckGoSearch(http)])
+  results = chain.search("q", max_results=5)
+  assert results[0]["title"] == "DDG Result"
+
+
 def test_format_for_llm_is_stable_and_empty_safe():
   formatted = format_for_llm([{"title": "T", "url": "https://e/", "snippet": "s"}])
   assert formatted == "[1] T\n    URL: https://e/\n    Snippet: s"
@@ -181,22 +313,54 @@ def test_ddg_parses_page_and_unwraps_redirect_links():
   }]
 
 
+def test_yahoo_scrapes_and_unwraps_click_tracking():
+  http = FakeHttp()
+  http.queue(
+      "https://search.yahoo.com/search?p=q",
+      _http_response(content=_yahoo_page([(
+          "Yahoo Result",
+          "https://r.search.yahoo.com/_ylt=a;_ylu=x/RU=https%3a%2f%2freal.example%2fdoc/RK=2/RS=hash",
+          "yahoo snippet")])))
+  backend = YahooSearch(http)
+  results = backend.search("q", max_results=5)
+  assert results == [{
+      "title": "Yahoo Result",
+      "url": "https://real.example/doc",
+      "snippet": "yahoo snippet"
+  }]
+
+
 # --------------------------------------------------------------- fetch --
 
 
-def test_fetch_html_to_text_and_truncation():
+def test_fetch_html_keeps_paragraph_blank_lines():
   http = FakeHttp()
   http.queue(
       "https://example.com/docs",
       _http_response(headers={"Content-Type": "text/html; charset=utf-8"},
                      content=b"<html><head><style>body{}</style></head>"
                      b"<body><h1>Parquet</h1><p>Column pruning works."
+                     b"</p><p>Second paragraph."
                      b"</p><script>evil()</script></body></html>"))
   text = fetch_url(http, "https://example.com/docs", max_chars=1000)
   assert "Parquet" in text
-  assert "Column pruning works." in text
+  # One blank line between paragraphs (chatty behavior), scripts and
+  # styles dropped entirely.
+  assert "Column pruning works.\n\nSecond paragraph." in text
   assert "evil()" not in text
   assert "body{}" not in text
+
+
+def test_fetch_decodes_declared_charsets():
+  http = FakeHttp()
+  body = "caf\u00e9 r\u00e9sum\u00e9".encode("iso-8859-1")
+  http.queue(
+      "https://example.com/latin1",
+      _http_response(headers={"Content-Type": "text/plain; charset=iso-8859-1"},
+                     content=body))
+  text = fetch_url(http, "https://example.com/latin1")
+  assert "caf\u00e9" in text
+  assert "r\u00e9sum\u00e9" in text
 
 
 def test_fetch_rejects_disallowed_content_types():
@@ -209,14 +373,14 @@ def test_fetch_rejects_disallowed_content_types():
     fetch_url(http, "https://example.com/app.zip")
 
 
-def test_fetch_truncates_with_marker():
+def test_fetch_truncates_with_warning_marker():
   http = FakeHttp()
-  body = b"x" * 300
   http.queue("https://example.com/big.txt",
-             _http_response(headers={"Content-Type": "text/plain"}, content=body))
+             _http_response(headers={"Content-Type": "text/plain"}, content=b"x" * 300))
   text = fetch_url(http, "https://example.com/big.txt", max_chars=100)
-  assert text.endswith("[truncated]")
-  assert len(text) == 100 + len("\n[truncated]")
+  assert text.endswith("]")
+  assert "WARNING" in text
+  assert "300 characters" in text
 
 
 def test_fetch_follows_and_revalidates_redirects():
@@ -256,19 +420,68 @@ def test_fetch_http_error_raises_fetch_error():
     fetch_url(http, "https://example.com/missing")
 
 
-def test_fetch_pdf_branch_uses_pypdf():
+# ----------------------------------------------------------- PDF paths --
+
+
+def test_fetch_pdf_page_markers_and_text():
   pytest.importorskip("pypdf")
   http = FakeHttp()
-  # Minimal-but-valid PDF with one page of text (generated via pypdf
-  # itself so the test has no fixture blob).
+  http.queue(
+      "https://example.com/doc.pdf",
+      _http_response(headers={"Content-Type": "application/pdf"},
+                     content=_minimal_pdf_with_text("Hello PDF")))
+  text = fetch_url(http, "https://example.com/doc.pdf", max_chars=500)
+  assert "--- Page 1 ---" in text
+  assert "Hello PDF" in text
+
+
+def test_fetch_encrypted_pdf_is_an_explicit_error():
+  pytest.importorskip("pypdf")
   from pypdf import PdfWriter
   writer = PdfWriter()
   writer.add_blank_page(width=200, height=200)
+  writer.encrypt("secret")
   buffer = io.BytesIO()
   writer.write(buffer)
+  http = FakeHttp()
   http.queue(
-      "https://example.com/paper.pdf",
+      "https://example.com/enc.pdf",
       _http_response(headers={"Content-Type": "application/pdf"},
                      content=buffer.getvalue()))
-  text = fetch_url(http, "https://example.com/paper.pdf", max_chars=500)
-  assert text == ""  # blank page extracts to empty text
+  with pytest.raises(FetchError, match="encrypted"):
+    fetch_url(http, "https://example.com/enc.pdf", max_chars=500)
+
+
+def test_fetch_scanned_pdf_without_ocr_tools_gets_info_string(monkeypatch):
+  pytest.importorskip("pypdf")
+  # Force the missing-OCR-tools environment deterministically, no
+  # matter what is installed on this machine.
+  monkeypatch.setattr(shutil, "which", lambda name: None)
+  http = FakeHttp()
+  http.queue(
+      "https://example.com/scanned.pdf",
+      _http_response(headers={"Content-Type": "application/pdf"}, content=_blank_pdf()))
+  text = fetch_url(http, "https://example.com/scanned.pdf", max_chars=500)
+  assert text == ("[Info: PDF contains no extractable text. Scanned PDF detected, but"
+                  " tesseract or pdftoppm is missing. Skipping OCR.]")
+
+
+def test_fetch_ocr_fallback_produces_page_markers(monkeypatch):
+  pytest.importorskip("pypdf")
+  # Simulate an installed OCR stack with stub modules; the fallback
+  # must call it with chatty's shape (first pages only, per-page
+  # markers) and surface the text.
+  monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/" + name)
+  pdf2image = types.ModuleType("pdf2image")
+  pdf2image.convert_from_bytes = lambda content, last_page=None: [object()] * last_page
+  pytesseract = types.ModuleType("pytesseract")
+  pytesseract.image_to_string = lambda image: "SCANNED WORDS"
+  monkeypatch.setitem(sys.modules, "pdf2image", pdf2image)
+  monkeypatch.setitem(sys.modules, "pytesseract", pytesseract)
+  http = FakeHttp()
+  http.queue(
+      "https://example.com/scanned.pdf",
+      _http_response(headers={"Content-Type": "application/pdf"}, content=_blank_pdf()))
+  text = fetch_url(http, "https://example.com/scanned.pdf", max_chars=500)
+  assert "--- Page 1 (OCR) ---" in text
+  assert "SCANNED WORDS" in text

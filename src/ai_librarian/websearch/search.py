@@ -7,14 +7,21 @@ and returns the first backend's results; a failing or empty backend
 is skipped (logged), so the chain degrades to "no web results" instead
 of crashing. Rendering for the LLM happens at the loop boundary via
 `format_for_llm`.
+
+Backends mirror chatty's `tool_search_web` inventory: Tavily, Brave,
+Google Programmable Search, Serper, SerpApi, Bright Data, and the two
+keyless HTML scrapers (DuckDuckGo, Yahoo) as last resorts, plus our
+own SearXNG self-hosted path.
 """
 
 import json
 import logging
+import random
 import re
 from html import unescape
-from html.parser import HTMLParser
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote_plus, unquote, urlsplit
+
+from bs4 import BeautifulSoup, UnicodeDammit
 
 from ai_librarian.websearch.guard import FetchGuardError
 from ai_librarian.websearch.http import HttpTransportError
@@ -23,8 +30,13 @@ __all__ = [
     "SearchBackend",
     "TavilySearch",
     "BraveSearch",
+    "GoogleCustomSearch",
+    "SerperSearch",
+    "SerpApiSearch",
+    "BrightDataSearch",
     "SearxngSearch",
     "DuckDuckGoSearch",
+    "YahooSearch",
     "WebSearch",
     "format_for_llm",
 ]
@@ -32,11 +44,19 @@ __all__ = [
 _LOG = logging.getLogger("ai_librarian.websearch")
 
 
-def _results_from_payload(payload, snippet_key):
+def _decode_markup(content):
+  """Bytes → text via UnicodeDammit (declared-charset and BOM sniffing)."""
+  dammit = UnicodeDammit(content, ["utf-8", "windows-1252"], is_html=True)
+  return dammit.unicode_markup or ""
+
+
+def _results_from_payload(payload, snippet_key, url_key="url"):
   """Normalize a JSON result list into structured dicts.
 
   Unknown payload shapes yield no results (loudly skipped by the
-  chain), so upstream API drift degrades instead of raising.
+  chain), so upstream API drift degrades instead of raising. The
+  payload key holding the target URL varies by API (`url` for most,
+  `link` for the Google-flavored SERP APIs).
   """
   if not isinstance(payload, list):
     return []
@@ -45,7 +65,7 @@ def _results_from_payload(payload, snippet_key):
     if not isinstance(item, dict):
       continue
     title = item.get("title") or ""
-    url = item.get("url") or ""
+    url = item.get(url_key) or ""
     snippet = item.get(snippet_key) or ""
     if not url:
       continue
@@ -111,13 +131,131 @@ class BraveSearch(SearchBackend):
                                   },
                                   params={
                                       "q": query,
-                                      "count": max_results,
+                                      "count": min(max_results, 20),
                                   })
     if response.status != 200:
       raise HttpTransportError(f"brave returned HTTP {response.status}")
     payload = json.loads(response.content.decode("utf-8", errors="replace"))
     return _results_from_payload((payload.get("web") or {}).get("results"),
                                  "description")
+
+
+class GoogleCustomSearch(SearchBackend):
+  """Google Programmable Search JSON API (`GOOGLE_API_KEY` + `GOOGLE_CSE_ID`).
+
+  Both credentials are required; the API caps `num` at 10.
+  """
+
+  name = "google"
+  _ENDPOINT = "https://www.googleapis.com/customsearch/v1"
+
+  def __init__(self, http, api_key, cx):
+    super().__init__(http)
+    self._api_key = api_key
+    self._cx = cx
+
+  def search(self, query, max_results):
+    response = self._http.request("GET",
+                                  self._ENDPOINT,
+                                  params={
+                                      "key": self._api_key,
+                                      "cx": self._cx,
+                                      "q": query,
+                                      "num": min(max_results, 10),
+                                  })
+    if response.status != 200:
+      raise HttpTransportError(f"google returned HTTP {response.status}")
+    payload = json.loads(response.content.decode("utf-8", errors="replace"))
+    return _results_from_payload(payload.get("items", []), "snippet", url_key="link")
+
+
+class SerperSearch(SearchBackend):
+  """Serper.dev Google-flavored SERP API (`SERPER_API_KEY`)."""
+
+  name = "serper"
+  _ENDPOINT = "https://google.serper.dev/search"
+
+  def __init__(self, http, api_key):
+    super().__init__(http)
+    self._api_key = api_key
+
+  def search(self, query, max_results):
+    response = self._http.request("POST",
+                                  self._ENDPOINT,
+                                  headers={
+                                      "X-API-KEY": self._api_key,
+                                      "Content-Type": "application/json",
+                                  },
+                                  json_body={
+                                      "q": query,
+                                      "num": min(max_results, 20),
+                                  })
+    if response.status != 200:
+      raise HttpTransportError(f"serper returned HTTP {response.status}")
+    payload = json.loads(response.content.decode("utf-8", errors="replace"))
+    return _results_from_payload(payload.get("organic", []), "snippet", url_key="link")
+
+
+class SerpApiSearch(SearchBackend):
+  """SerpApi Google-flavored SERP API (`SERPAPI_API_KEY`)."""
+
+  name = "serpapi"
+  _ENDPOINT = "https://serpapi.com/search"
+
+  def __init__(self, http, api_key):
+    super().__init__(http)
+    self._api_key = api_key
+
+  def search(self, query, max_results):
+    response = self._http.request("GET",
+                                  self._ENDPOINT,
+                                  params={
+                                      "engine": "google",
+                                      "q": query,
+                                      "api_key": self._api_key,
+                                      "num": min(max_results, 20),
+                                  })
+    if response.status != 200:
+      raise HttpTransportError(f"serpapi returned HTTP {response.status}")
+    payload = json.loads(response.content.decode("utf-8", errors="replace"))
+    return _results_from_payload(payload.get("organic_results", []),
+                                 "snippet",
+                                 url_key="link")
+
+
+class BrightDataSearch(SearchBackend):
+  """Bright Data SERP API (`BRIGHTDATA_API_KEY`, zone `BRIGHTDATA_ZONE`).
+
+  The zone identifies the customer's SERP configuration and is part of
+  every request body.
+  """
+
+  name = "brightdata"
+  _ENDPOINT = "https://api.brightdata.com/request"
+
+  def __init__(self, http, api_key, zone):
+    super().__init__(http)
+    self._api_key = api_key
+    self._zone = zone
+
+  def search(self, query, max_results):
+    response = self._http.request(
+        "POST",
+        self._ENDPOINT,
+        headers={
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+        },
+        json_body={
+            "zone": self._zone,
+            "url": ("https://www.google.com/search?q=" + quote_plus(query) +
+                    f"&num={min(max_results, 20)}"),
+            "format": "json",
+        })
+    if response.status != 200:
+      raise HttpTransportError(f"brightdata returned HTTP {response.status}")
+    payload = json.loads(response.content.decode("utf-8", errors="replace"))
+    return _results_from_payload(payload.get("organic", []), "snippet", url_key="link")
 
 
 class SearxngSearch(SearchBackend):
@@ -145,66 +283,104 @@ class SearxngSearch(SearchBackend):
     return _results_from_payload(payload.get("results"), "content")
 
 
-class _DdgHtmlParser(HTMLParser):
-  """Extracts DDG results in document order.
+def _unwrap_redirect(href):
+  """Unwrap scheme-relative and engine-redirect result links.
 
-  The endpoint's shape: each result has a `result__a` anchor (the
-  title link) followed later by a `result__snippet` anchor. Titles
-  and snippets are paired by order: a snippet attaches to the most
-  recent title that has none.
+  Handles DuckDuckGo's `/l/?uddg=` links and Yahoo's
+  `r.search.yahoo.com` click-tracking wrappers, returning the real
+  target URL or "" when the link is not a result link.
   """
-
-  def __init__(self):
-    super().__init__(convert_charrefs=True)
-    self.results = []
-    self._mode = None
-    self._buffer = []
-
-  def handle_starttag(self, tag, attrs):
-    if tag != "a":
-      return
-    classes = dict(attrs).get("class") or ""
-    if "result__a" in classes:
-      href = dict(attrs).get("href") or ""
-      self.results.append({"url": href, "title": "", "snippet": ""})
-      self._mode = "title"
-      self._buffer = []
-    elif "result__snippet" in classes and self.results:
-      self._mode = "snippet"
-      self._buffer = []
-
-  def handle_endtag(self, tag):
-    if tag != "a" or self._mode is None:
-      return
-    text = unescape("".join(self._buffer)).strip()
-    if self._mode == "title" and self.results:
-      self.results[-1]["title"] = text
-    elif self._mode == "snippet" and self.results:
-      last = self.results[-1]
-      if not last["snippet"]:
-        last["snippet"] = text
-    self._mode = None
-    self._buffer = []
-
-  def handle_data(self, data):
-    if self._mode:
-      self._buffer.append(data)
-
-
-def _unwrap_ddg_href(href):
-  """DDG wraps result URLs in a redirect link; unwrap the real target."""
   if href.startswith("//"):
     href = "https:" + href
   parts = urlsplit(href)
-  if "duckduckgo.com" in (parts.netloc or "") and parts.path.startswith("/l/"):
+  host = parts.netloc or ""
+  if "duckduckgo.com" in host and parts.path.startswith("/l/"):
     target = parse_qs(parts.query).get("uddg", [""])[0]
     return unescape(target) if target else ""
+  if "r.search.yahoo.com" in host:
+    # Yahoo click-tracking URLs embed the target percent-encoded in
+    # the `RU=` path segment: /RU=https%3a%2f%2fexample.com%2f/...
+    match = re.search(r"/RU=([^/]+)/", parts.path)
+    if match:
+      return unquote(match.group(1))
+    return ""
   return href
 
 
 def _strip_inline_tags(text):
   """Remove residual highlight markup (e.g. `<b>` snippets)."""
   return re.sub(r"<[^>]+>", "", text or "")
+
+
+def _ddg_results(soup):
+  """Pairs `result__a` titles with their `result__snippet` siblings.
+
+  Walks anchors in document order; a snippet attaches to the most
+  recent title that has none, mirroring how the endpoint lays out a
+  result block.
+  """
+  results = []
+  for anchor in soup.find_all("a"):
+    classes = anchor.get("class") or []
+    if "result__a" in classes:
+      results.append({
+          "url": anchor.get("href") or "",
+          "title": anchor.get_text(" ", strip=True),
+          "snippet": "",
+      })
+    elif "result__snippet" in classes and results:
+      last = results[-1]
+      if not last["snippet"]:
+        last["snippet"] = anchor.get_text(" ", strip=True)
+  return results
+
+
+def _yahoo_results(soup):
+  """Extracts Yahoo SERP entries: `<h3 class=title>` + `ac-abstract`.
+
+  Yahoo wraps every title anchor in a click-tracking redirect; the
+  wrapper is unwrapped later by `_unwrap_redirect`. Abstracts attach
+  to the most recent title, mirroring the DDG pairing rule.
+  """
+  results = []
+  for heading in soup.find_all("h3", class_="title"):
+    anchor = heading.find("a")
+    if anchor is None:
+      continue
+    results.append({
+        "url": anchor.get("href") or "",
+        "title": anchor.get_text(" ", strip=True),
+        "snippet": "",
+    })
+  abstracts = [
+      tag.get_text(" ", strip=True) for tag in soup.find_all("a", class_="ac-abstract")
+  ]
+  available = iter(abstracts)
+  for result in results:
+    snippet = next(available, "")
+    if snippet:
+      result["snippet"] = snippet
+  return results
+
+
+def _user_agent_headers():
+  """Browser-ish headers with a randomized modern User-Agent.
+
+  The keyless HTML scrapers answer selectively to real-browser UAs;
+  a fixed default-UA request tends to draw anti-bot responses.
+  """
+  user_agents = (
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+      " (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"
+      " (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
+      "Mozilla/5.0 (X11; Linux x86_64; rv:124.0) Gecko/20100101 Firefox/124.0",
+  )
+  return {
+      "User-Agent": random.choice(user_agents),
+      "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "Accept-Language": "en-US,en;q=0.9",
+  }
 
 
 class DuckDuckGoSearch(SearchBackend):
@@ -221,23 +397,53 @@ class DuckDuckGoSearch(SearchBackend):
   def search(self, query, max_results):
     response = self._http.request("GET",
                                   self._ENDPOINT,
-                                  headers={
-                                      "Accept": "text/html",
-                                  },
+                                  headers=_user_agent_headers(),
                                   params={"q": query})
     if response.status != 200:
       raise HttpTransportError(f"duckduckgo returned HTTP {response.status}")
-    parser = _DdgHtmlParser()
-    parser.feed(response.content.decode("utf-8", errors="replace"))
+    soup = BeautifulSoup(_decode_markup(response.content), "lxml")
     results = []
-    for item in parser.results:
-      url = _unwrap_ddg_href(item["url"])
+    for item in _ddg_results(soup):
+      url = _unwrap_redirect(item["url"])
       title = _strip_inline_tags(item["title"])
       if not url or not title:
         continue
       results.append({
           "title": title,
           "url": url,
+          "snippet": _strip_inline_tags(item["snippet"]),
+      })
+      if len(results) >= max_results:
+        break
+    return results
+
+
+class YahooSearch(SearchBackend):
+  """Keyless last resort: scrapes Yahoo's HTML SERP.
+
+  Same fragility caveat as the DDG scraper. Titles are anchored
+  under `<h3 class="title">`, snippets under `ac-abstract` anchors,
+  and result URLs come wrapped in Yahoo click-tracking redirects.
+  """
+
+  name = "yahoo"
+  _URL = "https://search.yahoo.com/search?p="
+
+  def search(self, query, max_results):
+    url = self._URL + quote_plus(query)
+    response = self._http.request("GET", url, headers=_user_agent_headers())
+    if response.status != 200:
+      raise HttpTransportError(f"yahoo returned HTTP {response.status}")
+    soup = BeautifulSoup(_decode_markup(response.content), "lxml")
+    results = []
+    for item in _yahoo_results(soup):
+      target = _unwrap_redirect(item["url"])
+      title = _strip_inline_tags(item["title"])
+      if not target or not title:
+        continue
+      results.append({
+          "title": title,
+          "url": target,
           "snippet": _strip_inline_tags(item["snippet"]),
       })
       if len(results) >= max_results:

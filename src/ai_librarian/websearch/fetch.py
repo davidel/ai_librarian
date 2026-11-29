@@ -2,16 +2,23 @@
 
 `fetch_url` validates every hop through the SSRF guard (redirects are
 followed explicitly, one validated hop at a time), then extracts text
-by content type: stdlib HTML parsing for `text/html`, `pypdf` for
-PDF, UTF-8 passthrough for other text types. Output is plain text
-truncated at `max_chars` — the shape the tool loop feeds back to the
-model.
+by content type. HTML extraction is BeautifulSoup over lxml — robust
+on malformed real-world markup, with `UnicodeDammit` charset
+detection. PDF extraction via `pypdf` keeps chatty's feature set:
+encrypted-PDF detection, per-page markers, OCR fallback for scanned
+files. Plain text passes through. The guard layer (scheme/host
+validation, redirect re-validation, size caps, content-type
+rejection) is what chatty never needed: its URLs were
+operator-provided; ours are LLM-invented.
 """
 
 import io
 import logging
-from html.parser import HTMLParser
+import re
+import shutil
 from urllib.parse import urljoin
+
+from bs4 import BeautifulSoup, UnicodeDammit
 
 from ai_librarian.websearch.guard import guard_url
 from ai_librarian.websearch.http import HttpTransportError
@@ -21,74 +28,122 @@ __all__ = ["FetchError", "fetch_url"]
 _LOG = logging.getLogger("ai_librarian.websearch")
 
 _MAX_REDIRECT_HOPS = 4
+_OCR_MAX_PAGES = 5
 
-# Content types we are willing to parse. Everything else is rejected
-# outright (binaries the LLM cannot read, and zips/executables above
-# all). PDF is handled before this list because its type sits under
-# `application/`.
 _ALLOWED_TEXT_PREFIXES = ("text/", "application/xhtml", "application/json",
                           "application/xml")
 
 _USER_AGENT = "ai-librarian-websearch/0.1"
+
+_BLOCK_TAGS = ("p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "table",
+               "ul", "ol")
 
 
 class FetchError(RuntimeError):
   """Fetch failed after guard validation (network, HTTP, parse)."""
 
 
-class _TextExtractor(HTMLParser):
-  """Minimal HTML-to-text: visible text with block-ish newlines.
+def _html_to_text(content, content_type):
+  """Visible text with paragraph blank lines, scripts/styles dropped.
 
-  `<script>` and `<style>` bodies are skipped entirely; block-level
-  tags emit newlines so paragraphs survive extraction.
+  lxml's recovery parser handles the malformed markup real pages
+  actually contain; `UnicodeDammit` sniffs the charset (declared or
+  guessed) instead of assuming UTF-8. Block elements emit blank lines
+  so paragraphs survive, mirroring chatty's extractor.
   """
-
-  _SKIP = ("script", "style")
-  _BREAKS = ("p", "div", "br", "li", "h1", "h2", "h3", "h4", "tr")
-
-  def __init__(self):
-    super().__init__(convert_charrefs=True)
-    self.chunks = []
-    self._skipping = 0
-
-  def handle_starttag(self, tag, attrs):
-    if tag in self._SKIP:
-      self._skipping += 1
-    elif tag in self._BREAKS:
-      self.chunks.append("\n")
-
-  def handle_endtag(self, tag):
-    if tag in self._SKIP and self._skipping:
-      self._skipping -= 1
-
-  def handle_data(self, data):
-    if not self._skipping and data.strip():
-      self.chunks.append(data)
+  dammit = UnicodeDammit(content,
+                         known_definite_encodings=_declared_charset(content_type),
+                         is_html=True)
+  markup = dammit.unicode_markup or ""
+  soup = BeautifulSoup(markup, "lxml")
+  for ignored in soup(("script", "style")):
+    ignored.decompose()
+  for br in soup.find_all("br"):
+    br.replace_with(soup.new_string("\n"))
+  for tag in soup.find_all(_BLOCK_TAGS):
+    tag.insert_after(soup.new_string("\n\n"))
+  text = soup.get_text()
+  lines = []
+  for raw_line in text.splitlines():
+    stripped = raw_line.strip()
+    if stripped:
+      lines.append(stripped)
+    elif lines and lines[-1] != "":
+      lines.append("")
+  return "\n".join(lines).strip()
 
 
-def _html_to_text(content):
-  parser = _TextExtractor()
-  try:
-    parser.feed(content.decode("utf-8", errors="replace"))
-    parser.close()
-  except Exception as exc:  # malformed HTML must not crash a run
-    raise FetchError(f"HTML parse failed: {exc}") from exc
-  lines = ("".join(parser.chunks)).splitlines()
-  cleaned = [line.strip() for line in lines]
-  return "\n".join(line for line in cleaned if line)
+def _declared_charset(content_type):
+  match = re.search(r"charset=([a-z0-9_:-]+)", content_type or "", re.IGNORECASE)
+  return [match.group(1)] if match else []
 
 
 def _pdf_to_text(content, max_chars):
+  """pypdf extraction with chatty's feature set.
+
+  Encrypted PDFs raise explicitly; pages join with `--- Page N ---`
+  markers so the model can cite locations; a text-less PDF is assumed
+  scanned and falls to the OCR path.
+  """
   try:
     from pypdf import PdfReader
   except ImportError as exc:
     raise FetchError(f"pypdf not importable: {exc}") from exc
   try:
     reader = PdfReader(io.BytesIO(content))
-    pages = [page.extract_text() or "" for page in reader.pages]
+    if reader.is_encrypted:
+      raise FetchError("the requested PDF is password-protected or encrypted")
+    pages_text = []
+    for index, page in enumerate(reader.pages):
+      page_text = page.extract_text()
+      if page_text and page_text.strip():
+        pages_text.append(f"--- Page {index + 1} ---\n{page_text.strip()}")
+    full_text = "\n\n".join(pages_text).strip()
+    if not full_text:
+      full_text = _ocr_fallback(content)
+    return full_text[:max_chars]
+  except FetchError:
+    raise
   except Exception as exc:
     raise FetchError(f"PDF parse failed: {exc}") from exc
-  return "\n".join(pages)[:max_chars]
+
+
+def _ocr_fallback(content):
+  """OCR for scanned PDFs, exactly when chatty's would fire.
+
+  All OCR dependencies are optional: without them the result is an
+  explicit info string (never an error, never silent emptiness), so
+  the tool-loop feedback tells the model why extraction failed.
+  """
+  if not shutil.which("tesseract") or not shutil.which("pdftoppm"):
+    return ("[Info: PDF contains no extractable text. Scanned PDF detected,"
+            " but tesseract or pdftoppm is missing. Skipping OCR.]")
+  try:
+    import pdf2image
+    import pytesseract
+  except ImportError:
+    return ("[Info: PDF contains no extractable text. Scanned PDF detected,"
+            " but pdf2image or pytesseract is not installed. Skipping OCR.]")
+  try:
+    images = pdf2image.convert_from_bytes(content, last_page=_OCR_MAX_PAGES)
+    ocr_pages = []
+    for index, image in enumerate(images):
+      text = pytesseract.image_to_string(image)
+      if text.strip():
+        ocr_pages.append(f"--- Page {index + 1} (OCR) ---\n{text.strip()}")
+    if ocr_pages:
+      return "\n\n".join(ocr_pages)
+    return ("[Info: PDF contains no extractable text. OCR was unable to"
+            " parse any text content.]")
+  except Exception as exc:
+    return f"[Error running OCR fallback: {exc}]"
+
+
+def _plain_text(content, content_type):
+  """Plain-text passthrough with charset honoring (UnicodeDammit)."""
+  dammit = UnicodeDammit(content,
+                         known_definite_encodings=_declared_charset(content_type))
+  return dammit.unicode_markup or ""
 
 
 def _extract_text(url, content_type, content, max_chars):
@@ -96,12 +151,14 @@ def _extract_text(url, content_type, content, max_chars):
     return _pdf_to_text(content, max_chars)
   if content_type and not content_type.startswith(_ALLOWED_TEXT_PREFIXES):
     raise FetchError(f"content type {content_type!r} not supported for {url}")
-  if content_type.startswith("text/html"):
-    text = _html_to_text(content)
+  if content_type.startswith("text/html") or content_type.startswith(
+      "application/xhtml"):
+    text = _html_to_text(content, content_type)
   else:
-    text = content.decode("utf-8", errors="replace")
+    text = _plain_text(content, content_type)
   if len(text) > max_chars:
-    return text[:max_chars] + "\n[truncated]"
+    return (text[:max_chars] + f"\n\n[WARNING: URL content truncated. Total length:"
+            f" {len(text)} characters.]")
   return text
 
 
@@ -118,13 +175,14 @@ def fetch_url(http, url, max_chars=24000):
   for _hop in range(_MAX_REDIRECT_HOPS + 1):
     guard_url(current)
     try:
-      response = http.request(
-          "GET",
-          current,
-          headers={
-              "User-Agent": _USER_AGENT,
-              "Accept": "text/html, application/pdf, text/*; q=0.5, */*; q=0.1"
-          })
+      response = http.request("GET",
+                              current,
+                              headers={
+                                  "User-Agent":
+                                      _USER_AGENT,
+                                  "Accept": ("text/html, application/pdf,"
+                                             " text/*; q=0.5, */*; q=0.1"),
+                              })
     except HttpTransportError as exc:
       raise FetchError(f"{current}: {exc}") from exc
     if response.status in (301, 302, 303, 307, 308):
