@@ -4,140 +4,248 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 
-A two-phase library discovery index for AI coding agents: `search_library`
-finds matching symbols through hybrid (BM25 + vector) retrieval over
-LLM-generated summaries, and `fetch_symbol_source` returns the verified
-source for the matched symbol, with imports and install instructions. The
-goal is to make agents reuse the internals of indexed libraries instead of
-rewriting the same functionality over and over.
+Give your AI coding agent a librarian: a durable, searchable index of your
+private code, so it stops reinventing utilities that already exist.
 
-## Features
+## What is `ai_librarian`?
 
-- **Two-phase discovery** — `search_library` + `fetch_symbol_source`, exposed
-as MCP tools, with portable (checkout-agnostic) source coordinates.
-- **Storage** — a KV-shaped `IndexStore` seam over a SQLite v1 backend:
-FTS5 (porter) BM25 ranking, `sqlite-vec` nearest-neighbor search, and
-one-transaction symbol upserts so a crash can never leave a symbol
-half-searchable.
-- **LLM gateway** — any OpenAI-compatible endpoint (Ollama, llama.cpp,
-OpenRouter, ...), comma-separated model stacks tried left-to-right with
-cool-off and primary re-promotion, per-endpoint rate limiting, and
-structured-JSON enforcement with corrective retries.
-- **Configuration** — hierarchical load (defaults < TOML/YAML < `AI_LIBRARIAN_*`
-env < CLI flags), a provider registry, and verbatim model strings (provider
-modifiers like `:floor` are never validated locally).
-- **Data contracts** — validated, keyword-constructible records
-(`InstallSpec`, `PackageRecord`, `SourceCoordinate`, `SymbolMetadata`) with
-explicit `to_dict()` / `from_dict()` serialization.
-- **Observability** — compact logging with extended levels
-(*SPAM*, *VERBOSE*, *DEBUG0..3*), stderr-first so MCP stdio stays clean, and a
-skip+warn+tally failure policy for indexing runs.
-- **C++ acceleration** — optional pybind11-based modules (AST/graph hot
-paths), wired into CMake/CTest from day one.
+LLMs know the standard libraries and mainstream ecosystems — `numpy`,
+`pandas`, PyTorch, C++ `std` and `boost` — because that knowledge is in their
+training data. But the moment a task touches **your** code — an internal
+monorepo, a private library, a niche in-house framework — the model has no
+idea any of it exists. Asked to parse a proprietary log format or call an
+internal RPC client, it does what it can: it reinvents the utility, badly,
+and now you own a second, divergent implementation.
 
-## Install
+This is not a recall problem; it is a **knowledge** problem. Retrieving raw
+code files into the agent's context (grep, embeddings over sources, "paste
+the repo") does not fix it: the agent still has to read hundreds of files to
+learn that `yourpkg.io.load_parquet` exists and does exactly what was asked.
+That reading costs context tokens on every task, and context is the agent's
+most constrained resource.
 
-From the *Github* repository:
+`ai_librarian` solves it by turning your code into **pre-digested knowledge**,
+built once and queried thousands of times:
 
-```Shell
-$ pip install git+https://github.com/davidel/ai_librarian.git
-```
+1. **Index time.** The indexer walks a repository, parses every source file
+   with tree-sitter, and produces a durable record per symbol — qualified
+   name, signature, coordinates, resolved call dependencies. On top of that
+   skeleton, an LLM generates the semantic layer: a one-line summary, a
+   detailed description, and 5–8 domain keywords per symbol. Everything
+   load-bearing is deterministic (content hashes, symbol IDs, invalidation
+   rules); only the descriptive prose is LLM-authored. **The LLM proposes,
+   deterministic rules dispose.**
+2. **Query time.** The agent asks in natural language — *"read this Parquet
+   file with column pruning"* — and gets back a handful of **compact metadata
+   cards** (`symbol_id`, signature, summary, package), not source text.
+   Retrieval is hybrid (full-text BM25 + embeddings) with LLM-assisted query
+   rewriting and reranking; every LLM stage degrades gracefully to plain
+   retrieval if the LLM is absent or failing.
 
-Or, for development (tests, linter, formatter included):
+The two-phase contract keeps the agent's context small:
 
-```Shell
-$ pip install -e '.[dev]'
-```
+- **`search_library`** — intent in, metadata cards out. Small, fixed-size,
+  source-free. The agent decides *whether* something is relevant from a few
+  dozen tokens per candidate.
+- **`fetch_symbol_source`** — one `symbol_id` in, exactly one symbol's source
+  out (local file text when a source root is configured, otherwise a
+  GitHub/GitLab viewer URL, otherwise an explicit `unavailable`). The agent
+  pays for source code only for the symbol it actually chose, instead of
+  ingesting whole files to find one function.
 
-## Quick start
+The result ships as a Python library, a CLI, and an **MCP server** (stdio)
+exposing exactly those two tools, so a coding agent can plug in with a
+one-line client config. Storage is a single SQLite file (FTS5 + vector
+index + symbol graph) — no services to run.
 
-Index a symbol into a local SQLite index and search it:
+### Status
 
-```Python
-from ai_librarian.models import SourceCoordinate, SymbolMetadata
-from ai_librarian.storage.base import open_index_store
+Pre-1.0 and moving fast, but honest about what exists:
 
-store = open_index_store("sqlite://~/.ai_librarian/index.db")
-symbol = SymbolMetadata(
-    symbol_id="demo::spatial.mahalanobis",
-    package_id="demo",
-    kind="function",
-    qualified_name="spatial.mahalanobis",
-    signature="def mahalanobis(u, v, vi): ...",
-    summary="Computes the Mahalanobis distance between two vectors.",
-    coordinates=SourceCoordinate(
-        package_id="demo", version="1.0",
-        relative_path="spatial/distance.py",
-        start_line=10, end_line=25, ast_hash="abc123"),
-    parameters_desc={"u": "first vector", "v": "second vector"})
-store.upsert_symbol(symbol, embedding=[0.1] * 768)
+- **Works today:** indexing (`index`, `auto-index` with automatic
+  dependency-package discovery), the full query pipeline, `fetch_symbol_source`
+  with local/URL/unavailable fallback, the MCP stdio server, the CLI
+  subcommands. Every phase ships with its test suite; CI runs it on
+  every push.
+- **Next:** stabilized CLI with a proper example-driven usage guide (this
+  README's examples section is deliberately deferred until the surface stops
+  moving).
+- **Conditional:** C++ acceleration modules — only if profiling shows the
+  Python path is too slow (tree-sitter and sqlite-vec already execute in
+  compiled C underneath).
 
-hits = store.search_text("mahalanobis distance")       # BM25 (FTS5)
-hits = store.search_vector([0.1] * 768)                # nearest neighbor
-record = store.get_symbol("demo::spatial.mahalanobis")  # full record
-```
+## Using it
 
-Describe an LLM stack in `config.toml` — hosted model first, local fallback:
+> The CLI is still stabilizing; a full example-driven usage guide will
+> replace this section once it does.
 
-```TOML
-[providers.openrouter]
-base_url = "https://openrouter.ai/api/v1"
-api_key_env = "OPENROUTER_API_KEY"
-
-[llm.indexer_llm]
-model = "openrouter:z-ai/glm-5.3-flash:floor,llama3.1:8b"
-temperature = 0.2
-max_tokens = 4096
-```
-
-```Python
-from ai_librarian.config import load_config
-from ai_librarian.llm.gateway import LLMGateway
-
-profile = load_config(path="config.toml").llm_profile("indexer_llm")
-gateway = LLMGateway(profile)
-answer = gateway.chat_json("list the supported install methods",
-                           schema_hint='{"methods": ["pip", "apt", ...]}')
-```
-
-## Logging
-
-Logging follows the *py_misc_utils* `alog` conventions: the compact
-`LEVELYYMMDD HH:MM:SS.ffffff;PID;MODULE[;EXTRA...]` header (one per
-message line), the extended levels *SPAM*, *VERBOSE* and *DEBUG0..3*
-(numeric values 8, 9, 11..14, placed around `DEBUG=10`), and setup via
-`log_level`, `log_file`, `log_mod_levels` and `log_emit_extra` (output
-defaults to *STDERR*, so MCP stdio stays clean):
-
-```Python
-from ai_librarian.logging_setup import setup_logging
-
-setup_logging(log_level="debug1", log_mod_levels="ai_librarian.indexer:spam",
-              log_emit_extra=["funcName"])
-```
+Install:
 
 ```Shell
-D120261128 14:19:59.070486;2957;indexer: indexed 42 symbols
-D120261128 14:19:59.070486;2957;indexer: package demo
-IN20261128 14:19:59.071102;2957;query: served search_library in 12ms
+pip install git+https://github.com/davidel/ai_librarian.git
+# MCP server support:
+pip install 'ai-librarian[mcp] @ git+https://github.com/davidel/ai_librarian.git'
+# Development install (tests, linter, formatter):
+pip install -e '.[dev]'
 ```
 
-## Documentation
+Point it at an LLM with a config file (see
+[`config.example.toml`](config.example.toml) for every knob; precedence is
+CLI flags > `AI_LIBRARIAN_*` env vars > file > defaults):
 
-The architectural and implementation plan
-([docs/ai_librarian_implementation_plan.md](docs/ai_librarian_implementation_plan.md))
-covers the system architecture, data contracts, and component specs.
+```Shell
+export AI_LIBRARIAN_CONFIG=~/etc/ai_librarian.toml
+```
+
+Index a library (local path or git URL; `auto-index` additionally discovers
+and indexes EXTERNAL-imported dependency packages):
+
+```Shell
+ai-librarian auto-index ~/code/mylib
+```
+
+Search it from the shell:
+
+```Shell
+ai-librarian search "parse a binary log record with a checksum"
+ai-librarian search "read parquet with column pruning" --limit 5 --json
+ai-librarian fetch-source mypkg.io.load_parquet --with-deps
+```
+
+Exit codes for query commands: `0` success, `1` refused (empty index or
+unknown `symbol_id`), `2` invalid query. `--json` emits exactly the same
+documents the MCP tools return — the two surfaces cannot drift.
+
+Expose it to a coding agent over MCP — the server speaks stdio, reads the
+same config, and logs only to stderr:
+
+```Shell
+ai-librarian-mcp
+```
+
+Example client registration (Claude Desktop-style; adapt it to your
+client's conventions):
+
+```JSON
+{
+  "mcpServers": {
+    "ai_librarian": {
+      "command": "ai-librarian-mcp",
+      "env": { "AI_LIBRARIAN_CONFIG": "/home/you/etc/ai_librarian.toml" }
+    }
+  }
+}
+```
+
+The agent then gets two tools: `search_library(query, limit, rewrite,
+rerank)` and `fetch_symbol_source(symbol_id, include_internal_deps)` —
+the same knobs as the CLI subcommands.
+
+## Architecture
+
+Component map (all under `src/ai_librarian/`):
+
+- **`parsing/`** — tree-sitter language adapters. Each adapter extracts
+  symbols (qualified names, signatures, line coordinates), resolved calls,
+  and imports, and computes the `normalized_hash`: a hash over a
+  serialization from which comments, whitespace, and docstrings are stripped
+  — so reformatting never invalidates the index, but any semantic edit does.
+- **`storage/`** — SQLite via `open_index_store()`. Tables for packages and
+  symbols (coordinates + `normalized_hash`), the symbol graph (resolved
+  dependency edges), FTS5 full-text over summaries/keywords/signatures, and
+  a `vec0` vector table. A package is identified by
+  `package_id = <protocol>:<relative_path>`; a symbol is anchored by its
+  `(package, relative_path, start_line, end_line)` coordinates. An
+  in-memory mode (`:memory:`) exists for tests.
+- **`llm/`** — the gateway. One OpenAI-compatible profile drives all stages
+  (indexer and query LLMs share it in v1). A model *stack* is tried in
+  order: on transport failure the next entry is rotated in, with per-entry
+  cool-off and automatic re-promotion of the primary once it recovers; a
+  token-bucket rate limiter spaces calls; `chat_json` retries malformed
+  JSON with validator feedback. A missing/failed LLM is a degradation, not
+  an error, at query time.
+- **`indexer/`** — the `IndexPipeline`. Walks source files, stamps them,
+  parses, hashes, generates install specs and per-symbol semantic metadata
+  through the gateway, and persists everything. Failures are
+  logged+counted, never raised mid-run; a run ends with a failure tally
+  and a non-zero exit if anything was skipped.
+- **`query/`** — `SearchEngine` and `SourceFetcher`. The engine's pipeline:
+  query rewrite (LLM, skippable) → hybrid recall per sub-query (FTS5 +
+  embeddings, with LLM keyword smoothing) → reciprocal-rank fusion (k=60)
+  → LLM rerank of the top pool, validated as a strict permutation of the
+  candidates → agent-lean result dicts (no source text). The fetcher
+  resolves a symbol's coordinates through user-declared source roots
+  (`source_lookup_paths`): local text first, then a viewer URL
+  (`#L5-L8` GitHub / `#L5-8` GitLab anchors), then `unavailable`.
+  Multi-root ambiguity is governed by a match policy (`auto`,
+  `first_match`, `ask`).
+- **`service.py`** — the shared construction wiring used identically by the
+  CLI and the MCP server: config discovery (`AI_LIBRARIAN_CONFIG` env var,
+  explicit path, or defaults), store and gateway construction, and the
+  `(SearchEngine, SourceFetcher)` query pair. One wiring, two surfaces,
+  zero drift.
+- **`mcp/`** — the stdio server. Exactly two tools mirroring the two-phase
+  contract; lazy `mcp` import (it is an optional extra); logs to stderr
+  only, so the stdio stream stays protocol-clean. Tool errors are
+  protocol-level `isError` results, not crashes.
+- **`cli.py`** — the `ai-librarian` entry point: `index`, `auto-index`,
+  `search`, `fetch-source`, `mcp`. `--json` output is byte-identical to the
+  MCP tool documents (both dump the same engine/fetcher dicts).
+
+Data paths end to end:
+
+```Text
+Index time:  walk sources → parse (tree-sitter) → normalized_hash
+             → install spec + summaries (LLM) → SQLite
+             (skip+warn+tally on failures; tally decides the exit code)
+
+Query time:  intent → rewrite (LLM, skippable) → hybrid recall (FTS5 + vec0)
+             → RRF fusion → rerank (LLM, permutation-validated)
+             → metadata cards (no source text)
+
+Fetch:       symbol_id → coordinates → source roots
+             → local text | viewer URL | unavailable
+```
+
+The `symbol_id` contract: `<qualified_name>` inside its package, prefixed
+`::` for the package root, e.g. `mypkg.io.load_parquet` or `::main`.
+C++ overloads that collide on the same coordinates are disambiguated
+positionally — the first keeps the bare id, later ones gain `#2`, `#3`, … —
+so call edges recorded at index time keep pointing at the right symbol
+without rewriting.
+
+Observability: logging is stderr-first (mandatory for MCP stdio), compact,
+with extended levels (`SPAM`, `VERBOSE`, `DEBUG0..3`) and per-module level
+overrides. Write-side failures follow skip+warn+tally; read-side (query)
+refusals are user-input errors and get explicit exit codes `1`/`2`.
 
 ## Development
 
-The codebase adheres to **Google Python Style** with **2-space indentation**,
-formatted using `yapf` with the repository `.style.yapf` configuration file,
-and linted with `ruff`. C++ code follows the **Google C++ Style Guide** via
-`.clang-format`, built with CMake and tested with CTest/GoogleTest.
+Repository layout:
 
-API privacy: leading-underscore (`_` prefixed) modules, classes, members, and
-functions are internal implementation details. Tests must never poke into
-them, and neither should any other code outside the module owning them.
+```Text
+src/ai_librarian/    the package (see Architecture above)
+cpp/                 optional C++ acceleration modules (pybind11, CMake/CTest)
+tests/python/        pytest suite (public API only)
+docs/                the living implementation plan
+config.example.toml  every configuration knob, documented
+```
+
+The design source of truth is
+[`docs/ai_librarian_implementation_plan.md`](docs/ai_librarian_implementation_plan.md) —
+it is kept in sync with reality as phases land; read it before changing
+architecture-level behavior.
+
+House rules for contributions:
+
+- Python is formatted with `yapf` (Google style, **2-space indent**, see
+  `.style.yapf`); C++ with `clang-format` (Google style, see
+  `.clang-format`).
+- `ruff` must stay clean; lint-suppressing comments require an explicit
+  justification, not a blanket `# noqa`.
+- Tests exercise the **public API only** — no poking at `_`-prefixed
+  internals — and assert on behavior, not private attributes.
+- Design decisions are recorded in the plan doc, not in code comments alone.
 
 ```Shell
 # Check formatting (picks up the .style.yapf config in the repo root)
