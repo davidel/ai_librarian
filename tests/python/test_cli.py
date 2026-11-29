@@ -11,6 +11,7 @@ import os
 
 from ai_librarian.cli import main
 from ai_librarian.llm.transport import FakeLLM
+from ai_librarian.models import PackageRecord, SourceCoordinate, SymbolMetadata
 from ai_librarian.storage.sqlite_store import SQLiteIndexStore
 
 __all__ = []
@@ -226,3 +227,120 @@ def test_config_source_roots_roundtrip():
   from ai_librarian.config import load_config
   config = load_config(environ={}, overrides={"source_lookup_paths": ["/A/B", "/X/Y"]})
   assert config.source_lookup_paths == ["/A/B", "/X/Y"]
+
+
+# ---------------------------------------------------------------------------
+# query subcommands (4.5)
+# ---------------------------------------------------------------------------
+
+
+def _index_lib_for_queries(tmp_path, monkeypatch):
+  """Index the two-module fixture library; returns (lib_path, db)."""
+  roots = str(tmp_path / "A" / "B")
+  os.makedirs(roots, exist_ok=True)
+  lib = _make_lib(roots, "mylib")
+  db = str(tmp_path / "index.db")
+  transport = FakeLLM(model="m1")
+  transport.queue("m1", json.dumps(dict(_INSTALL_SPEC)))
+  for _ in range(8):
+    transport.queue("m1", json.dumps(dict(_SUMMARY)))
+  _patch_cli(monkeypatch, transport, db, source_roots=[roots])
+  code = main(["--log_level", "error", "index", lib])
+  assert code == 0
+  return lib, db
+
+
+def test_search_subcommand_json(tmp_path, monkeypatch, capsys):
+  _index_lib_for_queries(tmp_path, monkeypatch)
+  code = main([
+      "--log_level", "error", "search", "helper", "--no-rewrite", "--no-rerank",
+      "--limit", "5", "--json"
+  ])
+  assert code == 0
+  results = json.loads(capsys.readouterr().out)
+  names = [r["qualified_name"] for r in results]
+  assert any(n.endswith("helper") for n in names)
+  assert "source_text" not in results[0]
+
+
+def test_search_subcommand_table_output(tmp_path, monkeypatch, capsys):
+  _index_lib_for_queries(tmp_path, monkeypatch)
+  code = main(
+      ["--log_level", "error", "search", "helper", "--no-rewrite", "--no-rerank"])
+  assert code == 0
+  out = capsys.readouterr().out
+  assert "helper" in out
+  assert "no matches" not in out
+
+
+def test_search_empty_index_errors_and_exits_1(tmp_path, monkeypatch, capsys):
+  db = str(tmp_path / "index.db")
+  _patch_cli(monkeypatch, FakeLLM(model="m1"), db)
+  code = main(
+      ["--log_level", "error", "search", "anything", "--no-rewrite", "--no-rerank"])
+  captured = capsys.readouterr()
+  assert code == 1
+  assert "index is empty" in captured.err
+
+
+def test_fetch_source_subcommand_local(tmp_path, monkeypatch, capsys):
+  roots = str(tmp_path / "code")
+  _write(roots, "mylib/mod_a.py", "def helper(x):\n    return x + 1\n")
+  db = str(tmp_path / "index.db")
+  _patch_cli(monkeypatch, FakeLLM(model="m1"), db, source_roots=[roots])
+  # Seed the same symbol shape the indexer persists, through the store
+  # the CLI's _open_store double opens.
+  store = SQLiteIndexStore(uri=db, embedding_dimension=FakeLLM.FAKE_DIM)
+  store.upsert_package(
+      PackageRecord(package_id="local:mylib",
+                    name="mylib",
+                    version="v1",
+                    language="python",
+                    origin_type="local",
+                    root_folder_name="mylib"))
+  store.upsert_symbol(
+      SymbolMetadata(symbol_id="mylib::helper",
+                     package_id="local:mylib",
+                     kind="function",
+                     qualified_name="helper",
+                     signature="def helper(x): ...",
+                     summary="adds one",
+                     parameters_desc={},
+                     coordinates=SourceCoordinate(package_id="local:mylib",
+                                                  version="v1",
+                                                  relative_path="mod_a.py",
+                                                  start_line=1,
+                                                  end_line=2,
+                                                  ast_hash="ast-h")))
+  store.close()
+  code = main(["--log_level", "error", "fetch-source", "mylib::helper", "--json"])
+  captured = capsys.readouterr()
+  assert code == 0
+  result = json.loads(captured.out)
+  assert result["source_text"] == "def helper(x):\n    return x + 1\n"
+  assert result["source_location"] == "local"
+
+
+def test_fetch_source_unknown_id_exits_1(tmp_path, monkeypatch, capsys):
+  db = str(tmp_path / "index.db")
+  _patch_cli(monkeypatch, FakeLLM(model="m1"), db)
+  code = main(["--log_level", "error", "fetch-source", "::nope", "--json"])
+  captured = capsys.readouterr()
+  assert code == 1
+  assert "unknown symbol_id" in captured.err
+
+
+def test_mcp_subcommand_serves(monkeypatch, tmp_path):
+  import ai_librarian.cli as cli
+  import ai_librarian.mcp.server as srv
+  db = str(tmp_path / "index.db")
+  _patch_cli(monkeypatch, FakeLLM(model="m1"), db)
+  served = []
+
+  def fake_serve(config):
+    served.append(config)
+
+  monkeypatch.setattr(srv, "serve", fake_serve)
+  code = cli.main(["--log_level", "error", "mcp"])
+  assert code == 0
+  assert len(served) == 1

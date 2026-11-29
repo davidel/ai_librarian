@@ -17,6 +17,7 @@ provider first, or enable recursion).
 """
 
 import argparse
+import json
 import logging
 import os
 import sys
@@ -210,6 +211,85 @@ def _run_auto_index(args, config, store, tally):
   return indexed_ids
 
 
+def _print_search_results(results, as_json):
+  """One line per hit by default; full JSON documents with --json."""
+  if as_json:
+    print(json.dumps(results, indent=2))
+    return
+  if not results:
+    print("no matches")
+    return
+  width = max(len(r["symbol_id"] or "") for r in results)
+  for result in results:
+    summary = (result.get("summary") or "").splitlines()[0][:60]
+    print(f"{result['symbol_id']:<{width}}  "
+          f"{result.get('package_name') or '-':<12}  {summary}")
+
+
+def _print_fetch_result(result, as_json):
+  """Labeled fields + source text by default; full JSON with --json."""
+  if as_json:
+    print(json.dumps(result, indent=2))
+    return
+  coords = result.get("coordinates") or {}
+  print(f"symbol_id:      {result['symbol_id']}")
+  print(f"qualified_name: {result['qualified_name']}")
+  print(f"kind:           {result['kind']}")
+  print(f"package:        {result.get('package_name') or '-'} "
+        f"({result['package_id']})")
+  if result.get("signature"):
+    print(f"signature:      {result['signature']}")
+  if coords:
+    print(f"location:       {coords.get('relative_path')}:"
+          f"{coords.get('start_line')}-{coords.get('end_line')}")
+  location = result.get("source_location")
+  if location == "local":
+    print("--- source (local) ---")
+  elif location == "url":
+    print(f"url:            {result['source_url']}")
+  else:
+    print("source:         unavailable")
+  if result.get("source_text"):
+    text = result["source_text"]
+    print(text, end="" if text.endswith("\n") else "\n")
+  for dep in result.get("internal_deps", ()):
+    dep_loc = dep.get("source_location")
+    print(f"dep:            {dep['symbol_id']} "
+          f"[{dep.get('package_name') or '-'}] "
+          f"({dep_loc})")
+
+
+def _run_search(known, config, store):
+  """`search` subcommand: engine pipeline, exit 1 on refused queries."""
+  gateway = _open_gateway(config)
+  engine, _ = service.query_services(config, store, gateway)
+  try:
+    results = engine.search(known.query,
+                            limit=known.limit,
+                            rewrite=not known.no_rewrite,
+                            rerank=not known.no_rerank)
+  except LookupError as exc:
+    print(str(exc), file=sys.stderr)
+    return 1
+  except ValueError as exc:
+    print(f"invalid query: {exc}", file=sys.stderr)
+    return 2
+  _print_search_results(results, known.json)
+  return 0
+
+
+def _run_fetch_source(known, config, store):
+  """`fetch-source` subcommand: text/URL resolution, exit 1 on misses."""
+  _, fetcher = service.query_services(config, store, None)
+  try:
+    result = fetcher.fetch(known.symbol_id, include_internal_deps=known.with_deps)
+  except LookupError as exc:
+    print(str(exc), file=sys.stderr)
+    return 1
+  _print_fetch_result(result, known.json)
+  return 0
+
+
 def _build_parsers():
   parser = argparse.ArgumentParser(
       prog="ai_librarian",
@@ -222,6 +302,21 @@ def _build_parsers():
   for name in ("index", "auto-index"):
     sub = subparsers.add_parser(name)
     sub.add_argument("targets", nargs="+", help="local path or git URL")
+  search = subparsers.add_parser("search",
+                                 help="search_library: hybrid recall + LLM stages")
+  search.add_argument("query", help="natural-language query")
+  search.add_argument("--limit", type=int, default=10)
+  search.add_argument("--no-rewrite", action="store_true")
+  search.add_argument("--no-rerank", action="store_true")
+  search.add_argument("--json", action="store_true", help="machine-readable output")
+  fetch = subparsers.add_parser("fetch-source",
+                                help="fetch_symbol_source: text, URL, or neither")
+  fetch.add_argument("symbol_id")
+  fetch.add_argument("--with-deps",
+                     action="store_true",
+                     help="attach depth-1 cross-package internal deps")
+  fetch.add_argument("--json", action="store_true", help="machine-readable output")
+  subparsers.add_parser("mcp", help="serve the MCP stdio server")
   return parser
 
 
@@ -233,6 +328,13 @@ def main(argv=None):
                 log_mod_levels=known.log_mod_levels)
   config = load_config(environ=os.environ, overrides={}, path=known.config)
   store = _open_store(config)
+  if known.command == "mcp":
+    # The MCP server opens and closes its own store; serve blocks until
+    # the client disconnects, so hand over after releasing ours.
+    store.close()
+    from ai_librarian.mcp.server import serve
+    serve(config)
+    return 0
   tally = FailureTally()
   try:
     if known.command == "index":
@@ -240,6 +342,10 @@ def main(argv=None):
         _index_one(target, config, store, tally)
     elif known.command == "auto-index":
       _run_auto_index(known, config, store, tally)
+    elif known.command == "search":
+      return _run_search(known, config, store)
+    elif known.command == "fetch-source":
+      return _run_fetch_source(known, config, store)
   finally:
     store.close()
   return tally.exit_code()
