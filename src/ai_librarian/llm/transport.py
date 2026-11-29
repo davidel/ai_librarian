@@ -4,10 +4,13 @@ The transport is the *only* component that talks to an endpoint:
 `OpenAITransport` is the production implementation (any
 OpenAI-compatible endpoint); tests use the offline `FakeLLM` double
 from `tests/python/conftest.py`. The transport API is deliberately
-narrow: `chat()` for text/JSON generation and `embed()` for vectors.
+narrow: `chat()` for text/JSON generation, `chat_with_tools()` for
+single tool-calling rounds (the gateway owns the loop), and `embed()`
+for vectors.
 """
 
 import hashlib
+import json
 
 __all__ = [
     "TransportError",
@@ -30,6 +33,18 @@ class LLMTransport:
            temperature=None,
            max_tokens=None,
            json_mode=False):
+    raise NotImplementedError
+
+  def chat_with_tools(self, messages, tools, temperature=None, max_tokens=None):
+    """One tool-calling round in OpenAI wire format.
+
+    `messages` are OpenAI-format dicts (`role`/`content`, plus
+    assistant `tool_calls` and `role=tool` results mid-loop); `tools`
+    are OpenAI tool specs. Returns
+    `{"content": str|None, "tool_calls": [{"id": str, "name": str,
+    "arguments": str}]}` with arguments left as the raw JSON string —
+    parsing and corrective feedback are gateway policy, not transport.
+    """
     raise NotImplementedError
 
   def embed(self, text):
@@ -102,6 +117,29 @@ class OpenAITransport(LLMTransport):
       raise TransportError(str(exc)) from exc
     return (response.choices[0].message.content or "")
 
+  def chat_with_tools(self, messages, tools, temperature=None, max_tokens=None):
+    kwargs = {}
+    if temperature is not None:
+      kwargs["temperature"] = temperature
+    if max_tokens is not None:
+      kwargs["max_tokens"] = max_tokens
+    try:
+      response = self._client.chat.completions.create(model=self._model,
+                                                      messages=messages,
+                                                      tools=tools,
+                                                      **kwargs)
+    except Exception as exc:  # openai emits many exception types
+      raise TransportError(str(exc)) from exc
+    message = response.choices[0].message
+    calls = []
+    for call in (message.tool_calls or []):
+      calls.append({
+          "id": call.id,
+          "name": call.function.name,
+          "arguments": call.function.arguments or "",
+      })
+    return {"content": message.content, "tool_calls": calls}
+
   def embed(self, text):
     try:
       response = self._client.embeddings.create(model=self._model, input=text)
@@ -114,7 +152,10 @@ class FakeLLM(LLMTransport):
   """Scripted offline double for tests.
 
   - `queue(profile_name, payload)` scripts chat responses (or
-    `TransportError` instances to exercise retries on purpose).
+    `TransportError` instances to exercise retries on purpose). A
+    plain string is a text answer; a dict scripts a `chat_with_tools`
+    round (`content`, `tool_calls` list of
+    `{"id", "name", "arguments"}`).
   - `queue_error(profile_name, error)` scripts transport failures.
   - `embed()` is deterministic: `sha256(text)` mapped into a fixed
     dimension — identical text yields identical vectors.
@@ -153,6 +194,33 @@ class FakeLLM(LLMTransport):
            json_mode=False):
     # Log first, then serve from the scripted queue.
     self.invocations.append((self._model, hash(prompt) & 0xFFFF))
+    item = self._next_scripted()
+    if isinstance(item, str):
+      return item
+    # chat() serves text/JSON only: a scripted tool round here is a
+    # test bug and must be loud, not silently coerced.
+    raise TransportError(f"chat() got a scripted tool round for model {self._model!r};"
+                         " use chat_with_tools() or queue a string")
+
+  def chat_with_tools(self, messages, tools, temperature=None, max_tokens=None):
+    self.invocations.append(
+        (self._model, hash(json.dumps(messages, sort_keys=True, default=str)) & 0xFFFF))
+    item = self._next_scripted()
+    if isinstance(item, str):
+      # A plain string scripts a final text answer (no tool calls);
+      # the same queue serves both call paths.
+      return {"content": item, "tool_calls": []}
+    if isinstance(item, dict):
+      content = item.get("content")
+      calls = item.get("tool_calls", [])
+      if content is None and not calls:
+        raise TransportError(f"scripted tool round needs 'content' or 'tool_calls'"
+                             f" for model {self._model!r}")
+      return {"content": content, "tool_calls": list(calls)}
+    raise TransportError(
+        f"scripted payload must be str or dict for model {self._model!r}")
+
+  def _next_scripted(self):
     queue = self._queues.setdefault(self._model, [])
     if not queue:
       # Unscripted calls are loud: a silent canned response

@@ -229,6 +229,104 @@ class LLMGateway:
         f"structured output failed after {JSON_RETRY_LIMIT} attempts for profile {self._profile.name!r}: {last_error}"
     )
 
+  def chat_with_tools(self,
+                      messages,
+                      tools,
+                      execute,
+                      temperature=None,
+                      max_tokens=None,
+                      max_rounds=4):
+    """Bounded tool-calling loop over the model stack.
+
+    `messages` start as OpenAI-format chat history; `tools` are OpenAI
+    tool specs; `execute(name, arguments_dict)` runs one tool call and
+    must return a JSON-serializable value. Per round: one stack entry
+    is picked (rate limit + concurrency + cool-off rotation, mirroring
+    `embed`); a text-only answer ends the loop; tool calls are
+    executed and their results appended as `role=tool` messages.
+    Malformed argument JSON and executor exceptions are fed back to
+    the model as corrective tool messages — never crashes. After
+    `max_rounds` model turns the loop degrades: `content` is None.
+    Raises `GatewayError` only when every stack entry fails (callers
+    degrade like any other LLM stage).
+    """
+    invocations = []
+    rounds_used = 0
+    for _round in range(max_rounds):
+      answer = None
+      last_error = None
+      for start in range(len(self._entries)):
+        index = self._pick_entry(start)
+        if index is None:
+          continue
+        entry = self._entries[index]
+        try:
+          entry.rate_limiter.acquire()
+          with self._concurrency:
+            answer = entry.transport.chat_with_tools(
+                messages,
+                tools,
+                temperature=(self._profile.temperature
+                             if temperature is None else temperature),
+                max_tokens=(self._profile.max_tokens
+                            if max_tokens is None else max_tokens),
+            )
+          break
+        except TransportError as exc:
+          last_error = exc
+          self._cool_off(index)
+      if answer is None:
+        raise GatewayError(
+            f"all model stack entries failed for profile {self._profile.name!r}: {last_error}"
+        )
+      rounds_used += 1
+      calls = answer["tool_calls"]
+      if not calls:
+        return {
+            "content": answer["content"],
+            "rounds_used": rounds_used,
+            "tool_invocations": invocations,
+        }
+      messages = messages + [{
+          "role":
+              "assistant",
+          "content":
+              answer["content"],
+          "tool_calls": [{
+              "id": call["id"],
+              "type": "function",
+              "function": {
+                  "name": call["name"],
+                  "arguments": call["arguments"]
+              },
+          } for call in calls],
+      }]
+      for call in calls:
+        invocations.append({
+            "id": call["id"],
+            "name": call["name"],
+            "arguments": call["arguments"],
+        })
+        try:
+          arguments = json.loads(call["arguments"] or "{}")
+        except ValueError as exc:
+          feedback = f"Invalid JSON arguments ({exc}). Re-issue the call with valid JSON."
+        else:
+          try:
+            feedback = json.dumps(execute(call["name"], arguments))
+          except Exception as exc:
+            feedback = f"error: {exc!r}"
+        messages = messages + [{
+            "role": "tool",
+            "tool_call_id": call["id"],
+            "content": feedback,
+        }]
+    return {
+        "content": None,
+        "rounds_used": rounds_used,
+        "tool_invocations": invocations,
+    }
+
   def embed(self, text):
     """Embed via the first usable stack entry (rotation + cool-off)."""
     last_error = None
