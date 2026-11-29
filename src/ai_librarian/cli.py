@@ -21,6 +21,7 @@ import logging
 import os
 import sys
 
+from ai_librarian import service
 from ai_librarian.config import load_config
 from ai_librarian.indexer.install_spec import generate_install_spec
 from ai_librarian.indexer.pipeline import (
@@ -33,28 +34,16 @@ from ai_librarian.indexer.source_loader import (
     cleanup_loaded_source,
     load_source,
 )
-from ai_librarian.llm.gateway import LLMGateway
 from ai_librarian.logging_setup import FailureTally, setup_logging
 
 _LOG = logging.getLogger("ai_librarian.cli")
 
-
-def _open_store(config):
-  """Open the index store with the profile's embedding dimension.
-
-  The vec0 table width must match the transports' output; the profile
-  dimension is the configured truth the pipeline probe enforces.
-  """
-  from ai_librarian.storage.base import open_index_store
-  try:
-    dimension = config.llm_profile("indexer_llm").embedding_dimension
-  except Exception:  # no indexer profile configured: store-only use
-    dimension = None
-  return open_index_store(config.index_store_uri, embedding_dimension=dimension)
-
-
-def _open_gateway(config):
-  return LLMGateway(config.llm_profile("indexer_llm"))
+# Component construction lives in `ai_librarian.service` so the MCP
+# server and query subcommands share one wiring; these module-level
+# aliases keep the historical CLI helper names (and their test
+# monkeypatch targets) working.
+_open_store = service.open_store
+_open_gateway = service.open_gateway
 
 
 def _replace_install_spec(package, install_spec):

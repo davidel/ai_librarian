@@ -1,0 +1,148 @@
+"""MCP stdio server: `search_library` + `fetch_symbol_source` (4.4).
+
+Exposes the two Phase-4 query operations as MCP tools over the stdio
+transport — the transport every MCP client launches by default and the
+only one in v1 scope (no Streamable HTTP, no SSE). The tool surface is
+deliberately exactly two entries so an agent either discovers existing
+functionality (`search_library`) or reads what it found
+(`fetch_symbol_source`); both return the engine's plain dicts, which
+the SDK serializes as structured content.
+
+The `mcp` package is an optional extra: importing this module never
+requires it, and `build_server` raises a loud, actionable ImportError
+when the extra is missing. All logging stays on stderr — stdout is
+reserved for the JSON-RPC protocol once `serve` runs.
+"""
+
+import logging
+
+from ai_librarian import service
+
+_LOG = logging.getLogger("ai_librarian.mcp")
+
+_SERVER_NAME = "ai-librarian"
+_SERVER_INSTRUCTIONS = (
+    "Before writing new utility code, search the indexed library with "
+    "search_library; take the top result's symbol_id and pass it to "
+    "fetch_symbol_source to read the real implementation (signature, "
+    "docstring, source lines) before reimplementing anything. Prefer "
+    "indexing a package with `ai-librarian index` first if the library "
+    "you need is not present.")
+
+
+def search_library_tool(engine, query, limit=10, rewrite=True, rerank=True):
+  """MCP `search_library`: hybrid recall + RRF + optional LLM stages.
+
+  Returns the engine's agent-lean dicts (no source text — use
+  `fetch_symbol_source` for that). An empty index raises `LookupError`,
+  which surfaces as a tool error telling the caller to index first.
+  """
+  try:
+    return engine.search(query, limit=limit, rewrite=rewrite, rerank=rerank)
+  except LookupError as exc:
+    raise _tool_error(str(exc)) from exc
+
+
+def fetch_symbol_source_tool(fetcher, symbol_id, include_internal_deps=False):
+  """MCP `fetch_symbol_source`: text-or-URL source for one symbol.
+
+  Returns the fetcher's dict (source_text, source_url, source_location,
+  and — when requested — depth-1 cross-package internal deps). Unknown
+  ids raise `LookupError`; malformed ones `ValueError`; both surface as
+  tool errors.
+  """
+  try:
+    return fetcher.fetch(symbol_id, include_internal_deps=include_internal_deps)
+  except (LookupError, ValueError) as exc:
+    raise _tool_error(str(exc)) from exc
+
+
+def _tool_error(message):
+  """ToolError for a refused request (never crashes the server loop)."""
+  from mcp.server.mcpserver.exceptions import ToolError
+  return ToolError(message)
+
+
+def build_server(config, store, gateway):
+  """Assemble the MCPServer with exactly the two v1 tools.
+
+  Imports `mcp` lazily so the package imports clean without the extra;
+  a missing install raises an ImportError that names the remedy. The
+  engine/fetcher pair is built once here and captured by the tool
+  closures, sharing the caller's store and gateway. Style note: the two
+  registered inner functions are the only annotated functions in the
+  package — the SDK derives each tool's JSON schema from the
+  annotations, and unannotated parameters are advertised as strings.
+  """
+  try:
+    from mcp.server.mcpserver import MCPServer
+  except ImportError as exc:
+    raise ImportError("the MCP server requires the optional 'mcp' extra; install it "
+                      "with: pip install 'ai-librarian[mcp]'") from exc
+  engine, fetcher = service.query_services(config, store, gateway)
+  server = MCPServer(
+      name=_SERVER_NAME,
+      instructions=_SERVER_INSTRUCTIONS,
+  )
+
+  @server.tool(
+      name="search_library",
+      description="Search the indexed library for symbols matching a "
+      "natural-language query. Returns ranked results with symbol ids, "
+      "signatures and summaries (no source text; fetch it with "
+      "fetch_symbol_source).",
+  )
+  def search_library(query: str,
+                     limit: int = 10,
+                     rewrite: bool = True,
+                     rerank: bool = True):
+    return search_library_tool(engine,
+                               query,
+                               limit=limit,
+                               rewrite=rewrite,
+                               rerank=rerank)
+
+  @server.tool(
+      name="fetch_symbol_source",
+      description="Fetch the full source of one symbol by its symbol_id "
+      "(as returned by search_library): local text when the package lives "
+      "under a configured source root, otherwise a permanent viewer URL. "
+      "Set include_internal_deps to also pull direct callees that live in "
+      "other packages.",
+  )
+  def fetch_symbol_source(symbol_id: str, include_internal_deps: bool = False):
+    return fetch_symbol_source_tool(fetcher,
+                                    symbol_id,
+                                    include_internal_deps=include_internal_deps)
+
+  return server
+
+
+def serve(config):
+  """Run the stdio server until the client disconnects.
+
+  Opens the store, serves on stdio (blocking), and always closes the
+  store afterwards. Callers get no return value; errors propagate.
+  """
+  store = service.open_store(config)
+  try:
+    gateway = service.open_gateway(config)
+    server = build_server(config, store, gateway)
+    _LOG.info("ai-librarian MCP server listening on stdio")
+    server.run(transport="stdio")
+  finally:
+    store.close()
+
+
+def main():
+  """Console entrypoint (`ai-librarian-mcp`): logging + serve loop."""
+  from ai_librarian.logging_setup import setup_logging
+  setup_logging(log_level="info")
+  config = service.discover_config()
+  serve(config)
+  return 0
+
+
+if __name__ == "__main__":
+  import sys
+  sys.exit(main())
