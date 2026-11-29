@@ -468,8 +468,10 @@ def test_resolvable_external_keeps_old_verdict(store, tmp_path):
   assert verdicts["python:prov"] == [IMPORT_EXTERNAL, "prov"]
 
 
-def test_fail_fast_now_lists_both_kinds(store, tmp_path):
-  """Mixed package: resolvable + unresolvable both fail the run (6.5)."""
+def test_mixed_package_fails_resolvable_first(store, tmp_path):
+  """Deps-first invariant: a package with both kinds fails on the
+  resolvable ones (provider must be indexed first). Only when every
+  remaining external is unresolvable does the websearch lane apply."""
   _write(os.path.join(str(tmp_path), "prov"), "prov.py", "def g():\n"
          "  return 1\n")
   workspace = os.path.join(str(tmp_path), "mixed")
@@ -487,7 +489,7 @@ def test_fail_fast_now_lists_both_kinds(store, tmp_path):
                   source_lookup_paths=[str(tmp_path)]).run()
   message = str(exc_info.value)
   assert "prov" in message
-  assert "ghostlib" in message
+  assert "ghostlib" not in message
   # Zero LLM spend on a doomed run — the pre-scan invariant.
   assert transport.invocations == []
 

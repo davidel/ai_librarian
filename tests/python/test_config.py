@@ -1,5 +1,7 @@
 """Tests for multi-profile configuration."""
 
+import logging
+
 import pytest
 
 from ai_librarian.config import ConfigError, load_config
@@ -106,3 +108,140 @@ def test_unknown_profile_is_loud():
   config = load_config(environ={})
   with pytest.raises(ConfigError):
     config.llm_profile("rerank_llm")
+
+
+# --------------------------------------------------------- [websearch] ----
+
+
+def test_websearch_defaults_are_keyless_and_usable():
+  """Default chain = the two keyless backends; default config never errors."""
+  config = load_config(environ={})
+  settings = config.websearch
+  assert settings["policy"] == "fallback"
+  assert settings["backends"] == ["duckduckgo", "yahoo"]
+  assert settings["backend_keys"] == {}
+  assert settings["brightdata_zone"] == ""
+  assert settings["searxng_url"] == ""
+  assert settings["max_results"] == 5
+  assert settings["fetch_max_chars"] == 24000
+  assert settings["timeout_s"] == 10.0
+  assert settings["max_unknown_apis"] == 8
+
+
+def test_websearch_env_keys_resolve_into_backend_keys():
+  config = load_config(environ={
+      "TAVILY_API_KEY": "tvly-1",
+      "BRAVE_API_KEY": "brv-1",
+      "GOOGLE_API_KEY": "g-1",
+      "GOOGLE_CSE_ID": "cx-1",
+      "SERPER_API_KEY": "sp-1",
+      "SERPAPI_API_KEY": "sa-1",
+      "BRIGHTDATA_API_KEY": "bd-1",
+      "BRIGHTDATA_ZONE": "zone-a",
+  },
+                       overrides={
+                           "websearch": {
+                               "backends": [
+                                   "tavily", "brave", "google", "serper", "serpapi",
+                                   "brightdata"
+                               ]
+                           }
+                       })
+  settings = config.websearch
+  assert settings["backends"] == [
+      "tavily", "brave", "google", "serper", "serpapi", "brightdata"
+  ]
+  assert settings["backend_keys"] == {
+      "tavily": "tvly-1",
+      "brave": "brv-1",
+      "google": "g-1",
+      "google_cse_id": "cx-1",
+      "serper": "sp-1",
+      "serpapi": "sa-1",
+      "brightdata": "bd-1",
+  }
+  assert settings["brightdata_zone"] == "zone-a"
+
+
+def test_websearch_keyed_backend_without_key_is_dropped_with_warning(caplog):
+  """A listed backend whose key is unset is an intention, not an error."""
+  # CLI tests earlier in the session leave the root logger at ERROR, which
+  # would suppress the warning before pytest's handler sees it.
+  caplog.set_level(logging.WARNING)
+  config = load_config(
+      environ={},
+      overrides={"websearch": {
+          "backends": ["tavily", "duckduckgo", "brave"]
+      }})
+  assert config.websearch["backends"] == ["duckduckgo"]
+  assert any("tavily" in record.message and "TAVILY_API_KEY" in record.message
+             for record in caplog.records)
+
+
+def test_websearch_google_without_cse_id_is_loud():
+  with pytest.raises(ConfigError, match="GOOGLE_CSE_ID"):
+    load_config(environ={"GOOGLE_API_KEY": "g-1"},
+                overrides={"websearch": {
+                    "backends": ["google"]
+                }})
+
+
+def test_websearch_searxng_requires_url():
+  with pytest.raises(ConfigError, match="searxng_url"):
+    load_config(environ={}, overrides={"websearch": {"backends": ["searxng"]}})
+  ok = load_config(environ={},
+                   overrides={
+                       "websearch": {
+                           "backends": ["searxng"],
+                           "searxng_url": "http://localhost:8888"
+                       }
+                   })
+  assert ok.websearch["backends"] == ["searxng"]
+  assert ok.websearch["searxng_url"] == "http://localhost:8888"
+
+
+def test_websearch_unknown_backend_and_unknown_field_are_loud():
+  with pytest.raises(ConfigError, match="nosuch"):
+    load_config(environ={}, overrides={"websearch": {"backends": ["nosuch"]}})
+  with pytest.raises(ConfigError, match="bogus_field"):
+    load_config(environ={}, overrides={"websearch": {"bogus_field": 1}})
+
+
+def test_websearch_invalid_policy_is_loud():
+  with pytest.raises(ConfigError, match="policy"):
+    load_config(environ={}, overrides={"websearch": {"policy": "sometimes"}})
+
+
+def test_websearch_all_keys_missing_is_loud():
+  with pytest.raises(ConfigError, match="no usable backend"):
+    load_config(environ={}, overrides={"websearch": {"backends": ["tavily"]}})
+
+
+def test_websearch_numeric_fields_coerce():
+  config = load_config(environ={},
+                       overrides={
+                           "websearch": {
+                               "max_results": "7",
+                               "fetch_max_chars": "1000",
+                               "timeout_s": "2.5",
+                               "max_unknown_apis": "3",
+                           }
+                       })
+  settings = config.websearch
+  assert settings["max_results"] == 7
+  assert settings["fetch_max_chars"] == 1000
+  assert settings["timeout_s"] == 2.5
+  assert settings["max_unknown_apis"] == 3
+
+
+def test_websearch_zone_config_value_used_when_env_unset():
+  config = load_config(environ={},
+                       overrides={"websearch": {
+                           "brightdata_zone": "from-config"
+                       }})
+  assert config.websearch["brightdata_zone"] == "from-config"
+  config = load_config(environ={"BRIGHTDATA_ZONE": "from-env"},
+                       overrides={"websearch": {
+                           "brightdata_zone": "from-config"
+                       }})
+  assert config.websearch["brightdata_zone"] == "from-env"

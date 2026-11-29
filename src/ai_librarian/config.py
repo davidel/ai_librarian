@@ -10,6 +10,7 @@ strings; numeric/boolean fields are coerced at materialization time.
 """
 
 import copy
+import logging
 import os
 from collections import namedtuple
 
@@ -53,6 +54,7 @@ TOP_LEVEL_FIELDS = (
     "snapshot_cache",
     "lookup_paths",
     "auto_index_max_packages",
+    "websearch",
 )
 
 DEFAULTS = {
@@ -75,6 +77,29 @@ DEFAULTS = {
         "package": "auto"
     },
     "auto_index_max_packages": 5,
+    "websearch": {
+        # "fallback": index locally when possible, else websearch the
+        # actually-used APIs of unresolvable externals (policy lane);
+        # "never": fail fast like today, zero web I/O.
+        "policy": "fallback",
+        # Backend chain, first-with-results. Defaults to the keyless
+        # backends only: keyed backends are opt-in (add them once their
+        # environment keys exist) and must never make default config
+        # error. SearXNG needs an instance URL, so it is opt-in too.
+        "backends": [
+            "duckduckgo",
+            "yahoo",
+        ],
+        # SearXNG instance URL; required only when "searxng" is listed.
+        "searxng_url": "",
+        "max_results": 5,
+        "fetch_max_chars": 24000,
+        "timeout_s": 10.0,
+        # Distinct used APIs of one unknown module above which the
+        # package looks like a library in use and is queued for a full
+        # reindex instead of API-level websearch.
+        "max_unknown_apis": 8,
+    },
 }
 
 
@@ -255,6 +280,17 @@ class Config:
     self.snapshot_cache = True
     self.lookup_paths = {"symbol": "auto", "package": "auto"}
     self.auto_index_max_packages = 5
+    self.websearch = {
+        "policy": DEFAULTS["websearch"]["policy"],
+        "backends": list(DEFAULTS["websearch"]["backends"]),
+        "backend_keys": {},
+        "brightdata_zone": "",
+        "searxng_url": "",
+        "max_results": DEFAULTS["websearch"]["max_results"],
+        "fetch_max_chars": DEFAULTS["websearch"]["fetch_max_chars"],
+        "timeout_s": DEFAULTS["websearch"]["timeout_s"],
+        "max_unknown_apis": DEFAULTS["websearch"]["max_unknown_apis"],
+    }
 
   def llm_profile(self, name):
     profile = self.profiles.get(name)
@@ -471,7 +507,137 @@ def _materialize(raw, environ):
     config.lookup_paths[key] = value
   config.auto_index_max_packages = _as_int(raw.get("auto_index_max_packages", 5),
                                            "auto_index_max_packages")
+  _materialize_websearch(raw.get("websearch") or {}, config, environ)
   return config
+
+
+#: Websearch backends that authenticate through a named environment
+#: variable instead of the config file (secrets never live in TOML).
+_BACKEND_KEY_ENV = {
+    "tavily": "TAVILY_API_KEY",
+    "brave": "BRAVE_API_KEY",
+    "google": "GOOGLE_API_KEY",
+    "serper": "SERPER_API_KEY",
+    "serpapi": "SERPAPI_API_KEY",
+    "brightdata": "BRIGHTDATA_API_KEY",
+}
+
+
+def _materialize_websearch(raw_websearch, config, environ):
+  """Resolve the [websearch] table onto the Config instance.
+
+  Backends are validated as a list of known names (case-insensitive,
+  deduplicated, first occurrence wins). Keyed backends whose
+  environment variable is unset are dropped from the chain with a
+  warning — a listed backend is an intention, not an error.
+  """
+  unknown = set(raw_websearch) - {
+      "policy",
+      "backends",
+      "searxng_url",
+      "brightdata_zone",
+      "max_results",
+      "fetch_max_chars",
+      "timeout_s",
+      "max_unknown_apis",
+  }
+  if unknown:
+    raise ConfigError(f"unknown websearch fields: {sorted(unknown)!r} "
+                      "(allowed: ['backends', 'brightdata_zone', 'fetch_max_chars', "
+                      "'max_results', 'max_unknown_apis', 'policy', 'searxng_url', "
+                      "'timeout_s'])")
+  policy = _as_str(raw_websearch.get("policy", "fallback"), "websearch.policy")
+  if policy not in ("fallback", "never"):
+    raise ConfigError("websearch.policy must be 'fallback' or 'never', "
+                      f"got {policy!r}")
+  backends_raw = raw_websearch.get("backends", DEFAULTS["websearch"]["backends"])
+  if not isinstance(backends_raw, list) or not all(
+      isinstance(name, str) for name in backends_raw):
+    raise ConfigError("websearch.backends must be a list of strings")
+  known_backends = {
+      "tavily",
+      "brave",
+      "google",
+      "serper",
+      "serpapi",
+      "brightdata",
+      "searxng",
+      "duckduckgo",
+      "yahoo",
+  }
+  resolved = []
+  seen = set()
+  missing_keys = []
+  backend_keys = {}
+  for name in backends_raw:
+    backend_name = name.lower()
+    if backend_name not in known_backends:
+      raise ConfigError(f"websearch.backends entry {name!r} is not a known backend "
+                        f"(known: {sorted(known_backends)!r})")
+    if backend_name in seen:
+      continue
+    seen.add(backend_name)
+    key_env = _BACKEND_KEY_ENV.get(backend_name)
+    if key_env and not environ.get(key_env):
+      missing_keys.append(f"{backend_name} (env {key_env})")
+      continue
+    resolved.append(backend_name)
+    if key_env:
+      backend_keys[backend_name] = environ[key_env]
+  # Google Programmable Search needs its engine id alongside the key.
+  if "google" in resolved:
+    cse_id = environ.get("GOOGLE_CSE_ID")
+    if not cse_id:
+      raise ConfigError("GOOGLE_CSE_ID must be set when 'google' is in "
+                        "websearch.backends")
+    backend_keys["google_cse_id"] = cse_id
+  if not resolved:
+    raise ConfigError("websearch.backends resolved to no usable backend "
+                      f"(missing keys: {missing_keys})")
+  if "searxng" in resolved and not _as_str(raw_websearch.get("searxng_url", ""),
+                                           "websearch.searxng_url"):
+    raise ConfigError("websearch.searxng_url is required when "
+                      "'searxng' is in websearch.backends")
+  config.websearch = {
+      "policy":
+          policy,
+      "backends":
+          resolved,
+      # Resolved API keys (values, not env names) so consumers never
+      # re-read the environment; Google carries its engine id here too.
+      "backend_keys":
+          dict(backend_keys),
+      # Bright Data needs a zone name alongside its key; empty when
+      # unset (brightdata construction then fails loudly later, only
+      # if actually reached in the chain). Env wins over the config
+      # value, matching how every other secret resolves.
+      "brightdata_zone":
+          environ.get("BRIGHTDATA_ZONE") or _as_str(
+              raw_websearch.get("brightdata_zone", ""), "websearch.brightdata_zone"),
+      "searxng_url":
+          _as_str(raw_websearch.get("searxng_url", ""), "websearch.searxng_url"),
+      "max_results":
+          _as_int(
+              raw_websearch.get("max_results", DEFAULTS["websearch"]["max_results"]),
+              "websearch.max_results"),
+      "fetch_max_chars":
+          _as_int(
+              raw_websearch.get("fetch_max_chars",
+                                DEFAULTS["websearch"]["fetch_max_chars"]),
+              "websearch.fetch_max_chars"),
+      "timeout_s":
+          _as_float(raw_websearch.get("timeout_s", DEFAULTS["websearch"]["timeout_s"]),
+                    "websearch.timeout_s"),
+      "max_unknown_apis":
+          _as_int(
+              raw_websearch.get("max_unknown_apis",
+                                DEFAULTS["websearch"]["max_unknown_apis"]),
+              "websearch.max_unknown_apis"),
+  }
+  if missing_keys:
+    logging.getLogger("ai_librarian.config").warning(
+        "websearch backends dropped for missing API keys: %s", ", ".join(missing_keys))
+  return config.websearch
 
 
 def load_config(path=None, environ=None, overrides=None):

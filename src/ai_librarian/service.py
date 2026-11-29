@@ -13,6 +13,20 @@ import os
 
 from ai_librarian.config import load_config
 from ai_librarian.llm.gateway import LLMGateway
+from ai_librarian.websearch.fetch import fetch_url
+from ai_librarian.websearch.http import RequestsHttp
+from ai_librarian.websearch.search import (
+    BraveSearch,
+    BrightDataSearch,
+    DuckDuckGoSearch,
+    GoogleCustomSearch,
+    SearxngSearch,
+    SerpApiSearch,
+    SerperSearch,
+    TavilySearch,
+    WebSearch,
+    YahooSearch,
+)
 
 _CONFIG_ENV_VAR = "AI_LIBRARIAN_CONFIG"
 
@@ -73,3 +87,51 @@ def query_services(config, store, gateway):
       match_policy=config.lookup_paths["symbol"],
   )
   return engine, fetcher
+
+
+def websearch_services(config):
+  """Build the indexing-time websearch toolset from config (6.6).
+
+  Returns `(None, None)` when `websearch.policy == "never"` — callers
+  treat that exactly like today's fail-fast path. Otherwise constructs
+  the configured backend chain over one shared `RequestsHttp` transport
+  and binds `fetch_url` to the configured character budget; the pair
+  `(WebSearch, fetch_closure)` is what the pipeline's websearch lane
+  consumes. All validation (policy value, backend names, key presence,
+  SearXNG URL) happens at `load_config` materialization time; this
+  constructor is pure assembly.
+  """
+  settings = config.websearch
+  if settings["policy"] == "never":
+    return None, None
+  http = RequestsHttp(timeout_s=settings["timeout_s"])
+  keys = settings["backend_keys"]
+  constructors = {
+      "tavily":
+          lambda: TavilySearch(http, keys["tavily"]),
+      "brave":
+          lambda: BraveSearch(http, keys["brave"]),
+      "google":
+          lambda: GoogleCustomSearch(http, keys["google"], keys["google_cse_id"]),
+      "serper":
+          lambda: SerperSearch(http, keys["serper"]),
+      "serpapi":
+          lambda: SerpApiSearch(http, keys["serpapi"]),
+      "brightdata":
+          lambda: BrightDataSearch(http, keys["brightdata"], settings["brightdata_zone"]
+                                  ),
+      "searxng":
+          lambda: SearxngSearch(http, settings["searxng_url"]),
+      "duckduckgo":
+          lambda: DuckDuckGoSearch(http),
+      "yahoo":
+          lambda: YahooSearch(http),
+  }
+  backends = [constructors[name]() for name in settings["backends"]]
+  searcher = WebSearch(backends)
+  max_chars = settings["fetch_max_chars"]
+
+  def fetch(url):
+    return fetch_url(http, url, max_chars=max_chars)
+
+  return searcher, fetch

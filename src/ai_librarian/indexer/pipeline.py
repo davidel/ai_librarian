@@ -248,17 +248,30 @@ class IndexPipeline:
                package,
                workspace,
                max_workers=4,
-               source_lookup_paths=()):
+               source_lookup_paths=(),
+               websearch_config=None,
+               web_searcher=None,
+               fetch_url_fn=None):
     self._store = store
     self._gateway = gateway
     self._package = package
     self._workspace = workspace
     self._max_workers = max(1, int(max_workers))
     self._source_lookup_paths = list(source_lookup_paths or ())
+    self._websearch_config = websearch_config
+    self._web_searcher = web_searcher
+    self._fetch_url_fn = fetch_url_fn
     self._file_texts = {}
     self._summaries = {}
     self._graph_symbols = {}
     self._usage = {}
+    #: per-unresolvable-root lane decision, filled by the gate stage.
+    self._websearch_lanes = {}
+    #: root -> digest, seeded from the persisted side record at run
+    #: start (re-index skips re-search) and extended by the lane.
+    self._websearch_findings = {}
+    #: run tally input: websearch calls issued by the lane.
+    self.websearch_calls = 0
 
   # ------------------------------------------------------------------
   # Public entry
@@ -268,6 +281,9 @@ class IndexPipeline:
     """Index the package; returns a stats dict for logging/tests."""
     parse_results = self._parse_stage()
     gate = self._gate_stage(parse_results)
+    self._websearch_findings = (self._store.get(
+        "symbol", f"pkg:{self._package.package_id}:websearch_findings") or {})
+    self._websearch_stage()
     graph = self._graph_stage(parse_results)
     stats = self._summarize_stage(parse_results, graph)
     removed = self._gc_stage(graph)
@@ -292,6 +308,10 @@ class IndexPipeline:
         # 6.5: per-import-root usage surface (distinct APIs / call sites
         # / consumer symbols), computed pre-gate from the parse alone.
         "usage_surface": self._usage,
+        # 6.6: lane decisions + web I/O spent this run.
+        "websearch_lanes": dict(self._websearch_lanes),
+        "websearch_calls": self.websearch_calls,
+        "websearch_findings": dict(self._websearch_findings),
     })
     _LOG.info("indexed %s: %s symbols, %s llm calls, %s fresh skips",
               self._package.package_id, stats["symbols"], stats["llm_calls"],
@@ -392,23 +412,126 @@ class IndexPipeline:
       self._store.set("symbol", f"pkg:{package.package_id}:imports", {
           raw: list(verdict) for raw, verdict in gate.mapping.items()
       })
-    if externals or unresolvables:
-      # Resolvable externals keep today's deps-first invariant: their
-      # providers must be indexed before this consumer. Unresolvable
-      # ones are surfaced in the same error (the websearch lane, next
-      # phase, will gate them on the [websearch] policy setting) while
-      # their verdicts are already persisted for that lane to read.
-      detail = []
-      if externals:
-        detail.append(f"index the providing packages first or extend the "
-                      f"known-ecosystem registry: {externals}")
-      if unresolvables:
-        detail.append(f"no local source found under the lookup paths "
-                      f"(websearch-lane candidates): {unresolvables}")
+    if externals:
+      # Resolvable externals always fail first (deps-first invariant):
+      # their providers must be indexed before this consumer. Under
+      # policy=fallback, packages whose externals are ALL unresolvable
+      # may proceed through the websearch lane.
       raise MissingDependenciesError(
-          f"unresolved external dependencies in {package.package_id}: " +
-          "; ".join(detail))
+          f"unresolved external dependencies in {package.package_id}: "
+          f"{externals} — index the providing packages first or extend the "
+          "known-ecosystem registry")
+    if unresolvables:
+      policy = self._websearch_policy()
+      if policy == "never":
+        raise MissingDependenciesError(
+            f"unresolvable external dependencies in {package.package_id} "
+            f"(no local source, websearch policy=never): {unresolvables}")
+      # policy=fallback: proceed into the websearch lane. The per-module
+      # lane decision is computed now — the usage surface (pure AST
+      # join, already done) drives it: few distinct used APIs ->
+      # websearch those APIs; heavy usage -> queued for a full reindex
+      # when its source becomes locatable.
+      lanes = {}
+      for _rel, raw in unresolvables:
+        root = raw.split(".")[0]
+        lanes[root] = self._lane_for_root(root)
+      self._websearch_lanes = lanes
     return gate
+
+  # ------------------------------------------------------------------
+  # Stage 2b: websearch lane (policy=fallback only)
+  # ------------------------------------------------------------------
+
+  def _websearch_stage(self):
+    """Describe unresolvable externals from the web (6.6).
+
+    For every root the gate sent to the websearch lane: reuse persisted
+    findings when present (re-index skips re-search), else issue one
+    search per root and fetch the top documentation hit, persisting the
+    digest as the `pkg:{id}:websearch_findings` side record. Every
+    failure degrades to a warned skip — the lane never fails a run;
+    network weather is not an indexing verdict.
+    """
+    for root, lane in self._websearch_lanes.items():
+      if lane != "websearch":
+        continue
+      if root in self._websearch_findings:
+        _LOG.info("websearch lane: reusing cached findings for %s", root)
+        continue
+      apis = self._usage.get(root, {}).get("apis", [])
+      query = f"{root} python library {' '.join(apis[:3])}".strip()
+      digest = self._web_search_call(root, query, apis)
+      if digest is None:
+        continue
+      self._websearch_findings[root] = digest
+      _LOG.info("websearch lane: documented %s (%s APIs)", root, len(apis))
+    self._store.set("symbol", f"pkg:{self._package.package_id}:websearch_findings",
+                    self._websearch_findings)
+    # Reindex-lane roots are reported, not searched: their package is
+    # queued for full indexing when its source becomes locatable.
+    for root, lane in self._websearch_lanes.items():
+      if lane == "reindex":
+        _LOG.warning(
+            "websearch lane: %s used beyond max_unknown_apis — queue a "
+            "full reindex of %s when its source is available", root, root)
+
+  def _web_search_call(self, root, query, apis):
+    """One search + top-hit fetch; returns the digest or None.
+
+    Degradation contract: any failure (no searcher configured, search
+    error, empty results, fetch error) logs a warning and returns None
+    — the run proceeds with lower-confidence summaries.
+    """
+    if self._web_searcher is None or self._fetch_url_fn is None:
+      _LOG.warning("websearch lane: no searcher configured; skipping %s", root)
+      return None
+    self.websearch_calls += 1
+    try:
+      results = self._web_searcher.search(query, max_results=5)
+    except Exception as error:
+      _LOG.warning("websearch lane: search failed for %s: %s", root, error)
+      return None
+    if not results:
+      _LOG.warning("websearch lane: no results for %s", root)
+      return None
+    top = results[0]
+    url = top.get("url") or ""
+    excerpt = ""
+    if url:
+      try:
+        excerpt = self._fetch_url_fn(url)[:2000]
+      except Exception as error:
+        _LOG.warning("websearch lane: fetch failed for %s (%s): %s", root, url, error)
+    return {
+        "query": query,
+        "apis": apis,
+        "title": top.get("title") or "",
+        "url": url,
+        "excerpt": excerpt,
+    }
+
+  def _websearch_policy(self):
+    """Resolved policy for this run: config value, defaulting to never."""
+    if self._websearch_config is None:
+      return "never"
+    return self._websearch_config["policy"]
+
+  def _lane_for_root(self, root):
+    """Reindex vs websearch lane for one unresolvable import root.
+
+    Heavy usage (more distinct used APIs than max_unknown_apis) means
+    the package is used as a library — websearching a handful of APIs
+    would misdescribe a whole-package dependency, so it is queued for
+    a full reindex instead.
+    """
+    if self._websearch_config is None:
+      return "fail"
+    usage = self._usage.get(root, {})
+    max_apis = self._websearch_config["max_unknown_apis"]
+    if len(usage.get("apis", [])) > max_apis:
+      return "reindex"
+    return "websearch"
 
   @staticmethod
   def _local_modules(parse_results, package):
@@ -643,6 +766,10 @@ class IndexPipeline:
   def _build_prompt(self, item, inputs):
     dep_lines = "\n".join(f"- {dep_id}: {summary or '(no summary yet)'}"
                           for dep_id, summary in inputs["dep_context"])
+    context = f"\n\nDependency summaries:\n{dep_lines or '(none)'}"
+    extra = self._web_context_for(item)
+    if extra:
+      context += extra
     blocks = [self._symbol_source_block(member) for member in item["members"]]
     if len(item["members"]) == 1:
       member = item["members"][0]
@@ -650,13 +777,48 @@ class IndexPipeline:
       return prompts.SUMMARY_PROMPT.format(
           qualified_name=symbol.qualified_name,
           signature=symbol.signature or "(none)",
-          source_context="\n\n".join(blocks) +
-          f"\n\nDependency summaries:\n{dep_lines or '(none)'}",
+          source_context="\n\n".join(blocks) + context,
       )
     return prompts.SUMMARY_CLUSTER_PROMPT.format(
         cluster_context="\n\n".join(blocks),
-        dependency_summaries=dep_lines or "(none)",
+        dependency_summaries=(dep_lines or "(none)") + extra,
     )
+
+  def _web_context_for(self, item):
+    """KNOWN usage + persisted websearch findings as prompt context.
+
+    Two context lines appended to the dependency-summaries block:
+    1. KNOWN roots with a usage surface — the model should lean on its
+       prior knowledge (``uses pandas.read_csv``), never search.
+    2. Unresolvable roots with persisted findings — the digest the
+       lane crawled for exactly this package (query/title/excerpt),
+       so summaries describe the unknown API instead of hallucinating.
+    Empty when the item touches neither.
+    """
+    members = set(item["members"])
+    known_roots = sorted(
+        root for root in self._usage if root not in self._websearch_lanes and
+        KnownEcosystemRegistry.classify(root) is EcosystemClassification.KNOWN and
+        members.intersection(self._usage[root]["symbols"]))
+    web_roots = sorted(
+        root for root in self._websearch_findings
+        if members.intersection(self._usage.get(root, {}).get("symbols", ())))
+    lines = []
+    if known_roots:
+      api_lines = "\n".join(f"- {root}: {', '.join(self._usage[root]['apis'][:8])}"
+                            for root in known_roots)
+      lines.append("\n\nWell-known dependencies in use (rely on prior "
+                   f"knowledge of these):\n{api_lines}")
+    if web_roots:
+      digest_lines = []
+      for root in web_roots:
+        digest = self._websearch_findings[root]
+        fallback = "(fetch failed; treat as unknown)"
+        digest_lines.append(f"- {root} ({digest.get('title') or 'no title'}): "
+                            f"{digest.get('excerpt') or fallback}")
+      lines.append("\n\nWeb research for unknown dependencies "
+                   f"(from {', '.join(web_roots)}):\n" + "\n".join(digest_lines))
+    return "".join(lines)
 
   def _symbol_source_block(self, symbol_id):
     symbol = self._graph_symbols[symbol_id]

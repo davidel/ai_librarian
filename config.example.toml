@@ -81,3 +81,55 @@ snapshot_cache = true
 [lookup_paths]
 symbol = "auto"
 package = "auto"
+
+# ------------------------------------------------------------- websearch ----
+# Unknown dependencies: when indexing finds EXTERNAL imports whose
+# source cannot be located under [source_lookup_paths], this section
+# decides the lane:
+#
+#   policy = "fallback"   keep indexing, describe unknown APIs from
+#                         the web (findings persisted per package;
+#                         re-index skips re-search)
+#   policy = "never"      fail fast like before, zero web I/O
+#
+# The usage surface decides per unknown module: few distinct APIs used
+# (<= max_unknown_apis) -> websearch just those APIs; heavy usage ->
+# the module looks like a library in use, queue a full reindex instead.
+
+[websearch]
+policy = "fallback"
+
+# Search chain, first-with-results. Defaults to the keyless pair
+# (duckduckgo/yahoo) so an untouched install always works; keyed
+# backends are opt-in — add them to the list once their environment
+# key exists (TAVILY_API_KEY, BRAVE_API_KEY, GOOGLE_API_KEY +
+# GOOGLE_CSE_ID, SERPER_API_KEY, SERPAPI_API_KEY, BRIGHTDATA_API_KEY).
+# A listed backend whose key is unset is skipped with a warning at
+# config load, not an error. searxng additionally needs searxng_url.
+backends = [
+  "duckduckgo",
+  "yahoo",
+]
+# Example of an opt-in chain once keys are exported:
+# backends = [
+#   "tavily",
+#   "brave",
+#   "google",
+#   "serper",
+#   "serpapi",
+#   "brightdata",
+#   "searxng",
+#   "duckduckgo",
+#   "yahoo",
+# ]
+
+# SearXNG instance (required only when "searxng" is in backends).
+searxng_url = ""
+
+# Bright Data zone name (BRIGHTDATA_ZONE env has priority if set).
+brightdata_zone = ""
+
+max_results = 5
+fetch_max_chars = 24000
+timeout_s = 10.0
+max_unknown_apis = 8
