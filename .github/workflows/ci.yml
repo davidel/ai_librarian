@@ -28,6 +28,26 @@ jobs:
       - name: pytest
         run: pytest tests/python/
 
+  superproxy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      # The proxy is a standalone tool: own deps, own tests, zero
+      # imports from the ai_librarian package (and vice versa).
+      - name: Install toolchain
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e "tools/superproxy" pytest
+      - name: ruff check
+        run: ruff check tools/superproxy/superproxy tools/superproxy/tests
+      - name: yapf --diff (style check)
+        run: yapf --diff --recursive tools/superproxy/superproxy tools/superproxy/tests
+      - name: pytest
+        run: pytest tools/superproxy/tests/
+
   cpp:
     runs-on: ubuntu-latest
     steps:

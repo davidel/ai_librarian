@@ -3,17 +3,13 @@
 Work that remains to be done in `ai_librarian`. The architecture lives
 in the [README](../README.md); landed work is in the git history.
 
-Status: everything from the original implementation plan is
-implemented — the storage layer, the language parsers, the indexing
-pipeline with the websearch lane, the query engine, the CLI and MCP
-server, and the LLM tool loop. What follows are the verification items
-the plan deferred until the system existed to measure, plus one
-revisit trigger.
+Everything from the original plan is implemented. What is left is a
+handful of measurements and decisions that need the working system to
+exist first, plus one dependency we may revisit.
 
 ## Open verification items
 
-Each item names the condition under which we act; none is a promise to
-act unconditionally.
+Each item says when we would act; none is scheduled.
 
 1. **C++ template-heavy libraries and macro expansion.** Header-only
    libraries rely on templates and preprocessor macros that can
