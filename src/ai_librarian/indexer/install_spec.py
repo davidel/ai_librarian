@@ -196,7 +196,6 @@ def _validate_and_build(package, manifests, raw):
           manifests,
           reason=f"command rejected ({reason}): {command!r}",
       )
-  method = raw["method"]
   if method == "pip":
     return _build_pip(package, manifests, raw)
   if method in ("vcpkg", "conan"):

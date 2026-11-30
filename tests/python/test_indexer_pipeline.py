@@ -212,6 +212,29 @@ def test_embedding_failure_defers_but_keeps_summary(store, tmp_path):
   assert store.get("symbol", "pkg:local:pkg:deferred") is None
 
 
+def test_dimension_mismatch_defers_and_keeps_summary(tmp_path):
+  """F-15/N-09: a store built for a different embedding width rejects
+  the vector row with a typed error; the item degrades to
+  embed-deferred with the summary persisted, not a summarize crash."""
+  transport = FakeLLM(model="m1")
+  _queue_summaries(transport, 2)
+  gateway = _gateway(transport)
+  workspace = _make_pkg_tree(tmp_path)
+  narrow = SQLiteIndexStore(uri=str(tmp_path / "narrow.db"),
+                            embedding_dimension=FakeLLM.FAKE_DIM // 2)
+  try:
+    stats = IndexPipeline(narrow, gateway, _package(), workspace).run()
+    assert stats["deferred_symbols"] == 2
+    stored = narrow.get("symbol", "::pkg.mod_a.helper")
+    assert stored is not None
+    assert stored["summary"], "summary must survive the width rejection"
+    ledger = narrow.get("symbol", "pkg:local:pkg:deferred")
+    reasons = {entry["reason"] for entry in ledger.values()}
+    assert reasons == {"embed", "cascade:pkg.mod_a.helper"}
+  finally:
+    narrow.close()
+
+
 def test_fresh_symbols_skipped_when_nothing_deferred(store, tmp_path):
   """Clean re-run: with nothing deferred, fresh items skip (no LLM
   calls) — the repair machinery must not force redundant work."""
@@ -620,6 +643,58 @@ def test_mixed_package_fails_resolvable_first(store, tmp_path):
   assert "ghostlib" not in message
   # Zero LLM spend on a doomed run — the pre-scan invariant.
   assert transport.invocations == []
+
+
+class _RecordingSearcher:
+  """Websearch double: records issued queries, returns one fixed hit."""
+
+  def __init__(self):
+    self.queries = []
+    self.hits = [{"title": "myfuncs docs", "url": "https://docs.example/myfuncs"}]
+
+  def search(self, query, max_results=5):
+    self.queries.append(query)
+    return self.hits
+
+
+def test_cpp_unresolvable_lane_searches_cpp_language(store, tmp_path):
+  """F-13/N-06: an unresolvable C++ include reaches the websearch lane
+  with a language-correct query over the sanitized root — not the
+  Python template over a mangled include fragment — and the digest is
+  keyed like the gate's verdict map (``cpp:{root}``)."""
+  workspace = os.path.join(str(tmp_path), "cppws")
+  _write(
+      workspace, "main.cpp", "#include <myfuncs/math_ops.hpp>\n\n"
+      "int main() {\n    return math_ops::scale(2);\n}\n")
+  transport = FakeLLM(model="m1")
+  _queue_summaries(transport, 1)
+  gateway = _gateway(transport)
+  package = _package(package_id="local:cpp", name="cpp", language="cpp")
+  searcher = _RecordingSearcher()
+  stats = IndexPipeline(store,
+                        gateway,
+                        package,
+                        str(tmp_path),
+                        source_lookup_paths=[str(tmp_path)],
+                        websearch_config={
+                            "policy": "fallback",
+                            "max_unknown_apis": 8,
+                        },
+                        web_searcher=searcher,
+                        fetch_url_fn=lambda url: "myfuncs is a C++ library.").run()
+  assert stats["websearch_calls"] == 1
+  query = searcher.queries[0]
+  assert "C++ library" in query
+  assert "python library" not in query
+  assert query.startswith("myfuncs"), query
+  assert "<" not in query and ">" not in query
+  findings = store.get("symbol", "pkg:local:cpp:websearch_findings")
+  digest = findings["cpp:myfuncs"]
+  assert digest["query"] == query
+  assert digest["excerpt"].startswith("myfuncs is a C++ library.")
+  # The verdict map keeps the raw include; the lane key is derived.
+  verdicts = store.get("symbol", "pkg:local:cpp:imports")
+  assert "cpp:<myfuncs/math_ops.hpp>" in verdicts
 
 
 def test_cpp_overloads_persist_with_distinct_ids(store, tmp_path):

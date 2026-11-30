@@ -252,10 +252,6 @@ class SymbolGraph:
     """Validate a resolved id exists; else None (no speculative edges)."""
     return candidate_id if candidate_id in self.symbols else None
 
-  def _class_names(self):
-    """Set of qualified names of class/struct symbols (for receivers)."""
-    return {s.qualified_name for s in self.symbols.values() if s.kind in _CLASS_KINDS}
-
   @staticmethod
   def _namespace_of(qualified_name):
     """Namespace prefix of a qualified name ("geometry::" from

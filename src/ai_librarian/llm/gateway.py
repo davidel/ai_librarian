@@ -186,7 +186,6 @@ class LLMGateway:
                 prompt,
                 system=None,
                 validate=None,
-                schema_hint=None,
                 temperature=None,
                 max_tokens=None):
     """Structured-output call: strict JSON, ≤3 corrective retries.
@@ -197,8 +196,6 @@ class LLMGateway:
     """
     instruction = ("Return STRICT raw JSON only. No markdown, no code fences, no"
                    " commentary.")
-    if schema_hint:
-      instruction += f" JSON shape: {schema_hint}"
     full_prompt = f"{instruction}\n\n{prompt}"
     corrective = ""
     last_error = None

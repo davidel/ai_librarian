@@ -224,6 +224,13 @@ def _run_auto_index(args,
   new EXTERNAL names, maps them to source-root targets, and queues
   another round so providers land before their consumers re-try.
   The visited set deduplicates; the cap bounds total indexings.
+
+  There is no re-check of `is_completed` markers here: freshness for a
+  *completed* package is a package-level decision (dep-tree hash in the
+  pipeline's run path), so auto-index only (re)visits packages that
+  failed or were discovered during this run. The markers remain the
+  freshness API (`set_completed` in the pipeline's completion path,
+  `is_completed` available to future resume tooling).
   """
   queue = list(args.targets)
   deferred = set()

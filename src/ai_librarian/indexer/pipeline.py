@@ -82,6 +82,7 @@ from ai_librarian.parsing.registry import (
     EcosystemClassification,
     KnownEcosystemRegistry,
 )
+from ai_librarian.storage.base import EmbeddingDimensionError
 
 __all__ = [
     "IndexingError",
@@ -463,8 +464,8 @@ class IndexPipeline:
       # websearch those APIs; heavy usage -> queued for a full reindex
       # when its source becomes locatable.
       lanes = {}
-      for _rel, raw in unresolvables:
-        root = raw.split(".")[0]
+      for rel, raw in unresolvables:
+        root = self._lane_root(raw, parse_results[rel].module_imports)
         lanes[root] = self._lane_for_root(root)
       self._websearch_lanes = lanes
     return gate
@@ -476,12 +477,14 @@ class IndexPipeline:
   def _websearch_stage(self):
     """Describe unresolvable externals from the web (6.6).
 
-    For every root the gate sent to the websearch lane: reuse persisted
-    findings when present (re-index skips re-search), else issue one
-    search per root and fetch the top documentation hit, persisting the
-    digest as the `pkg:{id}:websearch_findings` side record. Every
-    failure degrades to a warned skip — the lane never fails a run;
-    network weather is not an indexing verdict.
+    Lane keys are language-tagged like the gate's verdict map: a bare
+    import root for Python, ``cpp:{root}`` for C++ includes. For every
+    root the gate sent to the websearch lane: reuse persisted findings
+    when present (re-index skips re-search), else issue one search per
+    root and fetch the top documentation hit, persisting the digest as
+    the `pkg:{id}:websearch_findings` side record. Every failure
+    degrades to a warned skip — the lane never fails a run; network
+    weather is not an indexing verdict.
     """
     for root, lane in self._websearch_lanes.items():
       if lane != "websearch":
@@ -490,7 +493,10 @@ class IndexPipeline:
         _LOG.info("websearch lane: reusing cached findings for %s", root)
         continue
       apis = self._usage.get(root, {}).get("apis", [])
-      query = f"{root} python library {' '.join(apis[:3])}".strip()
+      if root.startswith("cpp:"):
+        query = f"{root[4:]} C++ library {' '.join(apis[:3])}".strip()
+      else:
+        query = f"{root} python library {' '.join(apis[:3])}".strip()
       digest = self._web_search_call(root, query, apis)
       if digest is None:
         continue
@@ -546,6 +552,25 @@ class IndexPipeline:
     if self._websearch_config is None:
       return "never"
     return self._websearch_config["policy"]
+
+  @staticmethod
+  def _lane_root(raw_import, module_imports):
+    """Language-tagged lane key for one unresolvable raw import.
+
+    Python keeps the bare root (``requests``); C++ includes — bracketed
+    or quoted — get the ``cpp:`` prefix, the same convention as the
+    gate's verdict map, over the gate's sanitized root candidates
+    (``<...>`` stripped, ``..`` dropped, most-specific first). Never
+    empty for an unresolvable include: single-segment bracket forms
+    carry no resolution anchor, so the gate cannot mark them
+    EXTERNAL_UNRESOLVABLE in the first place.
+    """
+    if not (raw_import.startswith("<") or raw_import.startswith('"')):
+      return raw_import.split(".")[0]
+    for root in ImportGate._cpp_roots(raw_import):
+      if root:
+        return f"cpp:{root}"
+    raise AssertionError(f"unresolvable include without a root: {raw_import!r}")
 
   def _lane_for_root(self, root):
     """Reindex vs websearch lane for one unresolvable import root.
@@ -1023,7 +1048,8 @@ class IndexPipeline:
         members.intersection(self._usage[root]["symbols"]))
     web_roots = sorted(
         root for root in self._websearch_findings
-        if members.intersection(self._usage.get(root, {}).get("symbols", ())))
+        if (root.startswith("cpp:") or
+            members.intersection(self._usage.get(root, {}).get("symbols", ()))))
     lines = []
     if known_roots:
       api_lines = "\n".join(f"- {root}: {', '.join(self._usage[root]['apis'][:8])}"
@@ -1074,11 +1100,8 @@ class IndexPipeline:
           })
       self._summaries[member] = metadata.summary
       raise _EmbeddingError(str(error)) from error
-    self._store.upsert_symbol(
-        metadata,
-        dependencies=sorted(self._static_dependencies([member], graph)),
-        embedding=embedding,
-    )
+    self._upsert_embedded(member, metadata,
+                          sorted(self._static_dependencies([member], graph)), embedding)
     self._store.set(
         "symbol", f"index:{member}", {
             "summary_input_hash": inputs["input_hash"],
@@ -1126,6 +1149,30 @@ class IndexPipeline:
         dependencies=sorted(self._static_dependencies([member], graph)),
         embedding=None,
     )
+
+  def _upsert_embedded(self, member, metadata, dependencies, embedding):
+    """Upsert with the embedding, classifying width mismatches.
+
+    N-09: a store built for a different embedding dimension rejects the
+    vector row with a typed error; the same rows are rewritten without
+    the vector (the aborted call's autocommit scope rolled its KV/FTS
+    rows back, the explicit-transaction path is idempotent) and the
+    caller's `_EmbeddingError` handler marks the item embed-deferred —
+    summary intact, no crash of the summarize stage.
+    """
+    try:
+      self._store.upsert_symbol(
+          metadata,
+          dependencies=dependencies,
+          embedding=embedding,
+      )
+    except EmbeddingDimensionError as error:
+      self._store.upsert_symbol(
+          metadata,
+          dependencies=dependencies,
+          embedding=None,
+      )
+      raise _EmbeddingError(str(error)) from error
 
   @staticmethod
   def _embedding_text(metadata, symbol):

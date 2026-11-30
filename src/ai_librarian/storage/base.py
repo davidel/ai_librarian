@@ -12,6 +12,7 @@ import contextlib
 
 __all__ = [
     "Capability",
+    "EmbeddingDimensionError",
     "IndexStore",
     "UnsupportedCapabilityError",
     "open_index_store",
@@ -30,6 +31,18 @@ class Capability:
 
 class UnsupportedCapabilityError(RuntimeError):
   """The backend does not support the requested operation."""
+
+
+class EmbeddingDimensionError(ValueError):
+  """An embedding's width does not match the store's configured
+  dimension.
+
+  Raised by the backend on `upsert_symbol` before the vector row is
+  written (the vec0 table has fixed column width). The pipeline
+  classifies this as embed-deferred: the summary is intact, only the
+  vector row is missing, so a repair pass with a matching model
+  re-embeds without re-summarizing.
+  """
 
 
 class IndexStore:

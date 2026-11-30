@@ -21,6 +21,7 @@ from ai_librarian.storage.base import (
     CAP_ATOMIC_MULTI_KEY,
     CAP_TEXT_SEARCH,
     CAP_VECTOR_SEARCH,
+    EmbeddingDimensionError,
     IndexStore,
     UnsupportedCapabilityError,
 )
@@ -144,6 +145,7 @@ class SQLiteIndexStore(IndexStore):
     sqlite_vec.load(self._conn)
     # The vec0 table's width must match the embedding transport's
     # output; the pipeline probes that dimension and passes it here.
+    self._embedding_dimension = int(embedding_dimension or _DEFAULT_DIM)
     # Depth of open explicit transactions (non-nestable).
     self._txn_depth = 0
     with self._conn:
@@ -301,8 +303,16 @@ class SQLiteIndexStore(IndexStore):
           (symbol.symbol_id, symbol.qualified_name, symbol.summary, keywords,
            params_desc),
       )
-      # 4) vec0 row
+      # 4) vec0 row — width must match the store's configured
+      # dimension; a mismatch is a typed error (before any DELETE), so
+      # the caller can defer the item without corrupting the store.
       if embedding is not None:
+        if len(embedding) != self._embedding_dimension:
+          raise EmbeddingDimensionError(
+              f"{symbol.symbol_id}: embedding width {len(embedding)} does not"
+              f" match the store's configured dimension"
+              f" ({self._embedding_dimension}); re-embed with the model the"
+              " store was built for")
         self._conn.execute("DELETE FROM symbols_vec WHERE symbol_id = ?",
                            (symbol.symbol_id,))
         self._conn.execute(

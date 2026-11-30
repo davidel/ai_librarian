@@ -13,6 +13,7 @@ from ai_librarian.models import (
 )
 from ai_librarian.storage.base import (
     Capability,
+    EmbeddingDimensionError,
     UnsupportedCapabilityError,
     open_index_store,
 )
@@ -97,6 +98,35 @@ def test_kv_roundtrip_and_kinds(store):
 def test_unknown_kind_is_loud(store):
   with pytest.raises(KeyError):
     store.get("bogus", "x")
+
+
+def test_upsert_symbol_rejects_wrong_embedding_width(store):
+  """F-15/N-09: the vec0 width check fires a typed boundary error
+  before any row is written, naming the offending symbol. The store
+  fixture has no explicit dimension, so it is built at the default
+  width (768); both narrower and wider vectors must be rejected."""
+  store.upsert_symbol(_make_symbol("demo::f", "f", "fits the store"),
+                      embedding=_vec([1.0, 0.0, 0.0, 0.0]))
+  for width in (4, 769):
+    with pytest.raises(EmbeddingDimensionError) as exc_info:
+      store.upsert_symbol(_make_symbol(f"demo::bad{width}", f"bad{width}",
+                                       "wrong width"),
+                          embedding=[0.5] * width)
+    message = str(exc_info.value)
+    assert f"demo::bad{width}" in message
+    assert str(width) in message
+    assert "768" in message
+    # No partial write: a rejected symbol leaves no rows behind.
+    assert store.get("symbol", f"demo::bad{width}") is None
+  assert store.kind_size("symbol") == 1
+
+
+def test_upsert_symbol_no_embedding_bypasses_width_check(store):
+  """Structural persists (embedding=None) are always accepted — the
+  deferral path relies on writing KV/FTS rows without a vector row."""
+  store.upsert_symbol(_make_symbol("demo::noemb", "noemb", "no vector"))
+  assert store.get("symbol", "demo::noemb") is not None
+  assert store.get_symbol("demo::noemb")["summary"] == "no vector"
 
 
 def test_bm25_ranking_prefers_on_topic_symbol(store):
