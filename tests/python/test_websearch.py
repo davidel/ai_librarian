@@ -152,6 +152,15 @@ def test_guard_resolves_hostnames_and_rejects_private_answers():
     guard_url("http://localhost.:8000/x", resolve=False)
 
 
+def test_guard_rejects_ipv6_local_ranges():
+  """ULA (fc00::/7), link-local (fe80::/10) and site-local (fec0::/10)
+  are internal-only targets, same as RFC1918 (N-03/F-10)."""
+  for url in ("http://[fe80::1]/x", "http://[fc00::1]/x", "http://[fd12::1]/x",
+              "http://[fec0::1]/x"):
+    with pytest.raises(FetchGuardError):
+      guard_url(url, resolve=False)
+
+
 def test_guard_requires_hostname_and_nonempty_string():
   for url in ("", "   ", "http:///path", "https://"):
     with pytest.raises(FetchGuardError):

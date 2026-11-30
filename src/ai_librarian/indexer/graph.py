@@ -49,8 +49,6 @@ Design choices recorded for future archaeology:
   dependency so hashes remain honest.
 """
 
-from __future__ import annotations
-
 from ai_librarian.models import ExtractedSymbol, content_digest
 
 __all__ = ["SymbolGraph"]

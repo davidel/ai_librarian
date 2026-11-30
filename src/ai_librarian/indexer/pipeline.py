@@ -639,13 +639,25 @@ class IndexPipeline:
       # progress. Repairing an item un-blocks its cascade consumers, so
       # one healed item can unlock several; transient failures heal
       # here, permanent ones stay deferred for the next run.
+      stuck = set()
       for _round in range(DEFERRED_RETRY_ROUNDS):
         pending = [
             item for item in items
-            if any(member in self._deferred_members() for member in item["members"])
+            if any(member in self._deferred_members() for member in item["members"]) and
+            tuple(item["members"]) not in stuck
         ]
         if not pending:
           break
+        # Circuit breaker (N-11): an item that fails again with the
+        # same last_error it already carried is deterministically
+        # failing — re-submitting it burns a chat round-trip every
+        # round (worse: an embed-deferred item whose chat succeeds
+        # counts as "progress" forever). Record it as stuck and skip it
+        # for the rest of this run; the next run retries it.
+        before = {
+            tuple(item["members"]): self._deferred_error_signature(item["members"])
+            for item in pending
+        }
         progressed = 0
         for level in sorted({item["level"] for item in pending}):
           futures = [
@@ -657,6 +669,15 @@ class IndexPipeline:
             calls, _fresh = future.result()
             llm_calls += calls
             progressed += calls
+        for key, signature in before.items():
+          if signature is None:
+            continue  # healed this round
+          now = self._deferred_error_signature(list(key))
+          if now != signature:
+            continue  # the failure changed: keep retrying
+          if now[0].startswith("cascade:"):
+            continue  # stuck upstream is not the item's own defect
+          stuck.add(key)
         if not progressed:
           break
     return {
@@ -724,6 +745,19 @@ class IndexPipeline:
             "attempts": int(entry.get("attempts", 0)),
             "last_error": entry.get("last_error"),
         }
+
+  def _deferred_error_signature(self, members):
+    """Error text of the ledger entry for an item, or None.
+
+    Identifies the item's current failure: two rounds failing with the
+    identical `last_error` is no progress (the repair loop's circuit
+    breaker); a changed error means the failure moved, which is not
+    necessarily progress but is worth retrying.
+    """
+    entry = self._deferred_lookup(members)
+    if entry is None:
+      return None
+    return (entry["reason"], entry["last_error"])
 
   def _persist_deferred(self):
     """Write (or clear) the package's deferred side record."""

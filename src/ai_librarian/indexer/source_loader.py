@@ -180,7 +180,10 @@ _MANIFEST_FILES = (
 _GIT_TIMEOUT_SECONDS = 300
 
 
-def load_source(target, source_roots=()):
+def load_source(target,
+                source_roots=(),
+                git_clone_hosts=("*",),
+                git_allow_file_targets=False):
   """Acquire a package source tree from a local path or git URL.
 
   Args:
@@ -190,6 +193,12 @@ def load_source(target, source_roots=()):
     source_roots: User-declared local roots; a local target must sit
       below one of them (longest-prefix match) to get a portable
       ``relative_path``.
+    git_clone_hosts: Allowlist of clone hosts; the wildcard ``*``
+      permits any host. A git URL targeting any other host raises
+      `SourceLoadError` naming the `git_clone_hosts` config key.
+    git_allow_file_targets: Opt-in switch for ``file:`` URLs (local
+      filesystem clones). Off by default so agent-supplied targets
+      cannot point the clone step at arbitrary local paths.
 
   Returns:
     LoadedSource: identity record (a validated PackageRecord), the
@@ -207,6 +216,7 @@ def load_source(target, source_roots=()):
   target = os.path.expanduser(target.strip())
   remote = parse_remote_target(target)
   if remote is not None:
+    _check_remote_policy(remote, git_clone_hosts, git_allow_file_targets)
     return _load_remote(remote)
   return _load_local(target, tuple(source_roots))
 
@@ -229,6 +239,28 @@ class LoadedSource(
     )):
   """Result of acquiring one package's source."""
   __slots__ = ()
+
+
+def _check_remote_policy(remote, git_clone_hosts, git_allow_file_targets):
+  """Acquisition guardrails (N-05): clone-host allowlist + `file:` opt-in.
+
+  `parse_remote_target` is policy-free (the CLI also calls it to derive
+  a failed run's package id); the guard sits on the acquisition seam so
+  an agent-invented target cannot point the clone step at an arbitrary
+  host or local path.
+  """
+  if remote["clone_url"].startswith("file:"):
+    if not git_allow_file_targets:
+      raise SourceLoadError(
+          "file: clone targets are disabled; set git_allow_file_targets: "
+          "true to opt in")
+    return
+  host = (remote["host"] or "").lower()
+  if "*" in git_clone_hosts:
+    return
+  if host not in {h.lower() for h in git_clone_hosts}:
+    raise SourceLoadError(
+        f"clone host {host!r} is not in the git_clone_hosts allowlist")
 
 
 # --------------------------------------------------------------------------
@@ -259,10 +291,10 @@ def parse_remote_target(target):
     return None
   if target.startswith("git@"):
     # git@github.com:org/repo.git -> https://github.com/org/repo.git
-    host, _, path = target.partition(":")
-    if not host.endswith(".com") and "." not in host.split("@")[-1]:
+    scp_host, _, path = target.partition(":")
+    if not scp_host.endswith(".com") and "." not in scp_host.split("@")[-1]:
       raise SourceLoadError(f"Unrecognized scp-style git target: {target!r}")
-    host = host.split("@")[-1]
+    host = scp_host.split("@")[-1]
     target = f"https://{host}/{path}"
 
   parsed = urlparse(target)
@@ -280,6 +312,7 @@ def parse_remote_target(target):
 
   had_git = path.endswith(".git")
 
+  host = (parsed.hostname or "").lower()
   is_github = parsed.netloc == "github.com"
   segments = [s for s in path.split("/") if s]
   if parsed.scheme == "file":
@@ -342,6 +375,7 @@ def parse_remote_target(target):
       "ref": ref,
       "repo_subpath": repo_subpath,
       "identity_path": identity_path,
+      "host": host,
   }
 
 

@@ -20,8 +20,6 @@ needs the decorator text, and Phase 3 needs kind == ``method`` to build
 the class→method containment edges.
 """
 
-from __future__ import annotations
-
 import ast
 
 from ai_librarian.models import (

@@ -31,6 +31,13 @@ _FORBIDDEN_RANGES = (
     ipaddress.ip_network("::1/128"),
     ipaddress.ip_network("::/128"),
     ipaddress.ip_network("::ffff:0:0/96"),
+    # IPv6 counterparts of the private/link-local IPv4 space above:
+    # unique-local (fc00::/7, e.g. container nets fd00::/8), link-local
+    # (fe80::/10 — every interface has one) and the deprecated
+    # site-local fec0::/10 (still honored by some stacks).
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+    ipaddress.ip_network("fec0::/10"),
 )
 
 

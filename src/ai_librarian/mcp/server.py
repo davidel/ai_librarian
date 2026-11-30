@@ -39,7 +39,7 @@ def search_library_tool(engine, query, limit=10, rewrite=True, rerank=True):
   """
   try:
     return engine.search(query, limit=limit, rewrite=rewrite, rerank=rerank)
-  except LookupError as exc:
+  except (LookupError, ValueError) as exc:
     raise _tool_error(str(exc)) from exc
 
 

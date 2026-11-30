@@ -211,6 +211,53 @@ def test_unknown_profile_is_loud():
     config.llm_profile("rerank_llm")
 
 
+# ----------------------------------------------- git acquisition keys ----
+
+
+def test_git_clone_defaults_allow_any_host_and_reject_file():
+  config = load_config(environ={})
+  assert config.git_clone_hosts == ["*"]
+  assert config.git_allow_file_targets is False
+
+
+def test_git_clone_hosts_shapes_and_validation(tmp_path):
+  config_file = tmp_path / "cfg.yaml"
+  config_file.write_text('git_clone_hosts: ["github.com", "gitlab.com"]\n'
+                         "git_allow_file_targets: true\n")
+  config = load_config(path=str(config_file), environ={})
+  assert config.git_clone_hosts == ["github.com", "gitlab.com"]
+  assert config.git_allow_file_targets is True
+  # Scalar string form is accepted (same shapes as source_lookup_paths).
+  config_file.write_text("git_clone_hosts: github.com\n")
+  config = load_config(path=str(config_file), environ={})
+  assert config.git_clone_hosts == ["github.com"]
+  # Empty list is loud.
+  config_file.write_text("git_clone_hosts: []\n")
+  with pytest.raises(ConfigError, match="git_clone_hosts"):
+    load_config(path=str(config_file), environ={})
+  # Non-string entries are loud.
+  config_file.write_text("git_clone_hosts: [1, 2]\n")
+  with pytest.raises(ConfigError, match="git_clone_hosts"):
+    load_config(path=str(config_file), environ={})
+
+
+def test_git_clone_keys_via_environment():
+  config = load_config(
+      environ={
+          "AI_LIBRARIAN_GIT_CLONE_HOSTS": '["github.com"]',
+          "AI_LIBRARIAN_GIT_ALLOW_FILE_TARGETS": "true",
+      })
+  assert config.git_clone_hosts == ["github.com"]
+  assert config.git_allow_file_targets is True
+  config = load_config(
+      environ={
+          "AI_LIBRARIAN_GIT_CLONE_HOSTS": "github.com,gitlab.com",
+          "AI_LIBRARIAN_GIT_ALLOW_FILE_TARGETS": "0",
+      })
+  assert config.git_clone_hosts == ["github.com", "gitlab.com"]
+  assert config.git_allow_file_targets is False
+
+
 # --------------------------------------------------------- [websearch] ----
 
 

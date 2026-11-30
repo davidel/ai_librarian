@@ -2,7 +2,9 @@
 
 The compact header mirrors `ai_librarian`'s `logging_setup.py`
 (`py_misc_utils.alog` style) but is a standalone copy — this tool must
-not depend on ai_librarian code. Log lines look like:
+not depend on ai_librarian code. Vendoring note: kept in sync manually
+with `src/ai_librarian/logging_setup.py`; diff the two when changing
+either. Log lines look like:
 
     LEVELYYMMDD HH:MM:SS.ffffff;PID;MODULE[;EXTRA...]
     IN20261128 10:12:33.481002;4711;app: superproxy serving 5 handlers

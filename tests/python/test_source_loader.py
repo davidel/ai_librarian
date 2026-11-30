@@ -310,7 +310,8 @@ def test_file_url_clone_pins_commit_and_anchors(tmp_path):
       text=True,
       check=True,
   ).stdout.strip()
-  loaded = load_source(f"file://{repo}/tree/main/{os.path.basename(pkg)}")
+  loaded = load_source(f"file://{repo}/tree/main/{os.path.basename(pkg)}",
+                       git_allow_file_targets=True)
   try:
     assert loaded.package.version == head
     assert loaded.package.root_folder_name == "anchored"
@@ -326,7 +327,7 @@ def test_file_url_clone_pins_commit_and_anchors(tmp_path):
 
 def test_file_url_whole_repo_clone(tmp_path):
   repo, pkg = _file_repo(tmp_path, "whole")
-  loaded = load_source(f"file://{repo}")
+  loaded = load_source(f"file://{repo}", git_allow_file_targets=True)
   try:
     assert loaded.package.repo_subpath == ""
     assert loaded.package.root_folder_name == "whole"
@@ -338,7 +339,7 @@ def test_file_url_whole_repo_clone(tmp_path):
 def test_file_url_unknown_subpath_fails_cleanly(tmp_path):
   repo, _ = _file_repo(tmp_path, "sub")
   with pytest.raises(SourceLoadError, match="not found"):
-    load_source(f"file://{repo}/tree/main/nope")
+    load_source(f"file://{repo}/tree/main/nope", git_allow_file_targets=True)
 
 
 def test_ref_pinned_clone_resolves_requested_ref(tmp_path):
@@ -348,7 +349,7 @@ def test_ref_pinned_clone_resolves_requested_ref(tmp_path):
       check=True,
       capture_output=True,
   )
-  loaded = load_source(f"file://{repo}@stable")
+  loaded = load_source(f"file://{repo}@stable", git_allow_file_targets=True)
   try:
     head = subprocess.run(
         ["git", "-C", repo, "rev-parse", "stable"],
@@ -361,16 +362,42 @@ def test_ref_pinned_clone_resolves_requested_ref(tmp_path):
     cleanup_loaded_source(loaded)
 
 
+def test_file_url_default_rejected_unless_opted_in(tmp_path):
+  """`file:` clones are opt-in (N-05): default policy rejects them."""
+  repo, _ = _file_repo(tmp_path, "optin")
+  with pytest.raises(SourceLoadError, match="git_allow_file_targets"):
+    load_source(f"file://{repo}")
+  loaded = load_source(f"file://{repo}", git_allow_file_targets=True)
+  try:
+    assert loaded.package.origin_type == "git_url"
+  finally:
+    cleanup_loaded_source(loaded)
+
+
+def test_clone_host_allowlist_enforced(tmp_path):
+  """Non-allowlisted clone hosts raise a `SourceLoadError` naming the
+  config key; the wildcard and case-insensitive entry pass."""
+  with pytest.raises(SourceLoadError, match="git_clone_hosts"):
+    load_source("https://evil.example.com/org/repo.git", git_clone_hosts=["github.com"])
+  with pytest.raises(SourceLoadError, match="git_clone_hosts"):
+    load_source("git@github.com:org/repo.git", git_clone_hosts=["gitlab.com"])
+  # Offline-safe proof the allowlist matched (case-insensitively): the
+  # target must get *past* policy and fail at the network step instead
+  # of raising the policy error.
+  with pytest.raises(SourceLoadError, match="Cloning"):
+    load_source("git@github.com:org/repo.git", git_clone_hosts=["GITHUB.COM"])
+
+
 def test_clone_failure_reports_the_url(tmp_path):
   with pytest.raises(SourceLoadError, match="clone"):
-    load_source("file:///nonexistent/repo/for/sure")
+    load_source("file:///nonexistent/repo/for/sure", git_allow_file_targets=True)
 
 
 def test_unresolvable_network_host_fails_with_clear_error():
   if os.environ.get("AI_LIBRARIAN_ALLOW_NETWORK"):
     pytest.skip("network allowed by environment")
   with pytest.raises(SourceLoadError, match="clone"):
-    load_source("https://invalid.invalid/a/b.git")
+    load_source("https://invalid.invalid/a/b.git", git_clone_hosts=["*"])
 
 
 def test_clone_workspace_is_removed_on_failure(tmp_path):
@@ -380,7 +407,7 @@ def test_clone_workspace_is_removed_on_failure(tmp_path):
   for candidate in glob.glob("/tmp/ai-librarian-src-*"):
     leftovers.append(candidate)
   with pytest.raises(SourceLoadError):
-    load_source("file:///nonexistent/repo/for/sure")
+    load_source("file:///nonexistent/repo/for/sure", git_allow_file_targets=True)
   after = glob.glob("/tmp/ai-librarian-src-*")
   assert [p for p in after if p not in leftovers] == []
 

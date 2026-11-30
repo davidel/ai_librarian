@@ -26,8 +26,6 @@ Design choices recorded for future archaeology:
   would read the interface). For in-class definitions the spans coincide.
 """
 
-from __future__ import annotations
-
 from ai_librarian.models import (
     CallEdge,
     ExtractedSymbol,

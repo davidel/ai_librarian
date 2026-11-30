@@ -177,6 +177,20 @@ def test_search_library_tool_empty_index_maps_to_tool_error(tmp_path):
   store.close()
 
 
+def test_search_library_tool_empty_query_maps_to_tool_error(tmp_path):
+  """A ValueError from the engine (empty query) surfaces as ToolError,
+  symmetric with `fetch_symbol_source_tool` (N-13)."""
+  from mcp.server.mcpserver.exceptions import ToolError
+  store = SQLiteIndexStore(uri=str(tmp_path / "idx.db"),
+                           embedding_dimension=FakeLLM.FAKE_DIM)
+  fake = FakeLLM(model="m1")
+  _seed(store, [{"name": "load_parquet", "summary": "loads parquet"}])
+  engine = _engine(store, fake)
+  with pytest.raises(ToolError, match="non-empty"):
+    mcp_server.search_library_tool(engine, "   ", rewrite=False, rerank=False)
+  store.close()
+
+
 def test_search_library_tool_limit_passthrough(tmp_path):
   store = SQLiteIndexStore(uri=str(tmp_path / "idx.db"),
                            embedding_dimension=FakeLLM.FAKE_DIM)

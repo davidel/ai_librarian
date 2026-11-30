@@ -15,8 +15,6 @@ are frozen; extending them is a review-gated code change, which doubles
 as a curation checkpoint.
 """
 
-from __future__ import annotations
-
 import enum
 
 __all__ = ["EcosystemClassification", "KnownEcosystemRegistry"]

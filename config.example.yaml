@@ -63,6 +63,16 @@ auto_index_max_packages: 5
 source_lookup_paths:
   - "~/code"
 
+# Git acquisition guardrails (index/auto-index targets):
+# - git_clone_hosts: allowlist of clone hosts; "*" allows any host.
+#   List real hosts here to stop agent-invented targets from cloning
+#   from arbitrary servers.
+# - git_allow_file_targets: file: URLs clone from the local
+#   filesystem; disabled by default, opt in only for trusted setups.
+git_clone_hosts:
+  - "*"
+git_allow_file_targets: false
+
 snapshot_cache: true
 
 # Multi-match policy when a symbol coordinate resolves to several roots:

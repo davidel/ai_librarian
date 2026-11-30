@@ -58,6 +58,8 @@ TOP_LEVEL_FIELDS = (
     "lookup_paths",
     "auto_index_max_packages",
     "websearch",
+    "git_clone_hosts",
+    "git_allow_file_targets",
 )
 
 DEFAULTS = {
@@ -75,6 +77,10 @@ DEFAULTS = {
     "index_store_uri": "sqlite://~/.ai_librarian/index.db",
     "source_lookup_paths": [],
     "snapshot_cache": True,
+    # Git acquisition guardrails: "*" allows any clone host; `file:`
+    # targets are rejected unless explicitly opted in.
+    "git_clone_hosts": ["*"],
+    "git_allow_file_targets": False,
     "lookup_paths": {
         "symbol": "auto",
         "package": "auto"
@@ -281,6 +287,8 @@ class Config:
     self.index_store_uri = DEFAULTS["index_store_uri"]
     self.source_lookup_paths = []
     self.snapshot_cache = True
+    self.git_clone_hosts = list(DEFAULTS["git_clone_hosts"])
+    self.git_allow_file_targets = DEFAULTS["git_allow_file_targets"]
     self.lookup_paths = {"symbol": "auto", "package": "auto"}
     self.auto_index_max_packages = 5
     self.websearch = {
@@ -526,6 +534,19 @@ def _materialize(raw, environ):
     raise ConfigError("The source_lookup_paths must be a list of strings")
   config.source_lookup_paths = list(paths)
   config.snapshot_cache = _as_bool(raw.get("snapshot_cache", True), "snapshot_cache")
+  hosts = raw.get("git_clone_hosts")
+  if hosts is None:
+    hosts = DEFAULTS["git_clone_hosts"]
+  if isinstance(hosts, str):
+    # Single scalar accepts the same shapes as the list form.
+    hosts = _env_list_value(hosts)
+  if not isinstance(hosts, list) or not all(isinstance(h, str)
+                                            for h in hosts) or not hosts:
+    raise ConfigError("The git_clone_hosts must be a non-empty list of strings "
+                      '(use "*" to allow any host)')
+  config.git_clone_hosts = list(hosts)
+  config.git_allow_file_targets = _as_bool(raw.get("git_allow_file_targets", False),
+                                           "git_allow_file_targets")
   lookup = raw.get("lookup_paths", {})
   if not isinstance(lookup, dict):
     raise ConfigError("The lookup_paths must be a table")

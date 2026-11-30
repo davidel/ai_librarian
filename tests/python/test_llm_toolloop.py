@@ -92,6 +92,23 @@ def test_chat_with_tools_single_round_then_answer():
   assert executed == [("lookup_indexed_symbol", {"name": "load_parquet"})]
 
 
+def test_chat_with_tools_rejects_non_list_messages_before_budget():
+  """A str/None 'messages' fails fast as GatewayError (R-09).
+
+  The fake transport must stay empty and the executor untouched: the
+  validation happens before the loop can consume rate-limiter budget
+  or reach any stack entry.
+  """
+  fake = FakeLLM(model="m1")
+  gateway = _gateway("indexer_llm", [fake])
+  for bad_messages in ("look up load_parquet", None, {"role": "user"}):
+    with pytest.raises(GatewayError, match="must be a list of OpenAI-format"):
+      gateway.chat_with_tools(bad_messages,
+                              tools=[_loop_tool()],
+                              execute=_record_executor([]))
+  assert fake.invocations == []
+
+
 def test_chat_with_tools_zero_rounds():
   fake = FakeLLM(model="m1")
   fake.queue("m1", "immediate answer")

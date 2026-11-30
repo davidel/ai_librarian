@@ -1,5 +1,9 @@
 """Observability setup.
 
+Vendoring note: this module is a near-copy of
+`tools/superproxy/superproxy/logging_setup.py` (kept in sync manually;
+diff the two when changing either).
+
 One module consumed by CLI and MCP entrypoints: installs the
 `alog`-style compact formatter and the extended levels (SPAM=8,
 VERBOSE=9, DEBUG0..DEBUG3=11..14), honors

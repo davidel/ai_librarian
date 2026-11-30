@@ -96,7 +96,12 @@ def _index_one(target,
   _LOG.info("indexing %s", target)
   loaded = None
   try:
-    loaded = load_source(target, source_roots=config.source_lookup_paths)
+    loaded = load_source(
+        target,
+        source_roots=config.source_lookup_paths,
+        git_clone_hosts=config.git_clone_hosts,
+        git_allow_file_targets=config.git_allow_file_targets,
+    )
   except SourceLoadError as error:
     tally.record("source-load", f"{target}: {error}")
     return None

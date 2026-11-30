@@ -248,8 +248,15 @@ class LLMGateway:
     the model as corrective tool messages — never crashes. After
     `max_rounds` model turns the loop degrades: `content` is None.
     Raises `GatewayError` only when every stack entry fails (callers
-    degrade like any other LLM stage).
+    degrade like any other LLM stage) or when `messages` is not a
+    list of OpenAI-format dicts — validated here, before the loop
+    consumes rate-limiter budget.
     """
+    if not isinstance(messages, list) or not all(
+        isinstance(message, dict) for message in messages):
+      raise GatewayError("chat_with_tools: 'messages' must be a list of OpenAI-format "
+                         "dicts; got "
+                         f"{type(messages).__name__}")
     invocations = []
     rounds_used = 0
     for _round in range(max_rounds):

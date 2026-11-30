@@ -23,8 +23,6 @@ Design choices recorded here for future archaeology:
   poison SCC collapse (a false cycle makes two summarize-as-one units).
 """
 
-from __future__ import annotations
-
 import hashlib
 
 __all__ = [
