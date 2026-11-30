@@ -101,6 +101,59 @@ def _open_db(db_path):
 # ---------------------------------------------------------------------------
 
 
+def test_index_one_reuses_injected_gateway_and_websearch_tools(tmp_path, monkeypatch):
+  """R-05: services are shared across packages, not rebuilt per package.
+
+  Two libraries are indexed through `main`; a spy wrapper around
+  `IndexPipeline` records the gateway/searcher identities. The spy is
+  public-API-only (it delegates to the real class), and `_open_gateway`
+  is monkeypatched to a counting double so the test can prove that a
+  second gateway is never constructed.
+  """
+  roots = str(tmp_path / "A" / "B")
+  os.makedirs(roots)
+  lib_a = _make_lib(roots, "lib_a")
+  lib_b = _make_lib(roots, "lib_b")
+  db = str(tmp_path / "index.db")
+  transport = FakeLLM(model="m1")
+  for _ in range(6):
+    transport.queue("m1", json.dumps(dict(_INSTALL_SPEC)))
+    for _ in range(8):
+      transport.queue("m1", json.dumps(dict(_SUMMARY)))
+  import ai_librarian.cli as cli
+
+  def real_open_gateway(config):
+    from ai_librarian.llm.gateway import LLMGateway
+    profile = config.llm_profile("indexer_llm")
+    profile.embedding["dimension"] = FakeLLM.FAKE_DIM
+    return LLMGateway(profile, transports=[transport])
+
+  gateway_count = []
+
+  def fake_open_gateway(config):
+    gateway_count.append(1)
+    return real_open_gateway(config)
+
+  seen = []
+
+  real_pipeline = cli.IndexPipeline
+
+  def spy_pipeline(store, gateway, *args, **kwargs):
+    seen.append((id(gateway), id(kwargs["web_searcher"])))
+    return real_pipeline(store, gateway, *args, **kwargs)
+
+  _patch_cli(monkeypatch, transport, db, source_roots=[roots])
+  monkeypatch.setattr(cli, "_open_gateway", fake_open_gateway)
+  monkeypatch.setattr(cli, "IndexPipeline", spy_pipeline)
+  code = main(["--log_level", "error", "index", lib_a, lib_b])
+  assert code == 0
+  assert len(seen) == 2, "both packages must have gone through a pipeline"
+  assert seen[0] == seen[1], (
+      "the same gateway and websearcher pair must be shared across packages")
+  assert len(gateway_count) == 1, (
+      "the gateway must be constructed once per run, not once per package")
+
+
 def test_index_local_path_indexes_and_persists(tmp_path, monkeypatch):
   roots = str(tmp_path / "A" / "B")
   os.makedirs(roots)

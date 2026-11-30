@@ -78,8 +78,15 @@ def _index_one(target,
                websearch_config=None,
                web_searcher=None,
                fetch_url_fn=None,
+               gateway=None,
                defer_missing=False):
   """Acquire, install-spec, pipeline-index one target; returns package.
+
+  ``gateway`` and the ``websearch_*`` triple are shared run-level
+  services built once by the caller (``main``/_run_auto_index); when
+  omitted, they are constructed here so direct callers (tests) keep
+  working. Rebuilding them per package would re-probe the embedding
+  dimension, reset the rate limiter, and drop connection pools.
 
   Failure policy: every failure is logged + tallied, never raised.
   ``defer_missing`` (auto-index's discovery passes) logs a
@@ -95,20 +102,19 @@ def _index_one(target,
     return None
   try:
     package = loaded.package
-    install_spec = generate_install_spec(_open_gateway(config),
+    install_spec = generate_install_spec(gateway or _open_gateway(config),
                                          package,
                                          loaded.manifests,
                                          workspace_root=loaded.workspace_path)
     package = _replace_install_spec(package, install_spec)
-    # Websearch lane (6.6): policy "never" keeps the historical
-    # fail-fast; anything else hands the pipeline the configured
-    # toolset. Fallback policy degrades gracefully when tools fail.
-    websearch_config, web_searcher, fetch_url_fn = None, None, None
-    if (config.websearch or {}).get("policy") != "never":
+    # Websearch lane (6.6): the caller's shared toolset is used when
+    # injected; only direct callers (tests) fall back to building one
+    # here — never per package, or backend rate limits re-prime.
+    if websearch_config is None and (config.websearch or {}).get("policy") != "never":
       websearch_config = config.websearch
       web_searcher, fetch_url_fn = service.websearch_services(config)
     pipeline = IndexPipeline(store,
-                             _open_gateway(config),
+                             gateway or _open_gateway(config),
                              package,
                              loaded.workspace_path,
                              source_lookup_paths=config.source_lookup_paths,
@@ -204,7 +210,8 @@ def _run_auto_index(args,
                     tally,
                     websearch_config=None,
                     web_searcher=None,
-                    fetch_url_fn=None):
+                    fetch_url_fn=None,
+                    gateway=None):
   """Recursive DAG indexing up to the MAX_PACKAGES cap.
 
   Two-phase rounds: a round indexes every queued target, tolerating
@@ -236,6 +243,7 @@ def _run_auto_index(args,
                          websearch_config,
                          web_searcher,
                          fetch_url_fn,
+                         gateway=gateway,
                          defer_missing=True)
     if package is None:
       # A deferred target still reveals its externals: the pipeline
@@ -257,7 +265,7 @@ def _run_auto_index(args,
   # package, it completes one this run already attempted.
   for target in sorted(deferred):
     package = _index_one(target, config, store, tally, websearch_config, web_searcher,
-                         fetch_url_fn)
+                         fetch_url_fn, gateway)
     if package is not None:
       indexed_ids.add(package.package_id)
   return indexed_ids
@@ -441,12 +449,13 @@ def main(argv=None):
     return 0
   tally = FailureTally()
   websearch_config, web_searcher, fetch_url_fn = _websearch_tools(config)
+  gateway = _open_gateway(config)
   try:
     if known.command == "index":
       packages = [
           package
           for package in (_index_one(target, config, store, tally, websearch_config,
-                                     web_searcher, fetch_url_fn)
+                                     web_searcher, fetch_url_fn, gateway)
                           for target in known.targets)
           if package is not None
       ]
@@ -461,7 +470,7 @@ def main(argv=None):
         return 2
     elif known.command == "auto-index":
       indexed_ids = _run_auto_index(known, config, store, tally, websearch_config,
-                                    web_searcher, fetch_url_fn)
+                                    web_searcher, fetch_url_fn, gateway)
       deferred = _count_deferred(store, indexed_ids)
       if deferred and not tally.failures:
         _LOG.warning(

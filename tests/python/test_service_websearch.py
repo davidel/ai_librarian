@@ -83,6 +83,22 @@ def test_fetch_closure_binds_max_chars(monkeypatch):
   assert captured["max_chars"] == 1234
 
 
+def test_brightdata_endpoint_follows_backend_urls():
+  """N-16: the documented superproxy override must reach the backend."""
+  config = load_config(environ={"BRIGHTDATA_API_KEY": "bk"},
+                       overrides={
+                           "websearch": {
+                               "backends": ["brightdata"],
+                               "backend_urls": {
+                                   "brightdata": "https://superproxy.example/request"
+                               },
+                           }
+                       })
+  searcher, _ = websearch_services(config)
+  brightdata = searcher._backends[0]
+  assert brightdata._endpoint == "https://superproxy.example/request"
+
+
 def test_keyed_backend_without_resolved_key_is_loud():
   """Backend listed, key not in backend_keys (bypassing load_config's
   drop-with-warning) — the factory must not build a half-configured

@@ -280,6 +280,124 @@ def test_pip_version_specifier_name_is_parsed():
   assert spec.verification == VERIFICATION_MANIFEST
 
 
+def test_pip_vcs_url_egg_fragment_yields_the_name():
+  """R-07: ``git+...#egg=y`` installs y; the spec must name it.
+
+  Before the fix the name list was empty, so the manifest check passed
+  vacuously — a command installing an unknown package would still be
+  verified (or stay unverified with no linkage at all).
+  """
+  spec = _spec_from(
+      {
+          "method": "pip",
+          "commands": ["pip install git+https://github.com/u/repo.git#egg=requests"],
+          "import_snippet": "import requests",
+          "prerequisites": [],
+          "derived_from": [],
+      },
+      manifests=_manifests_pyproject(),
+  )
+  # requests IS a declared dependency: with the name now extracted the
+  # spec is manifest-verified; the egg name also survives in the command.
+  assert spec.verification == VERIFICATION_MANIFEST
+  assert spec.commands == ["pip install git+https://github.com/u/repo.git#egg=requests"]
+
+
+def test_pip_vcs_url_unknown_egg_is_stripped():
+  """R-07 (harm half): an unnameable VCS install must not pass as ok."""
+  spec = _spec_from(
+      {
+          "method": "pip",
+          "commands":
+              ["pip install git+https://github.com/u/repo.git#egg=not-declared"],
+          "import_snippet": "import requests",
+          "prerequisites": [],
+          "derived_from": [],
+      },
+      manifests=_manifests_pyproject(),
+  )
+  assert spec.verification == VERIFICATION_STRIPPED
+
+
+def test_pip_direct_reference_yields_the_name():
+  """PEP 508 ``name @ url`` (spaced or glued) names the requirement."""
+  spec = _spec_from(
+      {
+          "method": "pip",
+          "commands": [
+              "pip install requests @ git+https://github.com/u/repo.git",
+              "pip install requests@git+https://github.com/u/repo.git",
+          ],
+          "import_snippet": "import requests",
+          "prerequisites": [],
+          "derived_from": [],
+      },
+      manifests=_manifests_pyproject(),
+  )
+  assert spec.verification == VERIFICATION_MANIFEST
+
+
+def test_pip_version_specifier_content_is_stripped_with_the_operator():
+  """R-08: ``pkg>=1.0`` denies as ``pkg`` and stores the original text."""
+  spec = _spec_from(
+      {
+          "method": "pip",
+          "commands": ["pip install requests>=2.0,<3.0"],
+          "import_snippet": "import requests",
+          "prerequisites": [],
+          "derived_from": [],
+      },
+      manifests=_manifests_pyproject(),
+  )
+  assert spec.verification == VERIFICATION_MANIFEST
+  assert spec.commands == ["pip install requests>=2.0,<3.0"
+                          ], ("the persisted command keeps the model's original text")
+
+
+def test_pip_exact_pin_is_a_name_not_an_env_var():
+  """``pkg==1.2.3`` is a pinned requirement, not ``FOO=bar``."""
+  spec = _spec_from(
+      {
+          "method": "pip",
+          "commands": ["pip install requests==2.31.0"],
+          "import_snippet": "import requests",
+          "prerequisites": [],
+          "derived_from": [],
+      },
+      manifests=_manifests_pyproject(),
+  )
+  assert spec.verification == VERIFICATION_MANIFEST
+
+
+def test_pip_env_prefix_is_still_skipped():
+  spec = _spec_from(
+      {
+          "method": "pip",
+          "commands": ["PIP_BREAK_SYSTEM_PACKAGES=1 pip install requests"],
+          "import_snippet": "import requests",
+          "prerequisites": [],
+          "derived_from": [],
+      },
+      manifests=_manifests_pyproject(),
+  )
+  assert spec.verification == VERIFICATION_MANIFEST
+
+
+def test_pip_parenthesized_specifier_strips_cleanly():
+  """R-08 apt half: ``pkg(>=1.0)`` must not leave a dangling paren."""
+  spec = _spec_from(
+      {
+          "method": "pip",
+          "commands": ["pip install requests(>=2.0)"],
+          "import_snippet": "import requests",
+          "prerequisites": [],
+          "derived_from": [],
+      },
+      manifests=_manifests_pyproject(),
+  )
+  assert spec.verification == VERIFICATION_MANIFEST
+
+
 def test_pip_unknown_package_is_stripped():
   spec = _spec_from(
       {
@@ -375,15 +493,40 @@ def test_vcpkg_declared_deps_confirmed():
   assert spec.derived_from == "vcpkg.json#dependencies"
 
 
-def test_vcpkg_undeclared_dep_is_stripped():
+def test_vcpkg_triplet_option_value_is_not_a_name():
+  """R-06: ``--triplet x64-windows`` must not record a phantom dep."""
   spec = _spec_from(
       {
           "method": "vcpkg",
-          "commands": ["vcpkg install fmt not-declared"],
+          "commands": ["vcpkg install --triplet x64-windows fmt"],
           "import_snippet": "#include <x.h>",
           "prerequisites": [],
           "derived_from": [],
-      } if False else {
+      },
+      manifests=_manifests_vcpkg(),
+  )
+  assert spec.verification == VERIFICATION_MANIFEST, (
+      "the option value must not shadow the real dependency name")
+
+
+def test_conan_option_values_are_not_names():
+  """R-06 (conan): ``-o fmt:shared=True`` etc. are settings, not deps."""
+  spec = _spec_from(
+      {
+          "method": "conan",
+          "commands": ["conan install . -o fmt:shared=True -s build_type=Release fmt"],
+          "import_snippet": "#include <x.h>",
+          "prerequisites": [],
+          "derived_from": [],
+      },
+      manifests=_manifests_conan(),
+  )
+  assert spec.verification == VERIFICATION_MANIFEST
+
+
+def test_vcpkg_undeclared_dep_is_stripped():
+  spec = _spec_from(
+      {
           "method": "vcpkg",
           "commands": ["vcpkg install fmt not-declared"],
           "import_snippet": "#include <x.h>",

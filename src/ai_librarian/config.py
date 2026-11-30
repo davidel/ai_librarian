@@ -11,6 +11,7 @@ strings; numeric/boolean fields are coerced at materialization time.
 
 import ast
 import copy
+import json
 import logging
 import os
 from collections import namedtuple
@@ -414,6 +415,29 @@ def _materialize_env_tree(tree):
   return out
 
 
+def _env_list_value(text):
+  """Parse an env-provided string that must land on a list-typed key.
+
+  Both spellings work: a JSON array (`'["tavily", "brave"]'`) or a
+  comma-separated list (`'tavily, brave'`); empty/blank entries are
+  dropped so `a,,b` stays a two-element list. Unparseable JSON is
+  rejected loudly instead of silently becoming a scalar string (a
+  bare scalar can never satisfy the list validators).
+  """
+  text = text.strip()
+  if text.startswith("["):
+    try:
+      parsed = json.loads(text)
+    except ValueError as error:
+      raise ConfigError(
+          f"env override looks like a JSON array but does not parse: {error}"
+      ) from error
+    if not isinstance(parsed, list):
+      raise ConfigError("env override JSON must be an array for list keys")
+    return parsed
+  return [item.strip() for item in text.split(",") if item.strip()]
+
+
 def _validate_known_keys(raw):
   unknown_top = set(raw) - set(TOP_LEVEL_FIELDS)
   if unknown_top:
@@ -494,6 +518,10 @@ def _materialize(raw, environ):
                                                          config.providers, environ)
   config.index_store_uri = _as_str(raw["index_store_uri"], "index_store_uri")
   paths = raw.get("source_lookup_paths", [])
+  if isinstance(paths, str):
+    # env vars are strings: accept JSON arrays and comma lists
+    # (`AI_LIBRARIAN_SOURCE_LOOKUP_PATHS`) the same as file config.
+    paths = _env_list_value(paths)
   if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
     raise ConfigError("The source_lookup_paths must be a list of strings")
   config.source_lookup_paths = list(paths)
@@ -554,6 +582,10 @@ def _materialize_websearch(raw_websearch, config, environ):
     raise ConfigError("The websearch.policy must be 'fallback' or 'never', "
                       f"got {policy!r}")
   backends_raw = raw_websearch.get("backends", DEFAULTS["websearch"]["backends"])
+  if isinstance(backends_raw, str):
+    # env vars are strings: accept `AI_LIBRARIAN_WEBSEARCH__BACKENDS`
+    # as a JSON array or a comma list, matching file config.
+    backends_raw = _env_list_value(backends_raw)
   if not isinstance(backends_raw, list) or not all(
       isinstance(name, str) for name in backends_raw):
     raise ConfigError("The websearch.backends must be a list of strings")

@@ -155,6 +155,31 @@ def test_env_overrides(tmp_path):
   assert config.index_store_uri == "sqlite:///tmp/env.db"
 
 
+def test_env_overrides_accept_list_values():
+  """N-17: env strings must reach list-typed keys (JSON array or CSV)."""
+  json_form = load_config(environ={
+      "AI_LIBRARIAN_WEBSEARCH__BACKENDS": '["tavily"]',
+      "TAVILY_API_KEY": "k",
+  })
+  assert json_form.websearch["backends"] == ["tavily"]
+  csv_form = load_config(
+      environ={"AI_LIBRARIAN_WEBSEARCH__BACKENDS": "duckduckgo, yahoo"})
+  assert csv_form.websearch["backends"] == ["duckduckgo", "yahoo"]
+  paths = load_config(environ={"AI_LIBRARIAN_SOURCE_LOOKUP_PATHS": "/tmp/a, /tmp/b"})
+  assert paths.source_lookup_paths == ["/tmp/a", "/tmp/b"]
+  blank_entries_dropped = load_config(
+      environ={"AI_LIBRARIAN_SOURCE_LOOKUP_PATHS": "/tmp/a,,/tmp/b"})
+  assert blank_entries_dropped.source_lookup_paths == ["/tmp/a", "/tmp/b"]
+  # Defaults still apply with no env.
+  default = load_config(environ={})
+  assert default.websearch["backends"] == ["duckduckgo", "yahoo"]
+
+
+def test_env_list_json_must_parse():
+  with pytest.raises(ConfigError):
+    load_config(environ={"AI_LIBRARIAN_WEBSEARCH__BACKENDS": "[tavily]"})
+
+
 def test_cli_overrides_beat_env():
   config = load_config(environ={"AI_LIBRARIAN_SNAPSHOT_CACHE": "true"},
                        overrides={"snapshot_cache": False})

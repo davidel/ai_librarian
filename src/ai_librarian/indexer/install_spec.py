@@ -80,6 +80,34 @@ _PIP_OPTIONS_WITH_ARG = frozenset([
     "--root",
 ])
 
+#: vcpkg/conan options that consume the *next* token as their value;
+#: the value is not a package name (``vcpkg install --triplet x64-windows``
+#: must not record a phantom ``x64-windows`` dependency). Glued
+#: ``--option=value`` forms need no entry: they carry their value in
+#: the option token itself.
+_MANAGER_OPTIONS_WITH_ARG = {
+    "vcpkg":
+        frozenset([
+            "--triplet",
+            "--overlay-ports",
+            "--overlay-triplets",
+            "--x-install-root",
+        ]),
+    "conan":
+        frozenset([
+            "-o",
+            "--option",
+            "-pr",
+            "--profile",
+            "-s",
+            "--settings",
+            "-e",
+            "--env",
+            "--build-folder",
+            "--install-folder",
+        ]),
+}
+
 _EVIDENCE_TEXT_BUDGET = 1600
 
 #: JSON keys the prompt demands; anything else fails schema validation.
@@ -198,14 +226,29 @@ def _command_violation(command):
   return None
 
 
+#: Version operators that may appear glued to a requirement name
+#: (``pkg>=1.0``); longest first so ``<=`` wins over ``<``.
+_VERSION_OP = r"(?:===|==|!=|~=|<=|>=|<|>)"
+
+
 def _strip_version_specifiers(command):
-  """Remove ``>= <`` style version constraints from a pip command.
+  """Remove version constraints *with* their content from a pip command.
 
   ``pip install requests>=2.0`` is safe, single-purpose pip syntax; the
   version operators collide with the shell-redirect deny token, so pip
-  commands are pre-cleaned. Composition/fetcher tokens stay visible.
+  commands are pre-cleaned. Operator and version content go together —
+  leaving the bare ``1.0`` behind would make the cleaned command lie
+  about what it installs. Only operators glued to a name/paren (real
+  pip spec syntax) are stripped; spaced operators stay visible so the
+  redirect deny rule still rejects shell redirections like
+  ``pkg > /dev/null``.
   """
-  return re.sub(r"(?<=\S)(>=|<=|==|!=|~=|>|<)", " ", command)
+  # Glued form (``pkg>=1.0``) and comma chains (``pkg>=1.0,<2.0``).
+  command = re.sub(rf"(?<=[\w)\]])\s*{_VERSION_OP}[\w.+-]*", "", command)
+  command = re.sub(rf",\s*{_VERSION_OP}[\w.+-]*", "", command)
+  # Parenthesized form: ``pkg(>=1.0)``.
+  command = re.sub(rf"\(\s*{_VERSION_OP}[\w.+-]*\s*\)", "", command)
+  return command
 
 
 def strip_to_manifest_card(package, manifests, reason=None):
@@ -285,6 +328,35 @@ def _python_facts(manifests):
   return {"name": name, "declared": declared, "sources": sources}
 
 
+def _looks_like_requirement_name(name):
+  """Name-shaped gate: non-empty, no URL separators or spec syntax."""
+  return bool(re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?", name or ""))
+
+
+def _names_from_requirement_token(token):
+  """Names hidden in direct references / VCS requirement tokens.
+
+  Handles ``pkg@git+https://...`` (left side) and
+  ``git+https://...#egg=y`` (``egg=`` fragment, order-independent).
+  URL bodies and fragments without an ``egg=`` name yield nothing, so
+  a VCS URL can no longer silently install a package the spec cannot
+  name; legacy ``egg=name-version`` suffixes are kept whole.
+  """
+  head, _, fragment = token.partition("#")
+  names = []
+  if "@" in head:
+    candidate = head.split("@", 1)[0].rstrip("/").split("[", 1)[0].strip()
+    if _looks_like_requirement_name(candidate):
+      names.append(candidate)
+  for piece in fragment.split("&"):
+    piece = piece.strip()
+    if piece.startswith("egg="):
+      candidate = piece[len("egg="):].strip().split("[", 1)[0]
+      if _looks_like_requirement_name(candidate):
+        names.append(candidate)
+  return names
+
+
 def _pip_names(commands):
   """Positional package names mentioned in pip-family commands.
 
@@ -313,16 +385,31 @@ def _pip_names(commands):
         if token in _PIP_OPTIONS_WITH_ARG:
           next(iterator, None)  # consume the option's argument
         continue
-      if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", token):
-        continue  # env-var assignment prefix (FOO=bar pip install ...)
+      # env-var assignment prefix (``FOO=bar pip install ...``): a
+      # single ``=``; a doubled ``==`` is a requirement specifier
+      # (``pkg==1.2.3``), which must still yield its name.
+      if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=(?!=)", token):
+        continue
       if token.startswith("."):
         continue  # local tree targets: ".", "./", ".[extra]"
+      # PEP 508 direct reference / VCS URL requirement (``pkg @ git+...``,
+      # ``pkg@git+...``, ``git+...#egg=y``): the requirement name is the
+      # left side or the ``#egg=`` fragment; the URL side itself must
+      # not leak in as a name.
+      if "@" in token or "#" in token:
+        if token != "@":
+          for name in _names_from_requirement_token(token):
+            names.append(name)
+        continue
       # Version specifiers (``requests>=2.0``) are stripped by the
       # same regex pass that would also strip ``FOO=bar`` inside a
       # package token; versioned names must survive this filter.
       name = token.rstrip("/")
       name = name.split("[", 1)[0]
       name = re.split(r"[<>=!~;]", name, maxsplit=1)[0].strip()
+      # Parenthesized specifiers (``pkg(>=1.0)``) leave a trailing
+      # paren after the version split; it is not part of the name.
+      name = name.strip("(),")
       if name and not name.startswith("git+") and not name.startswith("http"):
         names.append(name)
   return names
@@ -381,13 +468,17 @@ def _manager_names(method, commands):
   """Dependency names after ``vcpkg install`` / ``conan install``."""
   head = {"vcpkg": "vcpkg install", "conan": "conan install"}[method]
   names = []
+  options_with_arg = _MANAGER_OPTIONS_WITH_ARG.get(method, frozenset())
   for command in commands:
     tokens = command.split()
     joined = " ".join(tokens[:2])
     if joined != head:
       continue
-    for token in tokens[2:]:
+    iterator = iter(tokens[2:])
+    for token in iterator:
       if token.startswith("-"):
+        if token in options_with_arg:
+          next(iterator, None)  # consume the option's value
         continue
       name = token.split(":", 1)[0]  # strip :triplet / :feature
       name = name.split("/", 1)[0] if method == "conan" else name

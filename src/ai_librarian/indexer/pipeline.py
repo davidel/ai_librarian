@@ -706,6 +706,11 @@ class IndexPipeline:
     with self._deferred_lock:
       self._deferred.pop(tuple(members), None)
 
+  def _deferred_lookup(self, members):
+    """Lock-guarded entry read: the ledger is mutated by worker threads."""
+    with self._deferred_lock:
+      return self._deferred.get(tuple(members))
+
   def _rehydrate_deferred(self):
     """Seed the ledger from the previous run's side record."""
     stored = self._store.get("symbol", f"pkg:{self._package.package_id}:deferred") or {}
@@ -835,7 +840,7 @@ class IndexPipeline:
     # Embed-only repair: summaries are hash-fresh and the item sits in
     # the ledger as embed-deferred — skip the chat round-trip and
     # re-embed straight from the stored records.
-    marked = self._deferred.get(tuple(members))
+    marked = self._deferred_lookup(members)
     if marked and marked["reason"] == "embed" and self._summary_is_fresh(
         members, inputs):
       for member in members:

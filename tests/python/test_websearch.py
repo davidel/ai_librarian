@@ -250,6 +250,25 @@ def test_serper_serpapi_brightdata_google_normalize_payloads():
   assert http.calls[3][3]["cx"] == "cx-id"
   assert http.calls[3][3]["num"] == 5
 
+  # N-16: backend_urls.brightdata must point the SERP call at the
+  # configured superproxy deployment, exactly like tavily/serper.
+  http.queue(
+      "https://superproxy.example/request",
+      _http_response(content=_json_bytes({
+          "organic": [{
+              "title": "BD proxy hit",
+              "link": "https://bdp.example/",
+              "snippet": "sn"
+          }]
+      })))
+  proxied = BrightDataSearch(http,
+                             api_key="bk",
+                             zone="serp",
+                             endpoint="https://superproxy.example/request")
+  assert proxied.search("q", 5)[0]["url"] == "https://bdp.example/"
+  assert http.calls[4][1] == "https://superproxy.example/request"
+  assert http.calls[4][4]["zone"] == "serp"
+
 
 def test_chain_first_backend_with_results_wins():
   http = FakeHttp()

@@ -124,8 +124,10 @@ def websearch_services(config):
       "serpapi":
           lambda: SerpApiSearch(http, keys["serpapi"], endpoint=urls.get("serpapi")),
       "brightdata":
-          lambda: BrightDataSearch(http, keys["brightdata"], settings["brightdata_zone"]
-                                  ),
+          lambda: BrightDataSearch(http,
+                                   keys["brightdata"],
+                                   settings["brightdata_zone"],
+                                   endpoint=urls.get("brightdata")),
       "searxng":
           lambda: SearxngSearch(http, settings["searxng_url"]),
       "duckduckgo":

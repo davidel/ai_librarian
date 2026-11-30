@@ -238,15 +238,16 @@ class BrightDataSearch(SearchBackend):
   name = "brightdata"
   _ENDPOINT = "https://api.brightdata.com/request"
 
-  def __init__(self, http, api_key, zone):
+  def __init__(self, http, api_key, zone, endpoint=None):
     super().__init__(http)
     self._api_key = api_key
     self._zone = zone
+    self._endpoint = endpoint or self._ENDPOINT
 
   def search(self, query, max_results):
     response = self._http.request(
         "POST",
-        self._ENDPOINT,
+        self._endpoint,
         headers={
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
