@@ -167,6 +167,14 @@ Using `collections.namedtuple` with explicit `to_dict()`/`from_dict()` provides:
 #### **Deliberate Absence of Static Type Annotations**
 The project intentionally avoids Python type annotations (PEP 484) as a design constraint. Instead:
 
+> **RULE (project convention, confirmed by the maintainer): Python typing
+> annotations are NOT ALLOWED in this project.** Do not add PEP 484
+> annotations of any kind — no parameter, return, or attribute hints
+> (`def f(x: int) -> str`, `self.x: dict[...]`), no `from __future__
+> import annotations` scaffolding, and no `typing` imports. Types are
+> documented in docstrings and validated at boundaries via
+> `isinstance`/`namedtuple` constructors.
+
 > **[Annotation 10]** — Verified. No PEP 484 annotations in `src/` (all
 > parameters are plain names); runtime `isinstance` validation lives in
 > `models.py` helpers. Partial counter-example: five modules do use
@@ -177,6 +185,17 @@ The project intentionally avoids Python type annotations (PEP 484) as a design c
 > signatures, not for every attribute annotation. Ruff ignores
 > UP007/UP035/UP045 (PEP-604/585 syntax rules), consistent with this
 > policy.
+
+> **[V-Annotation 58]** — ✓ The rule itself is correct and is now recorded
+> verbatim above. ⚠ **But `[Annotation 10]`'s "counter-example" is
+> wrong**: there are **zero** inline attribute annotations anywhere in
+> `src/` (`grep -rnE 'self\.[a-zA-Z_]+: '` → 0 hits; verified
+> 2026-11-30). The `self.symbols: dict[...]` snippet the annotation points
+> at is the review's *illustrative* code at §5.2, **not** the real source
+> — `graph.py:68` is plain `self.symbols = {}`. Consequently the five
+> `from __future__ import annotations` imports are **dead scaffolding**
+> (nothing to postpone), which this new rule would forbid outright; see
+> New finding **N-19** in §13.
 - Runtime validation via `isinstance` checks at boundaries (e.g., `_require_tuple_span`, `_validate_string_list` in `models.py`)
 - Docstrings document types in Google/NumPy style
 - `to_dict()`/`from_dict()` provide explicit serialization contracts
@@ -479,6 +498,23 @@ Uses default tokenizer. For code search, a custom tokenizer (splitting on `_`, `
 > (reserved words crash the channel). A `unicode61 tokenizer with
 > separators` plus quote-joining on the query side would address both.
 
+> **[V-Annotation 59]** — ✗ **Inaccurate on two counts** (verified against
+> `sqlite_store.py:70–80`, 2026-11-30):
+> 1. The table is **not** the default tokenizer and **does** carry a
+>    `tokenize=` clause. The DDL is
+>    `CREATE VIRTUAL TABLE symbols_fts USING fts5(..., tokenize='porter
+>    unicode61')`. The review's premise ("uses default tokenizer") and
+>    `[Annotation 27]`'s "(no `tokenize=` clause)" are both false.
+> 2. Because `porter` stemming is active, README's claim of "exact"
+>    lexical matching is looser than stated (`load`/`loads`/`loaded`
+>    conflate). The *real* recall gap is that `unicode61` splits on `_`,
+>    `.`, and `::` too — but that is a tokenizer-class choice, not "no
+>    tokenizer". The still-correct part is the query-side grammar bug
+>    (N-01), which is independent of the tokenizer.
+> So the review's recommendation ("add a custom tokenizer") is partly
+> already implemented; the actionable remainder is the N-01 query fix and
+> (optionally) an `unicode61` `separators` tweak for camelCase.
+
 ---
 
 ## 6. Correctness & Edge Cases
@@ -499,6 +535,18 @@ Kosaraju's algorithm collapses mutually recursive functions into single summariz
 - Direct recursion
 - Mutual recursion (A→B→A)
 - Method containment (methods summarized with class)
+
+> **[V-Annotation 60]** — ✗ **Wrong algorithm named**. The implementation
+> is **iterative Tarjan**, not Kosaraju: `SymbolGraph._tarjan_scc`
+> (`graph.py:289`, 57 lines) with an explicit `call_stack`/`lowlink`
+> loop, and the module docstring itself records the decision ("*Why
+> Tarjan and not Kahn's algorithm?* … *Why iterative Tarjan (no
+> recursion)?*", `graph.py:29–34`). `[Annotation 11]` already quotes that
+> docstring correctly, so the naming error is isolated to this bullet.
+> Tarjan vs Kosaraju matters here only for the recorded rationale
+> (single pass, also yields a topological order); behaviourally the
+> bullets (direct/mutual recursion, method containment) are all
+> supported — verified by `tests/python/test_graph.py`.
 
 #### Graceful Degradation Everywhere
 - LLM failure → persist structural rows, defer summaries
@@ -564,6 +612,19 @@ return IMPORT_EXTERNAL, root
 > trees. The suggested `_CPP_ROOTS` expansion (sys/, arpa/, netinet/,
 > net/, linux/) is the right minimal fix; a `<...>` + single-segment
 > already-KNOWN rule covers the rest.
+
+> **[V-Annotation 61]** — ⚠ **Conclusion correct, API name wrong.**
+> Re-executed 2026-11-30 against the real classes: the callable that
+> produces `(EXTERNAL, '<sys/stat.h>')` is **`ImportGate.classify(raw,
+> language, local_modules)`** (`pipeline.py:199`), *not*
+> `KnownEcosystemRegistry.classify(...)`. The registry's
+> `classify(qualified_name)` takes **one** positional arg and returns an
+> `EcosystemClassification` enum (`registry.py`); calling it as written in
+> the annotation raises `TypeError: classify() takes 1 positional
+> argument but 3 were given`. Verified results via the correct API:
+> `<sys/stat.h>`, `<netinet/in.h>`, `<arpa/inet.h>` → EXTERNAL;
+> `<cstdio>`, `<vector>`, `<boost/version.hpp>`, `<eigen3/Eigen/Dense>` →
+> KNOWN. The fix suggestion stands.
 
 #### Deferred Item Cascade
 When a dependency fails, consumers are deferred. But the cascade logic in `_process_item_inner()`:
@@ -842,6 +903,15 @@ If storage schema changes, no documented migration path.
    > (graph, registry, cpp_adapter, python_adapter, base). Rolling it out
    > remains a reasonable polish item.
 
+   > **[V-Annotation 62]** — ✗ **This recommendation is now void and should be
+   > retired.** It directly contradicts the project rule recorded in §2.1
+   > ("Python typing annotations are NOT ALLOWED"). The five
+   > `from __future__ import annotations` imports are already dead
+   > scaffolding (nothing to postpone — New finding N-19), so "rolling it
+   > out" would add forbidden scaffolding to 15 more modules. Net: this item
+   > should be closed as **won't-fix / reversed**, and the five existing
+   > imports removed.
+
 ---
 
 ## 11. Conclusion
@@ -1101,6 +1171,138 @@ cache directory, so these are one careless `git add .` away from being
 tracked, and CI's pytest/ruff runs will keep recreating them. Suggested
 fix: add `.pytest_cache/`, `.ruff_cache/`, `__pycache__/`, and
 `*.pyc` to the repo-level `.gitignore` (covering `tools/` too).
+
+---
+
+## 13. New Findings (Third-Pass Review, 2026-11-30)
+
+Independent verification pass over the codebase and over the review +
+first-pass annotations above. Verification methods used this pass:
+full `python3 -m pytest tests/python` (**293 passed, 1 skipped**),
+`ruff check src tools` (**clean**), `format_file` (yapf, `.style.yapf`),
+plus the scratch harnesses under `.chatty/scratch/` cited per finding.
+The findings below are **new** (not in N-01…N-15) and **none are covered
+by a currently-failing test**. They are ordered by severity.
+
+### N-16 · P2 — `websearch.backend_urls.brightdata` is validated but silently ignored
+
+The config layer accepts and validates `websearch.backend_urls.<name>`
+for every keyed backend (`config.py:617–633`) and stores the map in
+`config.websearch["backend_urls"]`. `service.websearch_services`
+(`service.py:92–143`) then constructs each backend with its override —
+**except `brightdata`**, which is built as:
+
+```python
+"brightdata":
+    lambda: BrightDataSearch(http, keys["brightdata"], settings["brightdata_zone"]),
+```
+
+`BrightDataSearch.__init__` (`websearch/search.py:241`) has **no
+`endpoint` parameter** (unlike `TavilySearch`, `SerperSearch`, etc., which
+all take `endpoint=None`), so the override can never be applied. The
+documented superproxy deployment pattern (`config.example.yaml`'s
+commented `backend_urls:` block) therefore **does not work for
+brightdata**: the request goes to the hard-coded
+`https://api.brightdata.com/request`, bypassing the local
+auth-injecting proxy — and in a locked-down environment that means a
+direct outbound call with the placeholder key.
+
+Reproduced (`python3 .chatty/scratch/probe_new3.py`): with
+`backend_urls.brightdata = "https://proxy.example/bd"` set, the built
+`BrightDataSearch` still reports `_ENDPOINT = https://api.brightdata.com/request`.
+Suggested fix: give `BrightDataSearch.__init__` an `endpoint=None`
+parameter and pass `settings.get("backend_urls", {}).get("brightdata")`,
+matching the other keyed backends.
+
+### N-17 · P2 — list-valued config cannot be set through environment variables
+
+Environment overrides are parsed as **strings** only
+(`config.py:391–403`: `_env_overrides_tree` stores `environ[key]` raw,
+and `_materialize_env_tree` never coerces). Scalars are fine because
+`_materialize*` coerces (`_as_int`/`_as_bool`), but list-valued keys —
+`websearch.backends` and `source_lookup_paths` — require an actual
+`list` and hard-fail otherwise:
+
+```
+AI_LIBRARIAN_WEBSEARCH__BACKENDS="tavily"        -> ConfigError: The websearch.backends must be a list of strings
+AI_LIBRARIAN_WEBSEARCH__BACKENDS="['tavily']"    -> ConfigError: The websearch.backends must be a list of strings
+AI_LIBRARIAN_WEBSEARCH__BACKENDS='["tavily"]'    -> ConfigError: The websearch.backends must be a list of strings
+```
+
+(Reproduced in `.chatty/scratch/probe_more.py`.) There is **no** accepted
+env syntax for these keys, so any container/CI deployment that must
+configure the backend list via env is forced to ship a config file. Note
+the CLI `--config` override path *does* work (it runs
+`ast.literal_eval` through `_parse_override_value`), so the two override
+channels are inconsistent. Suggested fix: have `_materialize_env_tree`
+(or the list validators) accept a comma-separated string / JSON array for
+list-typed keys, mirroring the CLI literal-eval behaviour.
+
+### N-18 · P3 — Dead code: write-only completion marker and unused API methods
+
+Several public/metadata items are defined but never used by production
+code (verified by repo-wide reference count):
+
+- **`SQLiteIndexStore.set_completed` / `is_completed`** (`sqlite_store.py:212–223`,
+  declared abstract in `storage/base.py:58–62`): the pipeline writes the
+  marker at run end (`pipeline.py:331`) but **nothing ever calls
+  `is_completed`** — grep returns only the two definitions. The
+  "completion marker" is therefore write-only and cannot influence
+  re-index decisions (the pipeline re-parses everything every run by
+  design). Either consume it (skip completed packages in `auto-index`) or
+  drop the pair.
+- **`get_package` / `delete_package`** (`sqlite_store.py:362–368`): not
+  called in `src/` (only `get_package` is touched by one test).
+- **`ConfigSnapshot.redacted_dict`** (`config.py:227`): no caller.
+- **`SymbolGraph._class_names`** (`graph.py:257`): no caller.
+
+None are bugs, but they imply capabilities (resume/skip, secret-safe config
+dumps, class-name lookup) that do not exist. Suggested fix: remove, or
+wire up and test.
+
+### N-19 · P3 — `from __future__ import annotations` in five modules is dead scaffolding
+
+`graph.py:52`, `parsing/registry.py:18`, `parsing/cpp_adapter.py:29`,
+`parsing/python_adapter.py:23`, and `parsing/base.py:26` all carry
+`from __future__ import annotations`, but the codebase has **no**
+annotations for it to postpone (see V-Annotation 58). It is a no-op today
+and is explicitly forbidden by the project rule in §2.1. Suggested fix:
+remove the five imports; add a `ruff`/CI guard (e.g. an
+`flake8-future-annotations`-style check or a simple grep gate) so the rule
+stays enforced rather than aspirational.
+
+### N-20 · P3 — Environment scalar/subtree collisions silently drop subtrees
+
+`_env_overrides_tree` (`config.py:391–403`) inserts each env key by
+walking/creating nested dicts and setting `node["__value__"]`, but a key
+that is both a scalar and a parent of other keys collapses silently: with
+`AI_LIBRARIAN_INDEX_STORE_URI` **and**
+`AI_LIBRARIAN_INDEX_STORE_URI__FOO` set, `_materialize_env_tree` picks the
+`__value__` scalar and **discards the entire `foo` subtree** with no
+error (reproduced in `.chatty/scratch/probe_dead.py` →
+`load_config` returns `sqlite:x`, the `foo` child is gone). The same
+class of loss is visible in `_deep_merge` (`config.py:383`), where
+"scalar over dict" replaces the dict wholesale. For a config system whose
+stated goal is loud, debuggable failures, silent subtree loss on a typo'd
+env var is a real footgun. Suggested fix: raise `ConfigError` when a
+scalar and a subtree occupy the same path.
+
+---
+
+### Verification summary for this pass
+
+| Check | Command | Result |
+|-------|---------|--------|
+| Test suite | `python3 -m pytest tests/python` | 293 passed, 1 skipped |
+| Lint | `ruff check src tools` | clean |
+| N-01 repro | `.chatty/scratch/verify_claims.py` | `OR/AND/NOT` raise `OperationalError`; `NEAR` → `[]` |
+| N-03 repro | `.chatty/scratch/verify_claims.py` | `[fe80::1]`, `[fc00::1]`, `[fd12::1]` ALLOWED (gap confirmed) |
+| N-16 repro | `.chatty/scratch/probe_new3.py` | brightdata override ignored |
+| N-17/N-20 repro | `.chatty/scratch/probe_more.py`, `probe_dead.py` | both confirmed |
+
+No P0/P1 regression was introduced by the first-pass annotations;
+findings N-16/N-17 are the most actionable new items (both are
+config/plumbing gaps, not architectural).
 
 ---
 
