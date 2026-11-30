@@ -68,7 +68,7 @@ class _Superproxy:
     last_error = None
     while time.monotonic() < deadline:
       if self.proc.poll() is not None:
-        raise RuntimeError("superproxy exited during startup; "
+        raise RuntimeError("Superproxy exited during startup; "
                            f"log: {self.log_path}")
       try:
         with urllib.request.urlopen(url, timeout=1.0) as response:
@@ -77,7 +77,7 @@ class _Superproxy:
       except OSError as error:
         last_error = error
       time.sleep(0.1)
-    raise RuntimeError(f"superproxy not ready: {last_error}")
+    raise RuntimeError(f"Superproxy not ready: {last_error}")
 
   def stop(self):
     self.proc.terminate()

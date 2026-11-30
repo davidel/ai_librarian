@@ -14,16 +14,16 @@ class Handler:
   providers need nothing else, body-injecting ones override
   ``transform_body``."""
 
-  name = ""
-  upstream = ""
-  auth_env = ""
+  NAME = ""
+  UPSTREAM = ""
+  AUTH_ENV = ""
   # (path, allowed methods) pairs; exact path match only.
   ALLOWED = ()
   # (connect, read) seconds. LLM handlers need a long read budget.
-  timeout = (10.0, 30.0)
+  TIMEOUT = (10.0, 30.0)
 
   def __init__(self, env):
-    self._key = env.get(self.auth_env, "").strip()
+    self._key = env.get(self.AUTH_ENV, "").strip()
 
   def enabled(self):
     return bool(self._key)
@@ -35,7 +35,7 @@ class Handler:
   def disabled_reason(self):
     if self._key:
       return ""
-    return f"missing env {self.auth_env}"
+    return f"missing env {self.AUTH_ENV}"
 
   def allows(self, path, method):
     """Exact path match against ALLOWED; anything else is 404."""
@@ -71,4 +71,4 @@ class Handler:
     if body is not None and "Content-Type" not in headers:
       headers["Content-Type"] = content_type or "application/octet-stream"
     content = content_override if content_override is not None else body
-    return method, f"{self.upstream}/{path}", headers, content
+    return method, f"{self.UPSTREAM}/{path}", headers, content

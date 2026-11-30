@@ -84,33 +84,26 @@ _SHORT_LEVEL_IDS = {
     DEBUG3: "D3",
 }
 
+_LEVELS_REGISTERED = False
 
-def _register_levels():
-  """Idempotently register the extended levels on the logging module."""
+
+def _add_levels():
+  """Register the extended levels on the logging module (run once).
+
+  Mirrors `py_misc_utils.alog`: only `logging.addLevelName` is called —
+  that is what makes `record.levelname` and `getLevelName()` spell the
+  names correctly, and nothing else is needed. Convenience methods on
+  `logging.Logger` are deliberately NOT injected; call
+  `logger.log(DEBUG1, ...)` instead. Registration happens inside
+  `setup_logging()` rather than at import so that merely importing this
+  module has no global side effect.
+  """
+  global _LEVELS_REGISTERED
+  if _LEVELS_REGISTERED:
+    return
   for name, level in EXTENDED_LEVELS.items():
-    lower = name.lower()
-    if not hasattr(logging, name):
-      logging.addLevelName(level, name)
-      setattr(logging, name, level)
-      if not hasattr(logging, lower):
-
-        def _make_logger_method(level_value, method_name):
-
-          def method(self, message, *args, **kwargs):
-            if self.isEnabledFor(level_value):
-              # stacklevel=2 attributes the record to the *caller's*
-              # module, so the header's MODULE field matches alog's
-              # (std logging's own convenience methods rely on the
-              # same mechanism).
-              self._log(level_value, message, args, **kwargs, stacklevel=2)
-
-          method.__name__ = method_name
-          return method
-
-        setattr(logging.Logger, lower, _make_logger_method(level, lower))
-
-
-_register_levels()
+    logging.addLevelName(level, name)
+  _LEVELS_REGISTERED = True
 
 
 def _resolve_level(name):
@@ -120,7 +113,7 @@ def _resolve_level(name):
   try:
     return int(name)
   except (TypeError, ValueError):
-    raise ValueError(f"unknown log level {name!r}") from None
+    raise ValueError(f"Unknown log level {name!r}") from None
 
 
 class Formatter(logging.Formatter):
@@ -166,7 +159,7 @@ def _apply_mod_levels(spec):
       continue
     mod, sep, level_name = item.partition(":")
     if not sep or not mod:
-      raise ValueError("--log_mod_levels entries must be `module:level`")
+      raise ValueError("Each --log_mod_levels entry must be `module:level`")
     logging.getLogger(mod).setLevel(_resolve_level(level_name))
 
 
@@ -179,6 +172,7 @@ def setup_logging(log_level="info",
   `emit_extra` is the `--log_emit_extra` list of LogRecord attribute
   names appended to each header (alog semantics), e.g. `["funcName"]`.
   """
+  _add_levels()
   level = _resolve_level(log_level)
   root = logging.getLogger()
   root.setLevel(level)

@@ -243,7 +243,7 @@ def test_fetch_symbol_source_tool_unknown_id_maps_to_tool_error(tmp_path):
   from mcp.server.mcpserver.exceptions import ToolError
   store = SQLiteIndexStore(uri=str(tmp_path / "idx.db"), embedding_dimension=8)
   fetcher = _fetcher(store)
-  with pytest.raises(ToolError, match="unknown symbol_id"):
+  with pytest.raises(ToolError, match="Unknown symbol_id"):
     mcp_server.fetch_symbol_source_tool(fetcher, "::nope")
   store.close()
 

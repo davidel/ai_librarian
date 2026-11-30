@@ -83,7 +83,7 @@ class SourceFetcher:
     """Resolve one symbol to text-or-URL (+ optional internal deps)."""
     record = self._store.get("symbol", symbol_id)
     if record is None or not record.get("coordinates"):
-      raise LookupError(f"unknown symbol_id {symbol_id!r}")
+      raise LookupError(f"Unknown symbol_id {symbol_id!r}")
     coordinates = record["coordinates"]
     package = self._store.get("package", record.get("package_id")) or {}
     resolved = self._resolve_source(record.get("package_id"), coordinates, package)

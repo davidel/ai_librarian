@@ -42,18 +42,18 @@ class ParseError(Exception):
 class LanguageAdapter:
   """Base class for per-language symbol extractors.
 
-  Subclasses implement `extract_file`; they must also set `language_name`
-  and `extensions` (used by `get_adapter` dispatch). Instances are cheap
+  Subclasses implement `extract_file`; they must also set `LANGUAGE_NAME`
+  and `EXTENSIONS` (used by `get_adapter` dispatch). Instances are cheap
   and stateless per call, so a shared instance may be reused.
 
   Attributes:
-    language_name: Lowercase language tag, e.g. ``python``, ``cpp``.
-    extensions: File suffixes (with leading dot) routed to this adapter,
+    LANGUAGE_NAME: Lowercase language tag, e.g. ``python``, ``cpp``.
+    EXTENSIONS: File suffixes (with leading dot) routed to this adapter,
       e.g. ``(".py",)`` or ``(".cpp", ".cc", ".hpp", ".h")``.
   """
 
-  language_name = ""
-  extensions: tuple = ()
+  LANGUAGE_NAME = ""
+  EXTENSIONS = ()
 
   def extract_file(self, file_path, content):
     """Extract symbols + module imports from one file.
@@ -148,13 +148,13 @@ _ADAPTERS = {}
 
 def register_adapter(adapter_cls):
   """Class decorator: bind an adapter class to its file extensions."""
-  if not adapter_cls.language_name:
-    raise ValueError(f"{adapter_cls.__name__} must set language_name")
-  if not adapter_cls.extensions:
-    raise ValueError(f"{adapter_cls.__name__} must set extensions")
-  for extension in adapter_cls.extensions:
+  if not adapter_cls.LANGUAGE_NAME:
+    raise ValueError(f"{adapter_cls.__name__} must set LANGUAGE_NAME")
+  if not adapter_cls.EXTENSIONS:
+    raise ValueError(f"{adapter_cls.__name__} must set EXTENSIONS")
+  for extension in adapter_cls.EXTENSIONS:
     if extension in _ADAPTERS:
-      raise ValueError(f"extension {extension} already bound")
+      raise ValueError(f"Extension {extension} already bound")
     _ADAPTERS[extension] = adapter_cls
   return adapter_cls
 

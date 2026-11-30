@@ -199,8 +199,9 @@ class FakeLLM(LLMTransport):
       return item
     # chat() serves text/JSON only: a scripted tool round here is a
     # test bug and must be loud, not silently coerced.
-    raise TransportError(f"chat() got a scripted tool round for model {self._model!r};"
-                         " use chat_with_tools() or queue a string")
+    raise TransportError(
+        f"The chat() call got a scripted tool round for model {self._model!r};"
+        " use chat_with_tools() or queue a string")
 
   def chat_with_tools(self, messages, tools, temperature=None, max_tokens=None):
     self.invocations.append(
@@ -214,18 +215,18 @@ class FakeLLM(LLMTransport):
       content = item.get("content")
       calls = item.get("tool_calls", [])
       if content is None and not calls:
-        raise TransportError(f"scripted tool round needs 'content' or 'tool_calls'"
+        raise TransportError(f"Scripted tool round needs 'content' or 'tool_calls'"
                              f" for model {self._model!r}")
       return {"content": content, "tool_calls": list(calls)}
     raise TransportError(
-        f"scripted payload must be str or dict for model {self._model!r}")
+        f"Scripted payload must be str or dict for model {self._model!r}")
 
   def _next_scripted(self):
     queue = self._queues.setdefault(self._model, [])
     if not queue:
       # Unscripted calls are loud: a silent canned response
       # would mask rotation/retry bugs in the gateway.
-      raise TransportError(f"no scripted response queued for model {self._model!r}")
+      raise TransportError(f"No scripted response queued for model {self._model!r}")
     item = queue.pop(0)
     if isinstance(item, Exception):
       raise item

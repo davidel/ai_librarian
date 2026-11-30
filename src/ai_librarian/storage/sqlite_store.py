@@ -104,7 +104,7 @@ def _expand_user_path(path):
 class SQLiteIndexStore(IndexStore):
   """v1 embedded backend; opened via `open_index_store('sqlite:...')`."""
 
-  capabilities = frozenset({
+  CAPABILITIES = frozenset({
       CAP_TEXT_SEARCH,
       CAP_VECTOR_SEARCH,
       CAP_ATOMIC_MULTI_KEY,
@@ -115,7 +115,7 @@ class SQLiteIndexStore(IndexStore):
     self.path = _expand_user_path(path)
     if not self.path:
       raise UnsupportedCapabilityError(
-          "sqlite store requires a path: `sqlite:<path>` or `sqlite://<path>`"
+          "The sqlite store requires a path: `sqlite:<path>` or `sqlite://<path>`"
           " (e.g. `sqlite://~/.ai_librarian/index.db`)")
     if self.path != ":memory:":
       os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
@@ -168,7 +168,7 @@ class SQLiteIndexStore(IndexStore):
   def _require_kind(self, kind):
     if kind in _KV_KINDS:
       return f"kv_{kind}"
-    raise KeyError(f"unknown KV kind {kind!r} (have {sorted(_KV_KINDS)!r})")
+    raise KeyError(f"Unknown KV kind {kind!r} (have {sorted(_KV_KINDS)!r})")
 
   def get(self, kind, key):
     table = self._require_kind(kind)
@@ -381,7 +381,7 @@ class _ConnectionTransaction:
 
   def __enter__(self):
     if self._store._txn_depth > 0:
-      raise RuntimeError("transaction already active (non-nestable)")
+      raise RuntimeError("Transaction already active (non-nestable)")
     self._store._conn_lock.acquire()
     try:
       self._store._conn.execute("BEGIN IMMEDIATE")

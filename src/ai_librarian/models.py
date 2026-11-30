@@ -37,14 +37,14 @@ def _require_tuple_span(name, value):
   if (not isinstance(value, tuple) or len(value) != 3 or
       not isinstance(value[0], str) or not isinstance(value[1], int) or
       not isinstance(value[2], int) or value[1] < 1 or value[2] < value[1]):
-    raise TypeError(f"{name} must be a (str, int, int) 1-based span tuple")
+    raise TypeError(f"Field {name} must be a (str, int, int) 1-based span tuple")
 
 
 def _validate_string_list(name, value):
   if value is None:
     return []
   if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
-    raise TypeError(f"{name} must be a list of str")
+    raise TypeError(f"Field {name} must be a list of str")
   return list(value)
 
 
@@ -52,7 +52,7 @@ def _require_type(name, value, expected, allow_none=False):
   if value is None and allow_none:
     return None
   if not isinstance(value, expected):
-    raise TypeError(f"{name} must be {expected}, got {type(value)}")
+    raise TypeError(f"Field {name} must be {expected}, got {type(value)}")
   return value
 
 
@@ -222,9 +222,9 @@ class SourceCoordinate(SourceCoordinateBase):
     for name in ("start_line", "end_line"):
       _require_type(name, locals()[name], int)
     if start_line < 1 or end_line < start_line:
-      raise ValueError(f"invalid line range {start_line}..{end_line}")
+      raise ValueError(f"Invalid line range {start_line}..{end_line}")
     if relative_path.startswith("/") or ".." in relative_path.split("/"):
-      raise ValueError("relative_path must be package-root-relative")
+      raise ValueError("The relative_path must be package-root-relative")
     return super().__new__(cls, package_id, version, relative_path, start_line,
                            end_line, ast_hash)
 
@@ -261,9 +261,9 @@ class SymbolMetadata(SymbolMetadataBase):
     if kind not in cls.KINDS:
       raise ValueError(f"SymbolMetadata.kind must be one of {cls.KINDS!r}")
     if kind == "method" and not parent_symbol_id:
-      raise ValueError('kind == "method" requires parent_symbol_id')
+      raise ValueError("Kind 'method' requires parent_symbol_id")
     if len(summary) > 300:
-      raise ValueError("summary must be <= 300 characters")
+      raise ValueError("The summary must be <= 300 characters")
     self = super().__new__(
         cls,
         symbol_id=symbol_id,
@@ -569,9 +569,9 @@ class ExtractedSymbol(ExtractedSymbolBase):
     if kind not in cls.KINDS:
       raise ValueError(f"ExtractedSymbol.kind must be one of {cls.KINDS!r}")
     if kind == "method" and not parent_symbol_id:
-      raise ValueError('kind == "method" requires parent_symbol_id')
+      raise ValueError("Kind 'method' requires parent_symbol_id")
     if kind in ("class", "struct") and parent_symbol_id:
-      raise ValueError('kind in ("class", "struct") forbids parent_symbol_id')
+      raise ValueError("Kind 'class' or 'struct' forbids parent_symbol_id")
     _require_type("symbol_id", symbol_id, str)
     _require_type("qualified_name", qualified_name, str)
     _require_type("signature", signature, str)
@@ -581,9 +581,9 @@ class ExtractedSymbol(ExtractedSymbolBase):
     for name in ("start_line", "end_line"):
       _require_type(name, locals()[name], int)
     if start_line < 1 or end_line < start_line:
-      raise ValueError(f"invalid line range {start_line}..{end_line}")
+      raise ValueError(f"Invalid line range {start_line}..{end_line}")
     if relative_path.startswith("/") or ".." in relative_path.split("/"):
-      raise ValueError("relative_path must be package-root-relative")
+      raise ValueError("The relative_path must be package-root-relative")
     for edge in calls:
       _require_type("calls[*]", edge, CallEdge)
     for call in dynamic_calls:
@@ -593,7 +593,8 @@ class ExtractedSymbol(ExtractedSymbolBase):
     if decl_coordinates is not None:
       _require_tuple_span("decl_coordinates", decl_coordinates)
     if not has_body and kind not in ("method", "function"):
-      raise ValueError("has_body=False is only meaningful for methods/functions")
+      raise ValueError(
+          "A has_body=False value is only meaningful for methods/functions")
     return super().__new__(
         cls,
         symbol_id=symbol_id,

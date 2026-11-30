@@ -8,6 +8,7 @@ import pytest
 
 from ai_librarian.logging_setup import (
     DEBUG0,
+    DEBUG1,
     EXTENDED_LEVELS,
     SPAM,
     VERBOSE,
@@ -94,7 +95,7 @@ def test_setup_logging_stderr_header():
   handler = logging.StreamHandler(stream)
   handler.setFormatter(Formatter())
   logger.addHandler(handler)
-  logger.debug1("hello %s", "world")
+  logger.log(DEBUG1, "hello %s", "world")
   out = stream.getvalue().strip()
   assert re.match(
       r"^D1\d{8} \d{2}:\d{2}:\d{2}\.\d{6};\d+;test_logging_setup"

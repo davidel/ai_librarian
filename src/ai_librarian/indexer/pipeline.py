@@ -60,6 +60,7 @@ import sys
 import threading
 
 from ai_librarian.indexer.graph import SymbolGraph
+from ai_librarian.indexer.source_loader import gitignore_dirs, is_ignored_dir
 from ai_librarian.indexer.usage import aggregate_usage
 from ai_librarian.llm import prompts
 from ai_librarian.llm.gateway import GatewayError
@@ -128,20 +129,6 @@ IMPORT_EXTERNAL = "EXTERNAL"
 #: policy, never by guessing.
 IMPORT_EXTERNAL_UNRESOLVABLE = "EXTERNAL_UNRESOLVABLE"
 
-_IGNORED_DIRS = frozenset([
-    ".git",
-    "__pycache__",
-    ".venv",
-    "venv",
-    "node_modules",
-    "build",
-    "dist",
-    ".pytest_cache",
-    ".mypy_cache",
-    ".hypothesis",
-    ".ruff_cache",
-])
-
 
 class IndexingError(Exception):
   """Operator-visible indexing failure (bad inputs, config mismatch)."""
@@ -179,9 +166,15 @@ def _resolve_external_source(root, source_lookup_paths):
 
 
 def _walk_source_files(workspace):
-  """Package-root-relative paths of all files, sorted, caches skipped."""
+  """Package-root-relative paths of all files, sorted, caches skipped.
+
+  Skips the loader's `_IGNORED_DIRS` plus the package root's
+  `.gitignore` rules (`gitignore_dirs`), so user-ignored directories
+  never enter the index or the usage census.
+  """
+  gitignore = gitignore_dirs(workspace)
   for current, dirs, files in os.walk(workspace):
-    dirs[:] = sorted(d for d in dirs if d not in _IGNORED_DIRS)
+    dirs[:] = sorted(d for d in dirs if not is_ignored_dir(d, gitignore))
     for name in sorted(files):
       full = os.path.join(current, name)
       rel = os.path.relpath(full, workspace).replace(os.sep, "/")
@@ -455,14 +448,14 @@ class IndexPipeline:
       # policy=fallback, packages whose externals are ALL unresolvable
       # may proceed through the websearch lane.
       raise MissingDependenciesError(
-          f"unresolved external dependencies in {package.package_id}: "
+          f"Unresolved external dependencies in {package.package_id}: "
           f"{externals} — index the providing packages first or extend the "
           "known-ecosystem registry")
     if unresolvables:
       policy = self._websearch_policy()
       if policy == "never":
         raise MissingDependenciesError(
-            f"unresolvable external dependencies in {package.package_id} "
+            f"Unresolvable external dependencies in {package.package_id} "
             f"(no local source, websearch policy=never): {unresolvables}")
       # policy=fallback: proceed into the websearch lane. The per-module
       # lane decision is computed now — the usage surface (pure AST
@@ -748,7 +741,7 @@ class IndexPipeline:
     probe = self._gateway.embed("ai-librarian:dimension-probe")
     if len(probe) != expected:
       raise IndexingError(
-          f"embedding dimension mismatch: transport produced {len(probe)} "
+          f"Embedding dimension mismatch: transport produced {len(probe)} "
           f"dimensions but the profile expects {expected} — fix the "
           "[llm.*.embedding] dimension or switch the model, then reindex")
     return expected

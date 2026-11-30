@@ -83,7 +83,7 @@ class SymbolGraph:
       existing = self.symbols.get(symbol.symbol_id)
       if existing is not None and existing != symbol:
         raise ValueError(
-            f"duplicate symbol_id with different content: {symbol.symbol_id}")
+            f"Duplicate symbol_id with different content: {symbol.symbol_id}")
       self.symbols[symbol.symbol_id] = symbol
 
   # ------------------------------------------------------------------

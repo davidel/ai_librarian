@@ -130,10 +130,10 @@ class SearchEngine:
       summary, package_id, package_name.
     """
     if not query or not query.strip():
-      raise ValueError("query must be a non-empty string")
+      raise ValueError("Query must be a non-empty string")
     query = query.strip()
     if not self._store_has_packages():
-      raise LookupError("the index is empty: run `ai-librarian index` first")
+      raise LookupError("The index is empty: run `ai-librarian index` first")
     lexical, semantic, keywords = self._rewrite(query, rewrite)
     # Channels return {"symbol_id", "score"} dicts; fusion only needs
     # the ranking, so the scores are dropped here.

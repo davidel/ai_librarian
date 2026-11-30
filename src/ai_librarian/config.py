@@ -118,12 +118,12 @@ def _as_bool(value, name):
       return True
     if low in ("0", "false", "no", "off", ""):
       return False
-  raise ConfigError(f"invalid boolean for {name}: {value!r}")
+  raise ConfigError(f"Invalid boolean for {name}: {value!r}")
 
 
 def _as_float(value, name):
   if isinstance(value, bool):
-    raise ConfigError(f"{name} must be a number")
+    raise ConfigError(f"Config field {name} must be a number")
   if isinstance(value, (int, float)):
     return float(value)
   if isinstance(value, str):
@@ -131,12 +131,12 @@ def _as_float(value, name):
       return float(value)
     except ValueError:
       pass
-  raise ConfigError(f"{name} must be a number, got {value!r}")
+  raise ConfigError(f"Config field {name} must be a number, got {value!r}")
 
 
 def _as_int(value, name):
   if isinstance(value, bool):
-    raise ConfigError(f"{name} must be an integer")
+    raise ConfigError(f"Config field {name} must be an integer")
   if isinstance(value, int):
     return int(value)
   if isinstance(value, float) and value.is_integer():
@@ -146,18 +146,18 @@ def _as_int(value, name):
       return int(value)
     except ValueError:
       pass
-  raise ConfigError(f"{name} must be an integer, got {value!r}")
+  raise ConfigError(f"Config field {name} must be an integer, got {value!r}")
 
 
 def _as_str(value, name):
   if not isinstance(value, str):
-    raise ConfigError(f"{name} must be a string, got {value!r}")
+    raise ConfigError(f"Config field {name} must be a string, got {value!r}")
   return value
 
 
 def _require(name, value):
   if value is None or value == "":
-    raise ConfigError(f"{name} is required")
+    raise ConfigError(f"Config field {name} is required")
   return value
 
 
@@ -298,7 +298,7 @@ class Config:
     profile = self.profiles.get(name)
     if profile is None:
       raise ConfigError(
-          f"unknown LLM profile {name!r} (have: {sorted(self.profiles)!r})")
+          f"Unknown LLM profile {name!r} (have: {sorted(self.profiles)!r})")
     return profile
 
 
@@ -321,21 +321,21 @@ def _parse_stack(raw_value, name, providers):
   instead of silently 404ing.
   """
   if raw_value is None:
-    raise ConfigError(f"{name} is required")
+    raise ConfigError(f"Config field {name} is required")
   if not isinstance(raw_value, str):
-    raise ConfigError(f"{name} must be a string, got {raw_value!r}")
+    raise ConfigError(f"Config field {name} must be a string, got {raw_value!r}")
   entries = []
   for part in raw_value.split(","):
     part = part.strip()
     if not part:
-      raise ConfigError(f"empty model stack entry in {name}: {raw_value!r}")
+      raise ConfigError(f"Empty model stack entry in {name}: {raw_value!r}")
     head, sep, rest = part.partition(":")
     if sep and head in providers:
       entries.append({"raw": part, "provider": head, "model": rest})
       continue
     if sep and part.count(":") >= 2:
       raise ConfigError(
-          f"unknown provider {head!r} in {name} {part!r} (registered: {sorted(providers)!r}); bare model"
+          f"Unknown provider {head!r} in {name} {part!r} (registered: {sorted(providers)!r}); bare model"
           " strings must not contain a provider prefix")
     entries.append({"raw": part, "provider": None, "model": part})
   return entries
@@ -345,11 +345,11 @@ def _load_provider_registry(raw_providers):
   providers = {}
   for name, raw in (raw_providers or {}).items():
     if not isinstance(raw, dict):
-      raise ConfigError(f"providers.{name} must be a table")
+      raise ConfigError(f"The providers.{name} must be a table")
     unknown = set(raw) - set(PROVIDER_FIELDS)
     if unknown:
       raise ConfigError(
-          f"unknown providers.{name} fields: {sorted(unknown)!r} (allowed: {list(PROVIDER_FIELDS)!r})"
+          f"Unknown field in providers.{name}: {sorted(unknown)!r} (allowed: {list(PROVIDER_FIELDS)!r})"
       )
     base_url = raw.get("base_url")
     providers[name] = ProviderSpec(
@@ -371,7 +371,7 @@ def _read_config_file(path):
   if path.endswith((".yaml", ".yml")):
     data = yaml.safe_load(text) or {}
     if not isinstance(data, dict):
-      raise ConfigError("config root must be a mapping")
+      raise ConfigError("Config root must be a mapping")
     return data
   try:
     import tomllib
@@ -395,7 +395,7 @@ def _env_overrides_tree(environ):
       continue
     path = [p.lower() for p in key[len(ENV_PREFIX):].split("__")]
     if any(not p for p in path):
-      raise ConfigError(f"malformed environment key {key!r}")
+      raise ConfigError(f"Malformed environment key {key!r}")
     node = tree
     for segment in path:
       node = node.setdefault(segment, {})
@@ -418,15 +418,15 @@ def _validate_known_keys(raw):
   unknown_top = set(raw) - set(TOP_LEVEL_FIELDS)
   if unknown_top:
     raise ConfigError(
-        f"unknown config fields: {sorted(unknown_top)!r} (allowed: {list(TOP_LEVEL_FIELDS)!r})"
+        f"Unknown config fields: {sorted(unknown_top)!r} (allowed: {list(TOP_LEVEL_FIELDS)!r})"
     )
   for profile_name, profile_raw in raw.get("llm", {}).items():
     if not isinstance(profile_raw, dict):
-      raise ConfigError(f"llm.{profile_name} must be a table")
+      raise ConfigError(f"The llm.{profile_name} must be a table")
     unknown = set(profile_raw) - set(PROFILE_FIELDS)
     if unknown:
       raise ConfigError(
-          f"unknown llm.{profile_name} fields: {sorted(unknown)!r} (allowed: {list(PROFILE_FIELDS)!r})"
+          f"Unknown llm.{profile_name} fields: {sorted(unknown)!r} (allowed: {list(PROFILE_FIELDS)!r})"
       )
 
 
@@ -495,16 +495,16 @@ def _materialize(raw, environ):
   config.index_store_uri = _as_str(raw["index_store_uri"], "index_store_uri")
   paths = raw.get("source_lookup_paths", [])
   if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
-    raise ConfigError("source_lookup_paths must be a list of strings")
+    raise ConfigError("The source_lookup_paths must be a list of strings")
   config.source_lookup_paths = list(paths)
   config.snapshot_cache = _as_bool(raw.get("snapshot_cache", True), "snapshot_cache")
   lookup = raw.get("lookup_paths", {})
   if not isinstance(lookup, dict):
-    raise ConfigError("lookup_paths must be a table")
+    raise ConfigError("The lookup_paths must be a table")
   for key in ("symbol", "package"):
     value = lookup.get(key, "auto")
     if value not in ("auto", "first_match", "ask"):
-      raise ConfigError(f"lookup_paths.{key} must be one of 'auto', "
+      raise ConfigError(f"The lookup_paths.{key} must be one of 'auto', "
                         "'first_match', 'ask'")
     config.lookup_paths[key] = value
   config.auto_index_max_packages = _as_int(raw.get("auto_index_max_packages", 5),
@@ -545,18 +545,18 @@ def _materialize_websearch(raw_websearch, config, environ):
       "backend_urls",
   }
   if unknown:
-    raise ConfigError(f"unknown websearch fields: {sorted(unknown)!r} "
+    raise ConfigError(f"Unknown websearch fields: {sorted(unknown)!r} "
                       "(allowed: ['backends', 'backend_urls', 'brightdata_zone', "
                       "'fetch_max_chars', 'max_results', 'max_unknown_apis', "
                       "'policy', 'searxng_url', 'timeout_s'])")
   policy = _as_str(raw_websearch.get("policy", "fallback"), "websearch.policy")
   if policy not in ("fallback", "never"):
-    raise ConfigError("websearch.policy must be 'fallback' or 'never', "
+    raise ConfigError("The websearch.policy must be 'fallback' or 'never', "
                       f"got {policy!r}")
   backends_raw = raw_websearch.get("backends", DEFAULTS["websearch"]["backends"])
   if not isinstance(backends_raw, list) or not all(
       isinstance(name, str) for name in backends_raw):
-    raise ConfigError("websearch.backends must be a list of strings")
+    raise ConfigError("The websearch.backends must be a list of strings")
   known_backends = {
       "tavily",
       "brave",
@@ -574,7 +574,7 @@ def _materialize_websearch(raw_websearch, config, environ):
   # key is sent; the proxy overwrites it.
   override_urls = raw_websearch.get("backend_urls") or {}
   if not isinstance(override_urls, dict):
-    raise ConfigError("websearch.backend_urls must be a table of "
+    raise ConfigError("The websearch.backend_urls must be a table of "
                       "backend name -> full endpoint URL")
   resolved = []
   seen = set()
@@ -583,7 +583,7 @@ def _materialize_websearch(raw_websearch, config, environ):
   for name in backends_raw:
     backend_name = name.lower()
     if backend_name not in known_backends:
-      raise ConfigError(f"websearch.backends entry {name!r} is not a known backend "
+      raise ConfigError(f"The websearch.backends entry {name!r} is not a known backend "
                         f"(known: {sorted(known_backends)!r})")
     if backend_name in seen:
       continue
@@ -608,27 +608,27 @@ def _materialize_websearch(raw_websearch, config, environ):
                         "google, e.g. via an auth-injecting proxy)")
     backend_keys["google_cse_id"] = cse_id or ""
   if not resolved:
-    raise ConfigError("websearch.backends resolved to no usable backend "
+    raise ConfigError("The websearch.backends resolved to no usable backend "
                       f"(missing keys: {missing_keys})")
   if "searxng" in resolved and not _as_str(raw_websearch.get("searxng_url", ""),
                                            "websearch.searxng_url"):
-    raise ConfigError("websearch.searxng_url is required when "
+    raise ConfigError("The websearch.searxng_url is required when "
                       "'searxng' is in websearch.backends")
   backend_urls = raw_websearch.get("backend_urls") or {}
   if not isinstance(backend_urls, dict):
-    raise ConfigError("websearch.backend_urls must be a table of "
+    raise ConfigError("The websearch.backend_urls must be a table of "
                       "backend name -> full endpoint URL")
   urls = {}
   for backend_name, url in sorted(override_urls.items()):
     if backend_name not in resolved:
-      raise ConfigError(f"websearch.backend_urls.{backend_name} names a "
+      raise ConfigError(f"The websearch.backend_urls.{backend_name} names a "
                         "backend that is not configured")
     try:
       parts = urlsplit(url)
     except ValueError as exc:
-      raise ConfigError(f"websearch.backend_urls.{backend_name}: {exc}") from None
+      raise ConfigError(f"The websearch.backend_urls.{backend_name}: {exc}") from None
     if parts.scheme not in ("http", "https") or not parts.netloc:
-      raise ConfigError(f"websearch.backend_urls.{backend_name} must be an "
+      raise ConfigError(f"The websearch.backend_urls.{backend_name} must be an "
                         f"absolute http(s) URL with a host, got {url!r}")
     urls[backend_name] = url.rstrip("/")
   config.websearch = {
@@ -688,7 +688,7 @@ def load_config(path=None, environ=None, overrides=None):
   if path is not None:
     file_data = _read_config_file(path)
     if not isinstance(file_data, dict):
-      raise ConfigError("config root must be a mapping")
+      raise ConfigError("Config root must be a mapping")
     _deep_merge(raw, file_data)
   _deep_merge(raw, _materialize_env_tree(_env_overrides_tree(environ)))
   if overrides:
@@ -719,14 +719,14 @@ def parse_config_override(spec):
   addressable (``llm/indexer_llm.model=openrouter:x``).
   """
   if spec.count("=") < 1:
-    raise ConfigError(f"config override must be CFG_PATH=VALUE: {spec!r}")
+    raise ConfigError(f"Config override must be CFG_PATH=VALUE: {spec!r}")
   path_text, value_text = spec.split("=", 1)
   separator = "/" if "/" in path_text else "."
   keys = path_text.split(separator)
   for key in keys:
     if not key or key != key.strip():
       raise ConfigError(
-          f"config override path has an empty or padded segment: {spec!r}")
+          f"Config override path has an empty or padded segment: {spec!r}")
   return keys, _parse_override_value(value_text)
 
 
@@ -744,6 +744,6 @@ def overrides_from_specs(specs):
       node = node.setdefault(key, {})
       if not isinstance(node, dict):
         raise ConfigError(
-            f"config override path collides with a scalar: {'.'.join(keys)!r}")
+            f"Config override path collides with a scalar: {'.'.join(keys)!r}")
     node[keys[-1]] = value
   return overrides

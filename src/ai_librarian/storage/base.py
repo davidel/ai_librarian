@@ -36,7 +36,7 @@ class IndexStore:
   """Abstract KV-shaped index store interface."""
 
   #: frozenset of capability names this backend supports.
-  capabilities = frozenset()
+  CAPABILITIES = frozenset()
 
   # ----------------------------------------------------------- KV core ---
   def get(self, kind, key):
@@ -81,9 +81,9 @@ class IndexStore:
 
 
 def _require_capability(store, name):
-  if name not in store.capabilities:
+  if name not in store.CAPABILITIES:
     raise UnsupportedCapabilityError(
-        f"backend {type(store).__name__} does not support {name}")
+        f"The backend {type(store).__name__} does not support {name}")
 
 
 def open_index_store(uri, **kwargs):
@@ -96,12 +96,12 @@ def open_index_store(uri, **kwargs):
   scheme, sep, rest = uri.partition(":")
   if not sep:
     raise UnsupportedCapabilityError(
-        f"index_store_uri {uri!r} lacks a scheme (expected `sqlite:...`)")
+        f"The index_store_uri {uri!r} lacks a scheme (expected `sqlite:...`)")
   if scheme == "sqlite":
     from ai_librarian.storage.sqlite_store import SQLiteIndexStore
     return SQLiteIndexStore(uri=rest, **kwargs)
   raise UnsupportedCapabilityError(
-      f"unknown index_store_uri scheme {scheme!r} (supported: 'sqlite')")
+      f"Unknown index_store_uri scheme {scheme!r} (supported: 'sqlite')")
 
 
 @contextlib.contextmanager
@@ -122,7 +122,7 @@ class _SearchMethodsMixin:
     return self._search_vector(embedding, limit)
 
   def transaction(self):
-    if CAP_ATOMIC_MULTI_KEY in self.capabilities:
+    if CAP_ATOMIC_MULTI_KEY in self.CAPABILITIES:
       return self._transaction()
     return _noop_transaction(self)
 

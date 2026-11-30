@@ -5,6 +5,7 @@ import re
 
 import pytest
 import superproxy.handlers
+import superproxy.logging_setup
 from superproxy.handler import Handler
 from superproxy.logging_setup import (
     _LEVEL_ALIASES,
@@ -12,7 +13,6 @@ from superproxy.logging_setup import (
     DEBUG1,
     SPAM,
     Formatter,
-    _register_levels,
     setup_logging,
 )
 from superproxy.registry import build_registry, register, unregister
@@ -35,13 +35,13 @@ def _mk_handler(name, upstream="https://x.example", auth_env="K_X"):
   class _H(Handler):
     pass
 
-  _H.name = name
-  _H.upstream = upstream
-  _H.auth_env = auth_env
+  _H.NAME = name
+  _H.UPSTREAM = upstream
+  _H.AUTH_ENV = auth_env
   _H.ALLOWED = (("/p", ("POST",)),)
-  _H.timeout = (1.0, 2.0)
+  _H.TIMEOUT = (1.0, 2.0)
   registered = register(_H)
-  _REGISTERED.append(registered.name)
+  _REGISTERED.append(registered.NAME)
   return registered
 
 
@@ -110,10 +110,9 @@ def test_disabled_handler_reports_missing_env():
 
 
 def test_extended_levels_are_registered():
-  _register_levels()
+  setup_logging(log_level="info")
   for name in ("SPAM", "VERBOSE", "DEBUG0", "DEBUG1"):
-    assert hasattr(logging, name)
-    assert logging.getLevelName(getattr(logging, name)) == name
+    assert logging.getLevelName(getattr(superproxy.logging_setup, name)) == name
 
 
 def test_level_aliases_and_short_ids():

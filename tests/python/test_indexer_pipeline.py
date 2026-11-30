@@ -191,7 +191,7 @@ def test_embedding_failure_defers_but_keeps_summary(store, tmp_path):
   def flaky_embed(self, text):
     if text.startswith("ai-librarian:dimension-probe"):
       return real_embed(self, text)  # the dimension probe must succeed
-    raise GatewayError("no key")
+    raise GatewayError("No key")
 
   with pytest.MonkeyPatch.context() as mp:
     mp.setattr(LLMGateway, "embed", flaky_embed)

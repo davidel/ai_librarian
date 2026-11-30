@@ -64,10 +64,10 @@ def create_app(env=None):
     client = current_app.config["SUPERPROXY_CLIENT"]
     if request.query_string:
       url = f"{url}?{request.query_string.decode('latin-1')}"
-    timeout = httpx.Timeout(handler.timeout[0],
-                            read=handler.timeout[1],
-                            write=handler.timeout[1],
-                            pool=handler.timeout[0])
+    timeout = httpx.Timeout(handler.TIMEOUT[0],
+                            read=handler.TIMEOUT[1],
+                            write=handler.TIMEOUT[1],
+                            pool=handler.TIMEOUT[0])
     try:
       upstream = client.request(method,
                                 url,

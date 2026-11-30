@@ -77,7 +77,7 @@ def build_server(config, store, gateway):
   try:
     from mcp.server.mcpserver import MCPServer
   except ImportError as exc:
-    raise ImportError("the MCP server requires the optional 'mcp' extra; install it "
+    raise ImportError("The MCP server requires the optional 'mcp' extra; install it "
                       "with: pip install 'ai-librarian[mcp]'") from exc
   engine, fetcher = service.query_services(config, store, gateway)
   server = MCPServer(
@@ -92,10 +92,7 @@ def build_server(config, store, gateway):
       "signatures and summaries (no source text; fetch it with "
       "fetch_symbol_source).",
   )
-  def search_library(query: str,
-                     limit: int = 10,
-                     rewrite: bool = True,
-                     rerank: bool = True):
+  def search_library(query, limit=10, rewrite=True, rerank=True):
     return search_library_tool(engine,
                                query,
                                limit=limit,
@@ -110,7 +107,7 @@ def build_server(config, store, gateway):
       "Set include_internal_deps to also pull direct callees that live in "
       "other packages.",
   )
-  def fetch_symbol_source(symbol_id: str, include_internal_deps: bool = False):
+  def fetch_symbol_source(symbol_id, include_internal_deps=False):
     return fetch_symbol_source_tool(fetcher,
                                     symbol_id,
                                     include_internal_deps=include_internal_deps)

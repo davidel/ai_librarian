@@ -5,11 +5,11 @@ _REGISTRY = {}
 
 def register(handler_cls):
   """Class decorator. Duplicate names are a programming error."""
-  name = handler_cls.name
+  name = handler_cls.NAME
   if not name:
-    raise ValueError(f"handler class {handler_cls!r} has no name")
+    raise ValueError(f"Handler class {handler_cls!r} has no name")
   if name in _REGISTRY:
-    raise ValueError(f"duplicate handler name: {name}")
+    raise ValueError(f"Duplicate handler name: {name}")
   _REGISTRY[name] = handler_cls
   return handler_cls
 

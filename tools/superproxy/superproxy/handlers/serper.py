@@ -6,11 +6,11 @@ from superproxy.registry import register
 
 @register
 class Serper(Handler):
-  name = "serper"
-  upstream = "https://google.serper.dev"
-  auth_env = "SERPER_API_KEY"
+  NAME = "serper"
+  UPSTREAM = "https://google.serper.dev"
+  AUTH_ENV = "SERPER_API_KEY"
   ALLOWED = (("search", ("POST",)),)
-  timeout = (10.0, 30.0)
+  TIMEOUT = (10.0, 30.0)
 
   def auth_headers(self):
     return {"X-API-KEY": self._key}

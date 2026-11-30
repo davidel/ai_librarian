@@ -48,8 +48,8 @@ __all__ = ["CppAdapter", "merge_header_and_impl"]
 class CppAdapter(LanguageAdapter):
   """tree-sitter-cpp extractor; see module docstring for semantics."""
 
-  language_name = "cpp"
-  extensions = (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".h", ".hxx")
+  LANGUAGE_NAME = "cpp"
+  EXTENSIONS = (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".h", ".hxx")
 
   def extract_file(self, file_path, content):
     """Extract symbols + includes from one C++ source file."""
@@ -64,7 +64,7 @@ class CppAdapter(LanguageAdapter):
     try:
       tree = parser.parse(source_bytes)
     except Exception as exc:  # pragma: no cover - defensive
-      raise ParseError(f"tree-sitter failed on {file_path}: {exc}") from exc
+      raise ParseError(f"The tree-sitter parser failed on {file_path}: {exc}") from exc
 
     root = tree.root_node
     symbols = []

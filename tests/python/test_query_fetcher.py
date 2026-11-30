@@ -157,11 +157,11 @@ def test_fetch_reports_unavailable_when_nothing_resolves(store, tmp_path):
 
 def test_fetch_unknown_symbol_id_is_a_clean_error(store):
   fetcher = SourceFetcher(store)
-  with pytest.raises(LookupError, match="unknown symbol_id"):
+  with pytest.raises(LookupError, match="Unknown symbol_id"):
     fetcher.fetch("::nope")
   # Bookkeeping records (no coordinates) are equally unresolvable.
   store.set("symbol", "pkg:local:mylib:imports", {"raw": ["import x"]})
-  with pytest.raises(LookupError, match="unknown symbol_id"):
+  with pytest.raises(LookupError, match="Unknown symbol_id"):
     fetcher.fetch("pkg:local:mylib:imports")
 
 

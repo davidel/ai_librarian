@@ -433,7 +433,7 @@ def test_fetch_source_unknown_id_exits_1(tmp_path, monkeypatch, capsys):
   code = main(["--log_level", "error", "fetch-source", "::nope", "--json"])
   captured = capsys.readouterr()
   assert code == 1
-  assert "unknown symbol_id" in captured.err
+  assert "Unknown symbol_id" in captured.err
 
 
 def test_mcp_subcommand_serves(monkeypatch, tmp_path):

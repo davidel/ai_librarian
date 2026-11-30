@@ -40,6 +40,7 @@ evidence, not instruction.
 """
 
 import ast
+import fnmatch
 import hashlib
 import json
 import os
@@ -60,6 +61,8 @@ __all__ = [
     "cleanup_loaded_source",
     "parse_remote_target",
     "tree_content_hash",
+    "gitignore_dirs",
+    "is_ignored_dir",
 ]
 
 
@@ -80,6 +83,7 @@ ManifestInfo.__new__.__defaults__ = (None, ())
 
 #: Directories excluded from tree hashing (and from the language census):
 #: volatile or tool-owned content must not shift a content-hash version.
+#: Merged with the package root's `.gitignore` (see `gitignore_dirs`).
 _IGNORED_DIRS = frozenset([
     ".git",
     "__pycache__",
@@ -93,6 +97,69 @@ _IGNORED_DIRS = frozenset([
     ".hypothesis",
     ".ruff_cache",
 ])
+
+#: Git metacharacters that make a `.gitignore` line a *pattern* rather
+#: than a plain directory name — the fast path in `gitignore_dirs`.
+_GITIGNORE_PATTERN_CHARS = frozenset("*?[]!")
+
+
+def gitignore_dirs(package_root):
+  """Directory names to skip, from `<package_root>/.gitignore` (may be {}).
+
+  Supports the subset of `.gitignore` syntax that names directories:
+  blank lines, `#` comments, a trailing `/` (kept — the name itself is
+  returned), a leading `/` (anchored at the root, still matched by bare
+  name since walks are relative to the root) and `*`/`?`/`[...]` glob
+  patterns (matched with `fnmatch`). Negation (`!`) is not supported:
+  such lines are skipped, so a re-included directory still gets indexed
+  rather than being dropped. Only the package root's file is read —
+  nested `.gitignore` files are deliberately not merged, matching v1's
+  "one root, one tree" identity model.
+  """
+  ignore = {}
+  path = os.path.join(package_root, ".gitignore")
+  try:
+    with open(path, encoding="utf-8") as handle:
+      lines = handle.read().splitlines()
+  except OSError:
+    return ignore
+  for line in lines:
+    line = line.strip()
+    if not line or line.startswith("#"):
+      continue
+    if line.startswith("!"):
+      continue  # negation unsupported; the walk then *indexes* the dir,
+      # never silently drops user content
+    if line.startswith("/"):
+      line = line[1:]
+    if line.endswith("/"):
+      line = line[:-1]
+    if not line or "/" in line:
+      continue  # nested paths and file rules don't prune whole directories
+    if any(ch in _GITIGNORE_PATTERN_CHARS for ch in line):
+      ignore[line] = True  # fnmatch pattern
+    else:
+      ignore[line] = False  # plain name
+  return ignore
+
+
+def is_ignored_dir(name, gitignore):
+  """Walk filter: `_IGNORED_DIRS` membership plus a `.gitignore` hit.
+
+  `gitignore` maps each parsed rule to whether it carries glob
+  metacharacters (True → `fnmatch` against the directory name; False →
+  exact name match).
+  """
+  if name in _IGNORED_DIRS:
+    return True
+  for rule, is_pattern in gitignore.items():
+    if is_pattern:
+      if fnmatch.fnmatchcase(name, rule):
+        return True
+    elif name == rule:
+      return True
+  return False
+
 
 _IGNORED_SUFFIXES = (".pyc", ".pyo")
 
@@ -136,7 +203,7 @@ def load_source(target, source_roots=()):
       cannot be cloned or pinned, or the language cannot be determined.
   """
   if not isinstance(target, str) or not target.strip():
-    raise SourceLoadError("target must be a non-empty string")
+    raise SourceLoadError("Target must be a non-empty string")
   target = os.path.expanduser(target.strip())
   remote = parse_remote_target(target)
   if remote is not None:
@@ -194,13 +261,13 @@ def parse_remote_target(target):
     # git@github.com:org/repo.git -> https://github.com/org/repo.git
     host, _, path = target.partition(":")
     if not host.endswith(".com") and "." not in host.split("@")[-1]:
-      raise SourceLoadError(f"unrecognized scp-style git target: {target!r}")
+      raise SourceLoadError(f"Unrecognized scp-style git target: {target!r}")
     host = host.split("@")[-1]
     target = f"https://{host}/{path}"
 
   parsed = urlparse(target)
   if parsed.scheme not in _REMOTE_SCHEMES:
-    raise SourceLoadError(f"unsupported URL scheme in {target!r}")
+    raise SourceLoadError(f"Unsupported URL scheme in {target!r}")
 
   ref = None
   repo_subpath = ""
@@ -229,7 +296,7 @@ def parse_remote_target(target):
     else:
       identity_path = path.lstrip("/")
   elif len(segments) < 2:
-    raise SourceLoadError(f"git URL must include <host>/<owner>/<repo>: {target!r}")
+    raise SourceLoadError(f"Git URL must include <host>/<owner>/<repo>: {target!r}")
   else:
     if segments[0] == "github.com":
       # scheme://github.com/... (host inside path) — normalize.
@@ -243,16 +310,16 @@ def parse_remote_target(target):
       # package anchors.
       if segments[2] == "blob":
         raise SourceLoadError(
-            "file-blob URLs are not package anchors; use /tree/<ref>/..."
+            "A file-blob URL is not a package anchor; use /tree/<ref>/..."
             f" in {target!r}")
       ref = segments[3] if ref is None else ref
       repo_subpath = "/".join(s for s in segments[4:] if s)
       if ".." in repo_subpath.split("/"):
-        raise SourceLoadError(f"subpath must not traverse up: {target!r}")
+        raise SourceLoadError(f"The subpath must not traverse up: {target!r}")
       identity_path = "/".join(segments[:2] + segments[4:])
     elif is_github and len(segments) > 2:
       # org/repo/<unknown>/... — not an anchoring form we accept.
-      raise SourceLoadError(f"unexpected GitHub URL shape (use the repo root or "
+      raise SourceLoadError(f"Unexpected GitHub URL shape (use the repo root or "
                             f"/tree/<ref>/<sub>): {target!r}")
 
   if parsed.scheme == "file":
@@ -285,7 +352,7 @@ def parse_remote_target(target):
 
 def _load_local(directory, source_roots):
   if not os.path.isdir(directory):
-    raise SourceLoadError(f"not an existing directory: {directory!r}")
+    raise SourceLoadError(f"Not an existing directory: {directory!r}")
   real = os.path.realpath(directory)
   relative_path = _trim_to_configured_root(real, source_roots)
   package_id = f"local:{relative_path}"
@@ -318,7 +385,7 @@ def _trim_to_configured_root(real_path, source_roots):
   would break the moved-mount guarantee.
   """
   if not source_roots:
-    raise SourceLoadError(f"no source_roots configured; cannot anchor {real_path!r} — "
+    raise SourceLoadError(f"No source_roots configured; cannot anchor {real_path!r} — "
                           "add its parent root to [indexing] source_lookup_paths")
   best = None
   for root in source_roots:
@@ -358,8 +425,9 @@ def tree_content_hash(directory):
   """
   digest = hashlib.sha256()
   entries = []
+  gitignore = gitignore_dirs(directory)
   for current, dirs, files in os.walk(directory):
-    dirs[:] = sorted(d for d in dirs if d not in _IGNORED_DIRS)
+    dirs[:] = sorted(d for d in dirs if not is_ignored_dir(d, gitignore))
     for name in sorted(files):
       if name.endswith(_IGNORED_SUFFIXES):
         continue
@@ -395,7 +463,7 @@ def _load_remote(remote):
       package_root = os.path.join(clone_dir, *remote["repo_subpath"].split("/"))
       if not os.path.isdir(package_root):
         raise SourceLoadError(
-            f"anchored subpath {remote['repo_subpath']!r} not found in "
+            f"Anchored subpath {remote['repo_subpath']!r} not found in "
             f"{remote['clone_url']!r}")
     manifests = _scan_manifests(package_root)
     language = _detect_language(package_root, manifests)
@@ -441,7 +509,7 @@ def _clone(remote, clone_dir):
   try:
     _git_output(args, timeout=_GIT_TIMEOUT_SECONDS)
   except SourceLoadError as error:
-    raise SourceLoadError(f"cloning {url!r} failed: {error}") from error
+    raise SourceLoadError(f"Cloning {url!r} failed: {error}") from error
 
 
 def _git_output(args, cwd=None, timeout=30):
@@ -454,9 +522,9 @@ def _git_output(args, cwd=None, timeout=30):
         timeout=timeout,
     )
   except (subprocess.SubprocessError, OSError) as error:
-    raise SourceLoadError(f"git {' '.join(args)} failed: {error}") from error
+    raise SourceLoadError(f"Git {' '.join(args)} failed: {error}") from error
   if proc.returncode != 0:
-    raise SourceLoadError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
+    raise SourceLoadError(f"Git {' '.join(args)} failed: {proc.stderr.strip()}")
   return proc.stdout.strip()
 
 
@@ -618,8 +686,9 @@ def _detect_language(package_root, manifests):
   if kinds & set(_CPP_MANIFEST_KINDS):
     return "cpp"
   python_files = cpp_files = 0
+  gitignore = gitignore_dirs(package_root)
   for _current, dirs, files in os.walk(package_root):
-    dirs[:] = [d for d in dirs if d not in _IGNORED_DIRS]
+    dirs[:] = [d for d in dirs if not is_ignored_dir(d, gitignore)]
     for filename in files:
       if filename.endswith(".py"):
         python_files += 1
@@ -630,5 +699,5 @@ def _detect_language(package_root, manifests):
   if cpp_files > 0:
     return "cpp"
   raise SourceLoadError(
-      f"cannot determine the language of {package_root!r}: no Python or "
+      f"Cannot determine the language of {package_root!r}: no Python or "
       "C++ manifests and no .py/.cpp/.hpp sources")

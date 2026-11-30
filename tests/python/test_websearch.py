@@ -41,7 +41,7 @@ class FakeHttp:
     self.calls.append((method, url, headers, params, json_body))
     queue = self.scripts.get(url, [])
     if not queue:
-      raise AssertionError(f"unscripted request to {url}")
+      raise AssertionError(f"Unscripted request to {url}")
     item = queue.pop(0)
     if isinstance(item, Exception):
       raise item

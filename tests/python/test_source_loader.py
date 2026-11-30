@@ -8,12 +8,15 @@ shallow-clone machinery as production (no network access anywhere).
 import json
 import os
 import subprocess
+import textwrap
 
 import pytest
 
 from ai_librarian.indexer.source_loader import (
     SourceLoadError,
     cleanup_loaded_source,
+    gitignore_dirs,
+    is_ignored_dir,
     load_source,
     parse_remote_target,
     tree_content_hash,
@@ -192,12 +195,12 @@ def test_local_outside_roots_fails_loudly(tmp_path):
 
 def test_no_roots_configured_fails_with_guidance(tmp_path):
   pkg = _make_py_package(tmp_path, "anywhere")
-  with pytest.raises(SourceLoadError, match="no source_roots configured"):
+  with pytest.raises(SourceLoadError, match="No source_roots configured"):
     load_source(str(pkg))
 
 
 def test_missing_directory_is_rejected(tmp_path):
-  with pytest.raises(SourceLoadError, match="not an existing directory"):
+  with pytest.raises(SourceLoadError, match="Not an existing directory"):
     load_source(str(tmp_path / "nope"))
 
 
@@ -236,6 +239,55 @@ def test_content_hash_ignores_cache_and_bytecode(roots):
   os.makedirs(cache, exist_ok=True)
   _write(cache, "core.cpython-313.pyc", "garbage")
   assert tree_content_hash(pkg) == base
+
+
+def test_gitignore_dirs_parses_root_file(tmp_path):
+  pkg = _make_py_package(str(tmp_path), "gitignore-parsed")
+  _write(
+      pkg, ".gitignore",
+      textwrap.dedent("""\
+      # comment line
+
+      ignored-dir/
+      /anchored-dir/
+      *.tmpdir
+      nested/sub/
+      plainfile.txt
+      """))
+  assert gitignore_dirs(pkg) == {
+      "ignored-dir": False,
+      "anchored-dir": False,
+      "*.tmpdir": True,
+      "plainfile.txt": False,
+  }
+
+
+def test_gitignore_dirs_missing_file_is_empty(tmp_path):
+  pkg = _make_py_package(str(tmp_path), "no-gitignore")
+  assert gitignore_dirs(pkg) == {}
+
+
+def test_is_ignored_dir_matches_names_and_patterns():
+  gitignore = {"generated": False, "*.tmpdir": True}
+  assert is_ignored_dir("generated", gitignore)
+  assert is_ignored_dir("build.tmpdir", gitignore)
+  assert not is_ignored_dir("generated.x", gitignore)
+  assert not is_ignored_dir("src", gitignore)
+  # Hardcoded volatile dirs stay ignored with no .gitignore at all.
+  assert is_ignored_dir("__pycache__", {})
+  assert is_ignored_dir("node_modules", {})
+  assert not is_ignored_dir("src", {})
+
+
+def test_content_hash_skips_gitignored_directory(roots):
+  pkg = _make_py_package(roots, "gitignored")
+  _write(pkg, ".gitignore", "generated/\n")
+  base = tree_content_hash(pkg)
+  _write(os.path.join(pkg, "generated"), "out.txt", "churn")
+  assert tree_content_hash(pkg) == base
+  # And the language census ignores it too (still a Python package).
+  loaded = load_source(str(pkg), source_roots=[str(roots)])
+  assert loaded.package.language == "python"
 
 
 # ---------------------------------------------------------------------------
@@ -431,5 +483,5 @@ def test_census_picks_dominant_language(roots):
 def test_unknown_language_fails_loudly(roots):
   pkg = roots / "emptyish"
   os.makedirs(pkg, exist_ok=True)
-  with pytest.raises(SourceLoadError, match="cannot determine the language"):
+  with pytest.raises(SourceLoadError, match="Cannot determine the language"):
     load_source(str(pkg), source_roots=[str(roots)])

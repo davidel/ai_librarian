@@ -88,11 +88,11 @@ def _pdf_to_text(content, max_chars):
   try:
     from pypdf import PdfReader
   except ImportError as exc:
-    raise FetchError(f"pypdf not importable: {exc}") from exc
+    raise FetchError(f"The pypdf module is not importable: {exc}") from exc
   try:
     reader = PdfReader(io.BytesIO(content))
     if reader.is_encrypted:
-      raise FetchError("the requested PDF is password-protected or encrypted")
+      raise FetchError("The requested PDF is password-protected or encrypted")
     pages_text = []
     for index, page in enumerate(reader.pages):
       page_text = page.extract_text()
@@ -150,7 +150,7 @@ def _extract_text(url, content_type, content, max_chars):
   if content_type.startswith("application/pdf") or url.lower().endswith(".pdf"):
     return _pdf_to_text(content, max_chars)
   if content_type and not content_type.startswith(_ALLOWED_TEXT_PREFIXES):
-    raise FetchError(f"content type {content_type!r} not supported for {url}")
+    raise FetchError(f"Content type {content_type!r} not supported for {url}")
   if content_type.startswith("text/html") or content_type.startswith(
       "application/xhtml"):
     text = _html_to_text(content, content_type)
@@ -188,7 +188,7 @@ def fetch_url(http, url, max_chars=24000):
     if response.status in (301, 302, 303, 307, 308):
       location = response.headers.get("location")
       if not location:
-        raise FetchError(f"redirect from {current} without a Location header")
+        raise FetchError(f"Redirect from {current} without a Location header")
       current = urljoin(current, location)
       _LOG.debug("following redirect to %s", current)
       continue
@@ -196,4 +196,4 @@ def fetch_url(http, url, max_chars=24000):
       raise FetchError(f"HTTP {response.status} from {current}")
     content_type = (response.headers.get("content-type") or "").strip().lower()
     return _extract_text(current, content_type, response.content, max_chars)
-  raise FetchError(f"more than {_MAX_REDIRECT_HOPS} redirects from {url}")
+  raise FetchError(f"More than {_MAX_REDIRECT_HOPS} redirects from {url}")

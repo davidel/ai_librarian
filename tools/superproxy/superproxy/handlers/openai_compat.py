@@ -14,18 +14,18 @@ class _OpenAICompat(Handler):
       ("embeddings", ("POST",)),
       ("models", ("GET",)),
   )
-  timeout = (10.0, 300.0)
+  TIMEOUT = (10.0, 300.0)
 
 
 @register
 class OpenRouter(_OpenAICompat):
-  name = "openrouter"
-  upstream = "https://openrouter.ai/api/v1"
-  auth_env = "OPENROUTER_API_KEY"
+  NAME = "openrouter"
+  UPSTREAM = "https://openrouter.ai/api/v1"
+  AUTH_ENV = "OPENROUTER_API_KEY"
 
 
 @register
 class OpenAI(_OpenAICompat):
-  name = "openai"
-  upstream = "https://api.openai.com/v1"
-  auth_env = "OPENAI_API_KEY"
+  NAME = "openai"
+  UPSTREAM = "https://api.openai.com/v1"
+  AUTH_ENV = "OPENAI_API_KEY"

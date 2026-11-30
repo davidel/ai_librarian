@@ -106,7 +106,7 @@ class LLMGateway:
       ]
     if len(transports) != len(profile.stack):
       raise GatewayError(
-          f"transports ({len(transports)}) must match stack entries ({len(profile.stack)})"
+          f"Transports ({len(transports)}) must match stack entries ({len(profile.stack)})"
       )
     self._entries = [
         _StackEntry(profile, entry, transport)
@@ -155,7 +155,7 @@ class LLMGateway:
         last_error = exc
         self._cool_off(index)
     raise GatewayError(
-        f"all model stack entries failed for profile {self._profile.name!r}: {last_error}"
+        f"All model stack entries failed for profile {self._profile.name!r}: {last_error}"
     )
 
   def _chat_with_retries(self, index, prompt, system, temperature, max_tokens,
@@ -226,7 +226,7 @@ class LLMGateway:
         return parsed
       last_error = "unparseable JSON"
     raise GatewayError(
-        f"structured output failed after {JSON_RETRY_LIMIT} attempts for profile {self._profile.name!r}: {last_error}"
+        f"Structured output failed after {JSON_RETRY_LIMIT} attempts for profile {self._profile.name!r}: {last_error}"
     )
 
   def chat_with_tools(self,
@@ -277,7 +277,7 @@ class LLMGateway:
           self._cool_off(index)
       if answer is None:
         raise GatewayError(
-            f"all model stack entries failed for profile {self._profile.name!r}: {last_error}"
+            f"All model stack entries failed for profile {self._profile.name!r}: {last_error}"
         )
       rounds_used += 1
       calls = answer["tool_calls"]
@@ -343,7 +343,7 @@ class LLMGateway:
         last_error = exc
         self._cool_off(index)
     raise GatewayError(
-        f"all model stack entries failed for profile {self._profile.name!r}: {last_error}"
+        f"All model stack entries failed for profile {self._profile.name!r}: {last_error}"
     )
 
   @property

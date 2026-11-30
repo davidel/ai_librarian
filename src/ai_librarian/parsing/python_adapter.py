@@ -45,8 +45,8 @@ __all__ = ["PythonAdapter"]
 class PythonAdapter(LanguageAdapter):
   """tree-sitter-python extractor; see module docstring for semantics."""
 
-  language_name = "python"
-  extensions = (".py",)
+  LANGUAGE_NAME = "python"
+  EXTENSIONS = (".py",)
 
   @staticmethod
   def _module_prefix(file_path):
@@ -77,7 +77,7 @@ class PythonAdapter(LanguageAdapter):
     try:
       tree = parser.parse(source_bytes)
     except Exception as exc:  # pragma: no cover - defensive
-      raise ParseError(f"tree-sitter failed on {file_path}: {exc}") from exc
+      raise ParseError(f"The tree-sitter parser failed on {file_path}: {exc}") from exc
 
     root = tree.root_node
     symbols = []

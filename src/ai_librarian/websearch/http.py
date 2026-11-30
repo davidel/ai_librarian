@@ -52,7 +52,7 @@ class RequestsHttp(HttpTransport):
     try:
       import requests
     except ImportError as exc:  # pragma: no cover - hard dep, but stay loud
-      raise HttpTransportError(f"requests not importable: {exc}") from exc
+      raise HttpTransportError(f"Requests not importable: {exc}") from exc
     try:
       response = requests.request(method,
                                   url,
@@ -66,5 +66,5 @@ class RequestsHttp(HttpTransport):
       raise HttpTransportError(str(exc)) from exc
     if len(response.content) > _MAX_RESPONSE_BYTES:
       raise HttpTransportError(
-          f"response from {url} exceeds {_MAX_RESPONSE_BYTES} bytes")
+          f"Response from {url} exceeds {_MAX_RESPONSE_BYTES} bytes")
     return HttpResponse(response.status_code, dict(response.headers), response.content)

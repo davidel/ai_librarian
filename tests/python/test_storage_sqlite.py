@@ -61,9 +61,9 @@ def store(tmp_path):
 
 
 def test_capabilities(store):
-  assert Capability.TEXT_SEARCH in store.capabilities
-  assert Capability.VECTOR_SEARCH in store.capabilities
-  assert Capability.ATOMIC_MULTI_KEY in store.capabilities
+  assert Capability.TEXT_SEARCH in store.CAPABILITIES
+  assert Capability.VECTOR_SEARCH in store.CAPABILITIES
+  assert Capability.ATOMIC_MULTI_KEY in store.CAPABILITIES
 
 
 def test_open_index_store_unknown_scheme_is_loud():
@@ -212,7 +212,7 @@ def test_transaction_commits_and_rolls_back_atomically(store):
     with store.transaction():
       store.set("package", "tx2", {"v": 1})
       store.set("symbol", "demo::tx2", {"v": 1})
-      raise ValueError("boom")
+      raise ValueError("Boom")
   assert store.get("package", "tx2") is None
   assert store.get("symbol", "demo::tx2") is None
 

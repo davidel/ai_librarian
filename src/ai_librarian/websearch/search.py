@@ -108,7 +108,7 @@ class TavilySearch(SearchBackend):
                                       "max_results": max_results,
                                   })
     if response.status != 200:
-      raise HttpTransportError(f"tavily returned HTTP {response.status}")
+      raise HttpTransportError(f"The tavily backend returned HTTP {response.status}")
     payload = json.loads(response.content.decode("utf-8", errors="replace"))
     return _results_from_payload(payload.get("results"), "content")
 
@@ -136,7 +136,7 @@ class BraveSearch(SearchBackend):
                                       "count": min(max_results, 20),
                                   })
     if response.status != 200:
-      raise HttpTransportError(f"brave returned HTTP {response.status}")
+      raise HttpTransportError(f"The brave backend returned HTTP {response.status}")
     payload = json.loads(response.content.decode("utf-8", errors="replace"))
     return _results_from_payload((payload.get("web") or {}).get("results"),
                                  "description")
@@ -167,7 +167,7 @@ class GoogleCustomSearch(SearchBackend):
                                       "num": min(max_results, 10),
                                   })
     if response.status != 200:
-      raise HttpTransportError(f"google returned HTTP {response.status}")
+      raise HttpTransportError(f"The google backend returned HTTP {response.status}")
     payload = json.loads(response.content.decode("utf-8", errors="replace"))
     return _results_from_payload(payload.get("items", []), "snippet", url_key="link")
 
@@ -195,7 +195,7 @@ class SerperSearch(SearchBackend):
                                       "num": min(max_results, 20),
                                   })
     if response.status != 200:
-      raise HttpTransportError(f"serper returned HTTP {response.status}")
+      raise HttpTransportError(f"The serper backend returned HTTP {response.status}")
     payload = json.loads(response.content.decode("utf-8", errors="replace"))
     return _results_from_payload(payload.get("organic", []), "snippet", url_key="link")
 
@@ -221,7 +221,7 @@ class SerpApiSearch(SearchBackend):
                                       "num": min(max_results, 20),
                                   })
     if response.status != 200:
-      raise HttpTransportError(f"serpapi returned HTTP {response.status}")
+      raise HttpTransportError(f"The serpapi backend returned HTTP {response.status}")
     payload = json.loads(response.content.decode("utf-8", errors="replace"))
     return _results_from_payload(payload.get("organic_results", []),
                                  "snippet",
@@ -258,7 +258,8 @@ class BrightDataSearch(SearchBackend):
             "format": "json",
         })
     if response.status != 200:
-      raise HttpTransportError(f"brightdata returned HTTP {response.status}")
+      raise HttpTransportError(
+          f"The brightdata backend returned HTTP {response.status}")
     payload = json.loads(response.content.decode("utf-8", errors="replace"))
     return _results_from_payload(payload.get("organic", []), "snippet", url_key="link")
 
@@ -272,7 +273,7 @@ class SearxngSearch(SearchBackend):
     super().__init__(http)
     parts = urlsplit(base_url)
     if parts.scheme not in ("http", "https") or not parts.netloc:
-      raise FetchGuardError(f"searxng_url {base_url!r} is not a valid base URL")
+      raise FetchGuardError(f"The searxng_url {base_url!r} is not a valid base URL")
     self._endpoint = base_url.rstrip("/")
 
   def search(self, query, max_results):
@@ -283,7 +284,7 @@ class SearxngSearch(SearchBackend):
                                       "format": "json",
                                   })
     if response.status != 200:
-      raise HttpTransportError(f"searxng returned HTTP {response.status}")
+      raise HttpTransportError(f"The searxng backend returned HTTP {response.status}")
     payload = json.loads(response.content.decode("utf-8", errors="replace"))
     return _results_from_payload(payload.get("results"), "content")
 
@@ -405,7 +406,8 @@ class DuckDuckGoSearch(SearchBackend):
                                   headers=_user_agent_headers(),
                                   params={"q": query})
     if response.status != 200:
-      raise HttpTransportError(f"duckduckgo returned HTTP {response.status}")
+      raise HttpTransportError(
+          f"The duckduckgo backend returned HTTP {response.status}")
     soup = BeautifulSoup(_decode_markup(response.content), "lxml")
     results = []
     for item in _ddg_results(soup):
@@ -438,7 +440,7 @@ class YahooSearch(SearchBackend):
     url = self._URL + quote_plus(query)
     response = self._http.request("GET", url, headers=_user_agent_headers())
     if response.status != 200:
-      raise HttpTransportError(f"yahoo returned HTTP {response.status}")
+      raise HttpTransportError(f"The yahoo backend returned HTTP {response.status}")
     soup = BeautifulSoup(_decode_markup(response.content), "lxml")
     results = []
     for item in _yahoo_results(soup):
