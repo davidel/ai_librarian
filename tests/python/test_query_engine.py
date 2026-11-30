@@ -6,6 +6,7 @@ use only the public `SearchEngine.search` API.
 """
 
 import json
+import sqlite3
 
 import pytest
 
@@ -292,3 +293,38 @@ def test_search_rejects_empty_query(store):
   engine = SearchEngine(store, gateway=None)
   with pytest.raises(ValueError, match="non-empty"):
     engine.search("   ")
+
+
+def test_search_lexical_failure_degrades_to_vector_channel(tmp_path):
+  """R-01: a malformed FTS5 expression must degrade, not crash the search.
+
+  A raising store stub (the public IndexStore seam) simulates
+  sqlite3.OperationalError escaping `search_text`; the search must
+  survive on the vector channel alone.
+  """
+
+  class _BrokenTextStore(SQLiteIndexStore):
+
+    def search_text(self, query, limit=10):
+      raise sqlite3.OperationalError('fts5: syntax error near "AND ("')
+
+  broken = _BrokenTextStore(uri=str(tmp_path / "index.db"),
+                            embedding_dimension=FakeLLM.FAKE_DIM)
+  try:
+    _seed(broken, [
+        {
+            "name": "alpha_parse",
+            "summary": "Parse text into tokens for the alpha module.",
+            "keywords": ("parse",),
+        },
+    ])
+    transport = FakeLLM(model="m1")
+    transport.queue("m1", _rewrite_payload(lexical="parses AND (",
+                                           semantic="parse text"))
+    gateway = _query_gateway(transport)
+    engine = SearchEngine(broken, gateway=gateway)
+    results = engine.search("parses AND (")
+    assert results, "search must degrade to vector-only recall"
+    assert results[0]["qualified_name"] == "alpha_parse"
+  finally:
+    broken.close()

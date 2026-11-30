@@ -113,6 +113,21 @@ def test_chat_json_validator_feedback():
   assert len(llm.invocations) == 2
 
 
+def test_chat_json_parse_failure_uses_corrective_prompt():
+  """R-03: unparseable replies must attach feedback, not repeat verbatim."""
+  llm = FakeLLM(model="llama3.1:8b")
+  llm.queue("llama3.1:8b", "Here is your JSON: {bad")
+  llm.queue("llama3.1:8b", '{"ok": true}')
+  gateway = _gateway("indexer_llm", [llm])
+  result = gateway.chat_json("give me json")
+  assert result == {"ok": True}
+  assert len(llm.invocations) == 2
+  first_prompt_hash = llm.invocations[0][1]
+  second_prompt_hash = llm.invocations[1][1]
+  assert first_prompt_hash != second_prompt_hash, (
+      "the corrective retry prompt must differ from the original prompt")
+
+
 def test_rate_limiter_spacing():
   import time
 

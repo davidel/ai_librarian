@@ -29,6 +29,12 @@ __all__ = ["SQLiteIndexStore"]
 
 _SCHEMA_VERSION = 1
 
+
+def _like_escaped(text):
+  """Escape SQL LIKE wildcards for a literal prefix match (ESCAPE '\\')."""
+  return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 #: Default vec0 width; a store created without an explicit dimension
 #: (tests, tooling) uses it. The pipeline passes the transport-probed
 #: dimension so the store matches the embedding model exactly.
@@ -227,7 +233,13 @@ class SQLiteIndexStore(IndexStore):
     tokens = re.sub(r"[^\w ]+", " ", query).split()
     if not tokens:
       return []
-    match_expr = " OR ".join(tokens)
+    # Quote every token so user text can never form FTS5 query syntax:
+    # a bare AND/OR/NOT (or NEAR(...)) as a *token* would otherwise
+    # either crash the MATCH parse or silently flip semantics
+    # ("async NOT await" as-is matches nothing). Embedded quotes are
+    # doubled per FTS5 string-literal rules.
+    quoted = [f'"{t.replace(chr(34), chr(34) * 2)}"' for t in tokens]
+    match_expr = " OR ".join(quoted)
     with self._conn_lock:
       rows = self._conn.execute(
           "SELECT symbol_id, bm25(symbols_fts) AS rank FROM symbols_fts"
@@ -333,6 +345,10 @@ class SQLiteIndexStore(IndexStore):
       self._conn.execute("DELETE FROM symbols_vec WHERE symbol_id = ?", (symbol_id,))
       self._conn.execute("DELETE FROM symbol_dependencies WHERE symbol_id = ?",
                          (symbol_id,))
+      # Incoming edges from other symbols referencing this one must go
+      # too, or stale ids keep feeding summarize/fetch prompts.
+      self._conn.execute("DELETE FROM symbol_dependencies WHERE dependency_id = ?",
+                         (symbol_id,))
       self._conn.execute("DELETE FROM kv_symbol WHERE key = ?", (symbol_id,))
 
   def upsert_package(self, package):
@@ -363,7 +379,45 @@ class SQLiteIndexStore(IndexStore):
     return self.get("package", package_id)
 
   def delete_package(self, package_id):
+    """Purge a package and everything hanging off it.
+
+    One atomic scope: package row, its symbols (KV + FTS + vec rows and
+    the `index:*` side records), the `pkg:<id>:*` bookkeeping keys, and
+    every dependency edge touching the package's symbols.
+    """
     with self._write_scope():
+      # Edges first, while the symbols table can still enumerate the
+      # package's symbol ids: rows from *and* to those symbols must go,
+      # or stale ids survive in other packages' dependency lists.
+      self._conn.execute(
+          "DELETE FROM symbol_dependencies WHERE symbol_id IN"
+          " (SELECT symbol_id FROM symbols WHERE package_id = ?)"
+          " OR dependency_id IN"
+          " (SELECT symbol_id FROM symbols WHERE package_id = ?)",
+          (package_id, package_id),
+      )
+      self._conn.execute(
+          "DELETE FROM symbols_fts WHERE symbol_id IN"
+          " (SELECT symbol_id FROM symbols WHERE package_id = ?)", (package_id,))
+      self._conn.execute(
+          "DELETE FROM symbols_vec WHERE symbol_id IN"
+          " (SELECT symbol_id FROM symbols WHERE package_id = ?)", (package_id,))
+      self._conn.execute(
+          "DELETE FROM kv_symbol WHERE key IN"
+          " (SELECT symbol_id FROM symbols WHERE package_id = ?)"
+          " OR key IN (SELECT 'index:' || symbol_id FROM symbols"
+          " WHERE package_id = ?)"
+          " OR key LIKE ? ESCAPE '\\'",
+          (package_id, package_id, _like_escaped(f"pkg:{package_id}:") + "%"),
+      )
+      self._conn.execute("DELETE FROM symbols WHERE package_id = ?", (package_id,))
+      # kv_filestamp keys are `<package_id>:<relative_path>` (pipeline
+      # writes them, pipeline.py:374); stale resume state for a deleted
+      # package must go with the package.
+      self._conn.execute(
+          "DELETE FROM kv_filestamp WHERE key LIKE ? ESCAPE '\\'",
+          (_like_escaped(package_id + ":") + "%",),
+      )
       self._conn.execute("DELETE FROM packages WHERE package_id = ?", (package_id,))
       self._conn.execute("DELETE FROM kv_package WHERE key = ?", (package_id,))
 

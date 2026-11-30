@@ -9,6 +9,7 @@ down, which is why failures are logged as warnings instead of raised.
 """
 
 import logging
+import sqlite3
 
 from ai_librarian.llm import prompts
 from ai_librarian.llm.gateway import GatewayError
@@ -137,9 +138,15 @@ class SearchEngine:
     lexical, semantic, keywords = self._rewrite(query, rewrite)
     # Channels return {"symbol_id", "score"} dicts; fusion only needs
     # the ranking, so the scores are dropped here.
-    lexical_hits = [
-        hit["symbol_id"] for hit in self._store.search_text(lexical, self._fetch_k)
-    ]
+    try:
+      lexical_hits = [
+          hit["symbol_id"] for hit in self._store.search_text(lexical, self._fetch_k)
+      ]
+    except sqlite3.Error as error:
+      # A malformed FTS5 expression must never kill a search: degrade to
+      # vector-only recall, mirroring the rewrite/rerank degradation.
+      _LOG.warning("lexical search failed (%s); vector channel only", error)
+      lexical_hits = []
     semantic_hits = [hit["symbol_id"] for hit in self._search_semantic(semantic)]
     fused = _reciprocal_rank_fusion([lexical_hits, semantic_hits])
     ordering = self._rerank(query, keywords, fused, rerank)

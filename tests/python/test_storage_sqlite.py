@@ -35,10 +35,14 @@ VECS = {
 }
 
 
-def _make_symbol(symbol_id, qualified_name, summary, parameters_desc=None):
+def _make_symbol(symbol_id,
+                 qualified_name,
+                 summary,
+                 parameters_desc=None,
+                 package_id="demo"):
   return SymbolMetadata(
       symbol_id=symbol_id,
-      package_id="demo",
+      package_id=package_id,
       kind="function",
       qualified_name=qualified_name,
       signature=f"def {qualified_name}(...): ...",
@@ -184,6 +188,65 @@ def test_delete_symbol_removes_every_row(store):
   assert store.search_text("to be deleted") == []
   assert store.search_vector(VECS["distance_fn"]) == []
   assert store.kind_size("symbol") == 0
+
+
+def _seed_dep_graph(store):
+  """pkg1: a -> b; pkg1: b -> c; pkg2: c -> d (cross-package edge)."""
+  store.upsert_package(
+      PackageRecord(package_id="pkg1",
+                    name="pkg1",
+                    version="1.0",
+                    language="python",
+                    origin_type="local",
+                    root_folder_name="pkg1"))
+  store.upsert_package(
+      PackageRecord(package_id="pkg2",
+                    name="pkg2",
+                    version="1.0",
+                    language="python",
+                    origin_type="local",
+                    root_folder_name="pkg2"))
+  for package_id, name in (("pkg1", "a"), ("pkg1", "b"), ("pkg2", "c"), ("pkg2", "d")):
+    store.upsert_symbol(_make_symbol(f"{package_id}::{name}",
+                                     name,
+                                     f"{name} node",
+                                     package_id=package_id),
+                        embedding=_vec([0.1, 0.0, 0.0, 0.0]),
+                        filestamps=[(f"{package_id}:{name}.py", {
+                            "ast_hash": f"h-{name}"
+                        })])
+  store.upsert_symbol(_make_symbol("pkg1::a", "a", "a node", package_id="pkg1"),
+                      dependencies=["pkg1::b"])
+  store.upsert_symbol(_make_symbol("pkg1::b", "b", "b node", package_id="pkg1"),
+                      dependencies=["pkg2::c"])
+  store.upsert_symbol(_make_symbol("pkg2::c", "c", "c node", package_id="pkg2"),
+                      dependencies=["pkg2::d"])
+
+
+def test_delete_symbol_clears_incoming_edges(store):
+  """R-02: dangling dependency rows must not survive a symbol delete."""
+  _seed_dep_graph(store)
+  store.delete_symbol("pkg1::b")
+  assert store.dependencies("pkg1::b") == []
+  assert store.dependencies("pkg1::a") == [], "incoming edge a->b must go"
+
+
+def test_delete_package_clears_dependency_rows(store):
+  """R-02: deleting a package must purge its symbols and all edges."""
+  _seed_dep_graph(store)
+  store.delete_package("pkg2")
+  assert store.get_package("pkg2") is None
+  assert store.get_symbol("pkg2::c") is None
+  assert store.get_symbol("pkg2::d") is None
+  assert store.dependencies("pkg2::c") == []
+  assert store.dependencies("pkg2::d") == []
+  assert store.dependencies("pkg1::b") == [], "cross-package edge b->c must go"
+  assert store.kind_size("symbol") == 2  # only pkg1's a and b remain
+  assert store.get("symbol", "pkg:pkg2:dep_tree_hash") is None
+  assert store.get("symbol", "index:pkg2::c") is None
+  assert store.get("filestamp", "pkg2:c.py") is None
+  assert store.get("filestamp", "pkg1:a.py") == {"ast_hash": "h-a"}
+  assert store.get_package("pkg1") is not None
 
 
 def test_crash_resume_hash_queries_via_filestamps(store):

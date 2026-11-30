@@ -206,14 +206,13 @@ class LLMGateway:
       body = full_prompt if not corrective else (
           f"{full_prompt}\n\nYour previous reply was not valid JSON for this schema"
           f" ({last_error}). Return corrected STRICT raw JSON only.")
-      try:
-        text = self._chat_with_rotation(body,
-                                        system,
-                                        temperature,
-                                        max_tokens,
-                                        json_mode=True)
-      except GatewayError as exc:
-        raise exc
+      # Transport/rotation failures (GatewayError) propagate as-is: the
+      # retry loop below only owns JSON-quality problems.
+      text = self._chat_with_rotation(body,
+                                      system,
+                                      temperature,
+                                      max_tokens,
+                                      json_mode=True)
       parsed = _extract_json(text)
       if parsed is not None:
         if validate is not None:
@@ -225,6 +224,7 @@ class LLMGateway:
           continue
         return parsed
       last_error = "unparseable JSON"
+      corrective = f"your previous reply was not parseable JSON ({last_error})"
     raise GatewayError(
         f"Structured output failed after {JSON_RETRY_LIMIT} attempts for profile {self._profile.name!r}: {last_error}"
     )
