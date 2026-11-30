@@ -44,6 +44,19 @@ The core architectural decision — separating **search** (`search_library`) fro
 > described. Note (new finding N-01): the lexical channel can crash on
 > FTS5-reserved query words (`OR`/`AND`/`NOT`) — see §New Findings.
 
+> **[R-Annotation 2a]** — Fourth-pass addendum. The crash surface is wider
+> than N-01 stated: *any* query containing a bare FTS5 operator token
+> (`AND`, `OR`, `NOT`, or an unbalanced quote/paren) raises
+> `sqlite3.OperationalError` straight out of `SQLiteIndexStore.search_text`
+> (`.chatty/scratch/r4/probe_fts.py`: `"parses AND ("` → fts5: syntax error
+> near "AND"). The root cause is in the store, not the engine:
+> `_search_text` joins whitespace-split tokens with `" OR "` and passes the
+> result to MATCH unescaped (sqlite_store.py:226). `SearchEngine.search`
+> (engine.py:118–130) has no `except sqlite3.Error` guard either, so the
+> MCP tool surfaces a raw traceback. Two layers need a fix (escape/quote
+> tokens in the store; degrade-to-vector in the engine). See new finding
+> **R-01** in §14.
+
 #### Pipeline Architecture (Indexer)
 The `IndexPipeline` in `pipeline.py` implements a well-structured multi-stage pipeline:
 1. **Parse** → Language adapters extract symbols + imports
@@ -555,6 +568,23 @@ Kosaraju's algorithm collapses mutually recursive functions into single summariz
 - Query rewrite failure → use raw query
 - Rerank failure → use fused order
 
+> **[R-Annotation 28a]** — Fourth-pass addendum: the degradation story is
+> thread-safe on the store side but **not** on the pipeline's own
+> deferred-ledger reads. Every ledger mutation goes through
+> `_deferred_mark`/`_deferred_clear` under `_deferred_lock`, but
+> `_process_item_inner` reads it via `self._deferred.get(...)` at
+> pipeline.py:838 **without** the lock — a plain dict read racing
+> `_deferred_mark`'s `setdefault`/`__setitem__` from worker threads
+> (ThreadPoolExecutor, max_workers=self._max_workers). In CPython this
+> races dict *mutation* vs *iteration* (`_deferred_members()` iterates
+> `self._deferred.values()` under the lock, but line 838 does not even
+> take it), which can raise `RuntimeError: dictionary changed size during
+> iteration` in the worker and surface as a spurious item failure. Use
+> the already-thread-safe accessor (`self._deferred_members()`, which
+> line 820 of the same method calls two lines earlier for the sibling
+> check) or guard the read with `_deferred_lock`. See new finding
+> **R-04** in §14.
+
 > **[Annotation 28]** — Verified, each path confirmed in code:
 > `_process_item` catches `_EmbeddingError`/`GatewayError` and persists
 > structural rows (`_persist_structural` with `_NO_SUMMARY_ENTRY`),
@@ -791,6 +821,24 @@ If storage schema changes, no documented migration path.
 > enabled, though the dependency edge table is maintained manually so
 > nothing breaks.
 
+> **[R-Annotation 38a]** — Fourth-pass addendum: "nothing breaks" holds
+> only while every writer also deletes its edges. `delete_symbol`
+> (sqlite_store.py:329–334) removes the deleted symbol's **outgoing**
+> dependency rows but not the rows in `symbol_dependencies`
+> **referencing** it from other symbols; `delete_package`
+> (sqlite_store.py:365–368) removes package/symbol rows without touching
+> `symbol_dependencies` at all. Reproduced with the public API only
+> (`.chatty/scratch/r4/probe_orphan.py`): after
+> `upsert_symbol(a, dependencies=["b"])` and `delete_symbol("b")`,
+> `store.dependencies("a")` still returns `['b']`; after
+> `delete_package("pkg2")`, rows `('c','d')` remain. Consequence: GC'd
+> symbols leave dangling ids that resurface as "(no summary yet)"
+> dependency context in future summarize prompts and as empty attach
+> entries in `fetcher._attach_internal_deps`. Fix: add
+> `DELETE FROM symbol_dependencies WHERE dependency_id = ?` to
+> `delete_symbol` and both clauses to `delete_package`. See new finding
+> **R-02** in §14.
+
 ### 9.4 `src/ai_librarian/indexer/pipeline.py` (48K chars)
 **Verdict:** Functional but needs refactoring. The `_process_item_inner` method does too much (prompt building, LLM call, validation, persistence, deferral). Split into `SummarizationWorker` class.
 
@@ -809,6 +857,21 @@ If storage schema changes, no documented migration path.
 > cool-off with primary re-promotion, `chat_json` enforces ≤3 corrective
 > retries (JSON_RETRY_LIMIT), and `tenacity` wraps transport retries.
 > Separation from transport confirmed.
+
+> **[R-Annotation 40a]** — Fourth-pass addendum: the "≤3 corrective
+> retries" description is only half-true. `chat_json` sets `corrective`
+> **only** inside the validator branch (gateway.py:203–231); on a pure
+> parse failure (`_extract_json` returns None) the loop retries with the
+> **identical** prompt until JSON_RETRY_LIMIT trips, contradicting the
+> module docstring's "unparseable responses are treated as retryable
+> errors **with corrective feedback**" (gateway.py:195–196). Reproduced:
+> `.chatty/scratch/r4/probe_chat_json.py` shows PROMPTS_IDENTICAL=True and
+> no "not valid JSON" suffix on round 2. Fix: set
+> `corrective = "the reply was not parseable JSON"` (with the
+> `_extract_json` failure reason) before `continue`. Also in this
+> function: `except GatewayError as exc: raise exc` (gateway.py:219–220)
+> is a no-op re-raise; the redundant handler should be dropped or given
+> real cleanup. See new finding **R-03** in §14.
 
 ### 9.6 `src/ai_librarian/parsing/cpp_adapter.py` (17K chars)
 **Verdict:** Impressive tree-sitter usage. Handles header/impl merge, out-of-line definitions, templates. Complex but correct.
@@ -1084,6 +1147,22 @@ pattern for `service.websearch_services` per call. Suggested fix: thread
 one gateway/searcher instance through `_run_auto_index` (the parameters
 already exist — they are just unused for the gateway).
 
+> **[R-Annotation N-08a]** — Fourth-pass addendum: N-08 understates the
+> churn and mis-locates one half of it. (a) The websearch parameters are
+> not merely "ignored for the gateway" — `_index_one` **overwrites** the
+> injected `web_searcher`/`fetch_url_fn` (cli.py:106–109) with a fresh
+> `service.websearch_services(config)` pair per package, so `_websearch_tools`'s
+> documented contract "Built once per run and shared across every package
+> the command touches; transport reuse matters when the backend chain has
+> rate limits" (cli.py:53–59) is dead code: its products are discarded by
+> the only caller that has them. (b) There are **two** fresh
+> `LLMGateway` constructions per package, not one — cli.py:98 (install
+> spec) *and* cli.py:111 (the pipeline) — so limiter state is tripled
+> relative to what N-08 counts. Fix: build one gateway + one
+> `(searcher, fetch)` pair in `_run_auto_index`/`main`, pass them through
+> the existing parameters, and delete the local re-construction at
+> cli.py:106–109. See new finding **R-05** in §14.
+
 ### N-09 · P2 — vec0 dimension mismatch raises raw OperationalError, not a boundary error
 
 `upsert_symbol` writes the vector row inside the transaction
@@ -1303,6 +1382,172 @@ scalar and a subtree occupy the same path.
 No P0/P1 regression was introduced by the first-pass annotations;
 findings N-16/N-17 are the most actionable new items (both are
 config/plumbing gaps, not architectural).
+
+---
+
+## 14. New Findings (Fourth-Pass Deep Review, 2026-11-30)
+
+A full line-level re-read of every module (config, models, storage,
+llm/gateway+transport, query engine+fetcher, indexer
+pipeline/graph/usage/install_spec/source_loader, parsing adapters,
+websearch, mcp, cli, service, logging, superproxy, cpp smoke module),
+backed by execution probes in `.chatty/scratch/r4/`. The suite is still
+green during this pass: `293 passed, 1 skipped` (exit 0) and
+`ruff check src tools tests` clean under the project config. Findings
+below are **new relative to §12 and §13** (none duplicate N-01…N-20);
+each carries its repro where one exists.
+
+### R-01 · P1 — FTS5 operator tokens crash `search_library` for *any* query shape
+
+Extends N-01 (which named bare `OR`/`AND`/`NOT` tokens). The crash is
+not restricted to bare operator words and is not fixable at the engine
+layer alone:
+
+- `SQLiteIndexStore._search_text` (sqlite_store.py:226) splits the
+  query on whitespace and joins tokens with `" OR "` **without
+  escaping or quoting**, so any parenthesis, quote, or stray operator
+  produces invalid FTS5 query syntax
+  (`.chatty/scratch/r4/probe_fts.py`: `"parses AND ("` →
+  `sqlite3.OperationalError: fts5: syntax error near "AND"`;
+  `'"parses'` → silently **0 rows**, no error).
+- `SearchEngine.search` (engine.py:118–130) has no `sqlite3.Error`
+  guard; the MCP `search_library` tool therefore surfaces a raw
+  traceback to the agent.
+
+Fix: (1) in `_search_text`, quote each token
+(`'"' + tok.replace('"', '""') + '"'`) or strip FTS5 syntax characters;
+(2) in `SearchEngine.search`, catch `sqlite3.Error` on the lexical leg
+and degrade to vector-only (consistent with the documented degradation
+story).
+
+### R-02 · P1 — Deleted symbols/packages leave dangling dependency rows
+
+Reproduced with the public store API only
+(`.chatty/scratch/r4/probe_orphan.py`):
+
+- `store.dependencies("a")` still returns `['b']` after
+  `delete_symbol("b")` — `delete_symbol` (sqlite_store.py:329) cleans
+  KV/FTS/vec and outgoing edges, but not incoming
+  `symbol_dependencies` rows.
+- `delete_package` (sqlite_store.py:365) removes the package + its
+  symbol rows but **never touches `symbol_dependencies`** — after
+  `delete_package("pkg2")`, rows `('c','d')` remain.
+
+Consequences: stale ids keep feeding future summarize prompts
+("(no summary yet)" rows) and `fetcher._attach_internal_deps` emits
+attach entries whose `record` lookups return None. Fix (two DELETEs):
+`DELETE FROM symbol_dependencies WHERE symbol_id = ? OR dependency_id =
+?` in `delete_symbol`; same both-clause delete per package's symbol ids
+in `delete_package`.
+
+### R-03 · P1 — `chat_json` corrective feedback never attaches on parse failure
+
+Documented contract (gateway.py:195–196, module docstring): unparseable
+responses "are treated as retryable errors **with corrective
+feedback**". Reality: `corrective` is only assigned inside the
+validator branch; a pure parse failure retries with the **identical**
+prompt (probe: PROMPTS_IDENTICAL=True, no corrective suffix on round 2,
+`.chatty/scratch/r4/probe_chat_json.py`). Cost: weak local models that
+emit a stray code fence repeat the same failure all three rounds and
+the call gives up — the very case the corrective-feedback design
+targets. Fix: set `corrective = "the reply was not parseable JSON"`
+(with `_extract_json`'s failure reason) in the parse-failure branch
+before `continue`. Also remove the no-op
+`except GatewayError as exc: raise exc` (gateway.py:219–220).
+
+### R-04 · P2 — Unlocked `self._deferred.get()` read races worker threads
+
+`_process_item_inner` reads `self._deferred.get(tuple(members))`
+(pipeline.py:838) **without** `_deferred_lock`, while
+`_deferred_mark`/`_deferred_clear` mutate the same dict under the lock
+from ThreadPoolExecutor workers (max_workers = `self._max_workers`).
+`_deferred_members()` (line 820, same method, two lines up) is the
+lock-guarded accessor that should be used here. Symptom class:
+`RuntimeError: dictionary changed size during iteration` inside a
+worker, surfacing as a spurious item failure that then lands in the
+tally. Fix: one-line — use `self._deferred_members()` membership test
+or wrap the read in the lock.
+
+### R-05 · P2 — `_websearch_tools`'s shared-service contract is dead code
+
+`_websearch_tools` (cli.py:53–63) documents "Built once per run and
+shared across every package the command touches; transport reuse
+matters when the backend chain has rate limits", and `main()` builds
+the pair once (cli.py:62). But `_index_one` **overwrites** the injected
+`web_searcher`/`fetch_url_fn` (cli.py:106–109) with a fresh
+`service.websearch_services(config)` per package, so for `auto-index`
+runs the shared pair is discarded and every package rebuilds the whole
+backend chain (a new `RequestsHttp`, new guard state, new backends).
+N-08 saw the gateway churn; this is the caller-side half it missed
+(see R-Annotation N-08a). Fix: honor the injected parameters (delete
+lines 106–109) and build the pair once in `_run_auto_index`.
+
+### R-06 · P2 — InstallSpec manager-name scan collects option *values* as dependency names
+
+`_manager_names` (install_spec.py:380–395) skips tokens that start with
+`-`, but for *separate-value* options the next token is the option's
+value, not a package:
+
+- Probe (`.chatty/scratch/r4/probe_install2.py`):
+  `vcpkg install --triplet x64-windows zlib` → names
+  `['x64-windows', 'zlib']` — a phantom dependency `x64-windows` is
+  written into the install spec and then fails the
+  manifest-confirmation step (or, worse, survives as an unverifiable
+  "consult the manifest" card).
+- `conan install . -o zlib/*:shared=True --build=missing zlib/1.2.13`
+  → `['zlib', 'zlib']` (duplicate from `zlib/*:shared=True`'s prefix).
+
+Fix: carry a small per-method list of option tokens that consume a
+following value (`--triplet`, `-o`, `--option`, `--build-folder`, …)
+and skip value tokens.
+
+### R-07 · P2 — pip URL requirements install a package the spec cannot name
+
+`_pip_names` (install_spec.py) returns `[]` for
+`pip install git+https://github.com/x/y.git#egg=y`
+(`probe_install2.py`: pip git URL → `[]`). The command installs `y`
+into the environment, but no dependency name is recorded, so the
+InstallSpec verification never links the command to the package's
+manifest truth (`VERIFICATION_UNVERIFIED` at best, and `y` shows up
+nowhere in the spec's dependency list). Fix: parse the `#egg=` fragment
+(and `name @ file://` PEP 508 direct references) before the git+ skip.
+
+### R-08 · P3 — `_strip_version_specifiers` leaves a bare version token
+
+`_strip_version_specifiers("pip install pkg>=1.0")` →
+`pip install pkg 1.0` and
+`_strip_version_specifiers("apt-get install -y pkg(>=1.0)")` →
+`apt-get install -y pkg( 1.0` (`probe_install2.py`). The stripped
+command is what gets shown/executed: a bare `1.0` token will be
+installed as a package *name* (pip) or passed through broken (apt
+paren). Fix: strip the version *content* together with the operator
+(`>=1.0`, `(>=1.0)`), not just the operator characters.
+
+### R-09 · P3 — `chat_with_tools` accepts a str `messages` and fails mid-loop
+
+`chat_with_tools` concatenates (`messages + [...]`, gateway.py:290)
+assuming a list, but nothing validates the parameter's type; a caller
+passing a plain prompt string gets
+`TypeError: can only concatenate str (not "list") to str` from deep
+inside the loop (probe: `.chatty/scratch/r4/probe_toolloop_rounds.py`),
+after rate-limiter state was already consumed. Fix: validate
+`isinstance(messages, list)` (or coerce a str into a single user
+message) at the top of the method.
+
+### Repro index (fourth pass)
+
+| Finding | Harness | Result |
+|---|---|---|
+| R-01 | `.chatty/scratch/r4/probe_fts.py`, `probe_engine_fts.py` | `parses AND (` → OperationalError; `NEAR(a b)` → 0 rows |
+| R-02 | `.chatty/scratch/r4/probe_orphan.py` | dangling rows after both deletes |
+| R-03 | `.chatty/scratch/r4/probe_chat_json.py` | PROMPTS_IDENTICAL=True |
+| R-05/R-09 | `.chatty/scratch/r4/probe_toolloop_rounds.py`, cli.py:106–109 read | fresh services per package; str-messages TypeError |
+| R-06/R-07/R-08 | `.chatty/scratch/r4/probe_install2.py`, `probe_install.py` | phantom `x64-windows`; `[]` for git+URL; `pkg 1.0` |
+| Guard (re-check) | `.chatty/scratch/r4/probe_guard6.py` | `[fe80::1]`/`[fc00::1]`/`[fd93::1]`/`[fec0::1]` ALLOWED (N-03 still open) |
+
+No P0-level regression was found in this pass; R-01/R-02/R-03 are the
+actionable P1s (all three have two-line-class fixes in exactly one
+module each).
 
 ---
 
