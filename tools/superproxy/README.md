@@ -6,8 +6,8 @@ clients call it without credentials and cannot see them.
 
 The use case is running an indexer or any agent in a sandbox you don't
 fully trust: the sandbox talks to the proxy, the proxy talks to
-OpenRouter/OpenAI/Serper/Tavily/Brave, and the keys never appear in
-sandbox config or logs.
+OpenRouter/OpenAI/Serper/Tavily/Brave/BrightData, and the keys never
+appear in sandbox config or logs.
 
 ## Running
 

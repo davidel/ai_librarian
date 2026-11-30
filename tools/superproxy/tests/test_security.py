@@ -45,7 +45,7 @@ def _redirect_factory(request):
 
 def _mk_app(monkeypatch, factory, **env):
   for name in ("OPENROUTER_API_KEY", "SERPER_API_KEY", "TAVILY_API_KEY",
-               "BRAVE_API_KEY", "OPENAI_API_KEY"):
+               "BRAVE_API_KEY", "OPENAI_API_KEY", "BRIGHTDATA_API_KEY"):
     monkeypatch.delenv(name, raising=False)
   for name, value in env.items():
     monkeypatch.setenv(name, value)
@@ -96,6 +96,22 @@ def test_openrouter_bearer_header(monkeypatch):
                                 })
   assert resp.status_code == 200
   assert transport.requests[0].headers["Authorization"] == "Bearer or-test"
+
+
+def test_brightdata_bearer_header(monkeypatch):
+  app, transport = _mk_app(monkeypatch, _key_echo_factory, BRIGHTDATA_API_KEY="bd-test")
+  resp = app.test_client().post("/brightdata/request",
+                                json={
+                                    "zone": "serp",
+                                    "url": "https://www.google.com/search?q=x",
+                                    "format": "raw"
+                                })
+  assert resp.status_code == 200
+  sent = transport.requests[0]
+  assert sent.headers["Authorization"] == "Bearer bd-test"
+  # The body passes through untouched: the zone/url/format fields are
+  # the caller's business, unlike tavily's api_key injection.
+  assert json.loads(sent.read())["zone"] == "serp"
 
 
 def test_upstream_key_echo_is_scrubbed(monkeypatch):
