@@ -232,7 +232,9 @@ class BrightDataSearch(SearchBackend):
   """Bright Data SERP API (`BRIGHTDATA_API_KEY`, zone `BRIGHTDATA_ZONE`).
 
   The zone identifies the customer's SERP configuration and is part of
-  every request body.
+  every request body. Zones like serp_api_lite answer inside a status
+  envelope (`status_code`/`headers`/`body`); the envelope is unwrapped
+  before parsing, while plain-JSON payloads pass through unchanged.
   """
 
   name = "brightdata"
@@ -262,6 +264,26 @@ class BrightDataSearch(SearchBackend):
       raise HttpTransportError(
           f"The brightdata backend returned HTTP {response.status}")
     payload = json.loads(response.content.decode("utf-8", errors="replace"))
+    if "body" in payload and "status_code" in payload:
+      # SERP zones like serp_api_lite wrap the payload in a status
+      # envelope: surface the real upstream status, then parse the
+      # inner body (a JSON string for json formats, an embedded object
+      # or markdown/html text for other zone/format combinations).
+      if payload["status_code"] != 200:
+        raise HttpTransportError(
+            f"The brightdata backend returned HTTP {payload['status_code']}")
+      body = payload["body"]
+      if isinstance(body, str):
+        try:
+          payload = json.loads(body)
+        except ValueError as exc:
+          raise HttpTransportError(
+              "The brightdata backend returned a non-JSON body") from exc
+      elif isinstance(body, dict):
+        payload = body
+      else:
+        raise HttpTransportError(
+            "The brightdata backend returned an unexpected body type")
     return _results_from_payload(payload.get("organic", []), "snippet", url_key="link")
 
 

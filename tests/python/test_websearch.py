@@ -10,7 +10,7 @@ import pytest
 
 from ai_librarian.websearch.fetch import FetchError, fetch_url
 from ai_librarian.websearch.guard import FetchGuardError, guard_url
-from ai_librarian.websearch.http import HttpResponse
+from ai_librarian.websearch.http import HttpResponse, HttpTransportError
 from ai_librarian.websearch.search import (
     BraveSearch,
     BrightDataSearch,
@@ -296,6 +296,69 @@ def test_chain_first_backend_with_results_wins():
   ])
   results = chain.search("q", max_results=5)
   assert results[0]["title"] == "Brave only"
+
+
+def _brightdata_envelope(status_code, body):
+  """Envelope body as returned by serp_api_lite-style SERP zones."""
+  if not isinstance(body, str):
+    body = _json_bytes(body).decode("utf-8")
+  return _http_response(content=_json_bytes({
+      "status_code": status_code,
+      "headers": {},
+      "body": body,
+  }))
+
+
+def test_brightdata_unwraps_status_envelope_payload():
+  http = FakeHttp()
+  http.queue(
+      "https://api.brightdata.com/request",
+      _brightdata_envelope(
+          200, {
+              "organic": [{
+                  "title": "Envelope hit",
+                  "link": "https://env.example/",
+                  "snippet": "sn"
+              }]
+          }))
+  backend = BrightDataSearch(http, api_key="bk", zone="serp_api_lite")
+  results = backend.search("q", max_results=5)
+  assert results[0]["url"] == "https://env.example/"
+  assert http.calls[0][4]["zone"] == "serp_api_lite"
+
+
+def test_brightdata_envelope_with_embedded_object():
+  http = FakeHttp()
+  http.queue(
+      "https://api.brightdata.com/request",
+      _brightdata_envelope(
+          200, {
+              "organic": [{
+                  "title": "Embedded",
+                  "link": "https://emb.example/",
+                  "snippet": "sn"
+              }]
+          }))
+  backend = BrightDataSearch(http, api_key="bk", zone="serp_api_lite")
+  assert backend.search("q", max_results=5)[0]["url"] == "https://emb.example/"
+
+
+def test_brightdata_wrapped_error_raises():
+  http = FakeHttp()
+  http.queue("https://api.brightdata.com/request",
+             _brightdata_envelope(407, {"error": "zone not found"}))
+  backend = BrightDataSearch(http, api_key="bk", zone="serp_api_lite")
+  with pytest.raises(HttpTransportError, match="407"):
+    backend.search("q", max_results=5)
+
+
+def test_brightdata_wrapped_non_json_body_raises():
+  http = FakeHttp()
+  http.queue("https://api.brightdata.com/request",
+             _brightdata_envelope(200, "<html>raw page</html>"))
+  backend = BrightDataSearch(http, api_key="bk", zone="serp_api_lite")
+  with pytest.raises(HttpTransportError, match="non-JSON"):
+    backend.search("q", max_results=5)
 
 
 def test_chain_all_backends_failing_returns_empty():
