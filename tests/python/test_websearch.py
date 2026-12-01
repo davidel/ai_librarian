@@ -21,6 +21,7 @@ from ai_librarian.websearch.search import (
     TavilySearch,
     WebSearch,
     YahooSearch,
+    _error_body_preview,
     format_for_llm,
 )
 
@@ -359,6 +360,71 @@ def test_brightdata_wrapped_non_json_body_raises():
   backend = BrightDataSearch(http, api_key="bk", zone="serp_api_lite")
   with pytest.raises(HttpTransportError, match="non-JSON"):
     backend.search("q", max_results=5)
+
+
+def test_brightdata_wrapped_error_surfaces_body():
+  """F5: the upstream reject reason (e.g. BrightData's reject_block /
+  "captcha or protection page found") must survive into the exception
+  text the chain logs at DEBUG, not be dropped."""
+  http = FakeHttp()
+  http.queue(
+      "https://api.brightdata.com/request",
+      _brightdata_envelope(502, {
+          "status_code": "reject_block",
+          "error": "captcha or protection page found",
+      }))
+  backend = BrightDataSearch(http, api_key="bk", zone="serp_api_lite")
+  with pytest.raises(HttpTransportError) as exc_info:
+    backend.search("q", max_results=5)
+  message = str(exc_info.value)
+  assert "502" in message
+  assert "reject_block" in message
+  assert "captcha or protection page found" in message
+
+
+def test_brightdata_unwrapped_top_level_error_surfaces_body():
+  http = FakeHttp()
+  http.queue(
+      "https://api.brightdata.com/request",
+      _http_response(status=502,
+                     content=_json_bytes({
+                         "status_code": "reject_block",
+                         "error": "captcha or protection page found",
+                     })))
+  backend = BrightDataSearch(http, api_key="bk", zone="serp_api_lite")
+  with pytest.raises(HttpTransportError) as exc_info:
+    backend.search("q", 5)
+  message = str(exc_info.value)
+  assert "reject_block" in message
+  assert "captcha or protection page found" in message
+
+
+def test_brightdata_error_body_is_sanitized_and_truncated():
+  http = FakeHttp()
+  payload = "<html>\n" + ("<br>\t" * 300) + "SECRETFINALE</html>"
+  http.queue("https://api.brightdata.com/request", _brightdata_envelope(200, payload))
+  backend = BrightDataSearch(http, api_key="bk", zone="serp_api_lite")
+  with pytest.raises(HttpTransportError) as exc_info:
+    backend.search("q", 5)
+  message = str(exc_info.value)
+  assert "\n" not in message and "\t" not in message  # collapsed to spaces
+  assert "SECRETFINALE" not in message                # the tail is not kept
+  assert message.endswith("...")                      # preview truncated
+  assert "non-JSON" in message
+
+
+def test_error_body_preview_rejects_binary_control_bytes():
+  text = _error_body_preview(b"\x00\xffbinary\x08junk")
+  assert "\x00" not in text
+  assert "\xff" in text or "?" in text
+  assert "\x08" not in text
+
+
+def test_error_body_preview_tolerates_odd_inputs():
+  assert _error_body_preview(None) == "None"
+  assert _error_body_preview({"k": "v"}) == "{'k': 'v'}"
+  assert _error_body_preview(b"") == ""
+  assert len(_error_body_preview("x" * 1000)) == 203
 
 
 def test_brightdata_omits_num_and_caps_results():

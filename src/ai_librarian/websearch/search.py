@@ -43,6 +43,26 @@ __all__ = [
 
 _LOG = logging.getLogger("ai_librarian.websearch")
 
+# Cap on provider-body context embedded into error messages: enough to
+# carry BrightData's error reason (e.g. "captcha or protection page
+# found") without flooding the debug log with a whole SERP page.
+_ERROR_BODY_MAX_CHARS = 200
+
+
+def _error_body_preview(content):
+  """Bytes/str → short, single-line, printable preview for error text."""
+  if isinstance(content, (bytes, bytearray)):
+    text = content.decode("utf-8", errors="replace")
+  else:
+    text = content if isinstance(content, str) else repr(content)
+  text = " ".join(text.split())
+  # Printable text stays (Unicode included); control bytes and DEL
+  # become "?" so no raw newline can break the log line.
+  text = "".join(ch if ord(ch) >= 32 and ord(ch) != 127 else "?" for ch in text)
+  if len(text) > _ERROR_BODY_MAX_CHARS:
+    text = text[:_ERROR_BODY_MAX_CHARS] + "..."
+  return text
+
 
 def _decode_markup(content):
   """Bytes → text via UnicodeDammit (declared-charset and BOM sniffing)."""
@@ -108,7 +128,8 @@ class TavilySearch(SearchBackend):
                                       "max_results": max_results,
                                   })
     if response.status != 200:
-      raise HttpTransportError(f"The tavily backend returned HTTP {response.status}")
+      raise HttpTransportError(f"The tavily backend returned HTTP {response.status} "
+                               f"({_error_body_preview(response.content)})")
     payload = json.loads(response.content.decode("utf-8", errors="replace"))
     return _results_from_payload(payload.get("results"), "content")
 
@@ -136,7 +157,8 @@ class BraveSearch(SearchBackend):
                                       "count": min(max_results, 20),
                                   })
     if response.status != 200:
-      raise HttpTransportError(f"The brave backend returned HTTP {response.status}")
+      raise HttpTransportError(f"The brave backend returned HTTP {response.status} "
+                               f"({_error_body_preview(response.content)})")
     payload = json.loads(response.content.decode("utf-8", errors="replace"))
     return _results_from_payload((payload.get("web") or {}).get("results"),
                                  "description")
@@ -167,7 +189,8 @@ class GoogleCustomSearch(SearchBackend):
                                       "num": min(max_results, 10),
                                   })
     if response.status != 200:
-      raise HttpTransportError(f"The google backend returned HTTP {response.status}")
+      raise HttpTransportError(f"The google backend returned HTTP {response.status} "
+                               f"({_error_body_preview(response.content)})")
     payload = json.loads(response.content.decode("utf-8", errors="replace"))
     return _results_from_payload(payload.get("items", []), "snippet", url_key="link")
 
@@ -195,7 +218,8 @@ class SerperSearch(SearchBackend):
                                       "num": min(max_results, 20),
                                   })
     if response.status != 200:
-      raise HttpTransportError(f"The serper backend returned HTTP {response.status}")
+      raise HttpTransportError(f"The serper backend returned HTTP {response.status} "
+                               f"({_error_body_preview(response.content)})")
     payload = json.loads(response.content.decode("utf-8", errors="replace"))
     return _results_from_payload(payload.get("organic", []), "snippet", url_key="link")
 
@@ -221,7 +245,8 @@ class SerpApiSearch(SearchBackend):
                                       "num": min(max_results, 20),
                                   })
     if response.status != 200:
-      raise HttpTransportError(f"The serpapi backend returned HTTP {response.status}")
+      raise HttpTransportError(f"The serpapi backend returned HTTP {response.status} "
+                               f"({_error_body_preview(response.content)})")
     payload = json.loads(response.content.decode("utf-8", errors="replace"))
     return _results_from_payload(payload.get("organic_results", []),
                                  "snippet",
@@ -264,8 +289,13 @@ class BrightDataSearch(SearchBackend):
         })
     if response.status != 200:
       raise HttpTransportError(
-          f"The brightdata backend returned HTTP {response.status}")
-    payload = json.loads(response.content.decode("utf-8", errors="replace"))
+          f"The brightdata backend returned HTTP {response.status} "
+          f"({_error_body_preview(response.content)})")
+    try:
+      payload = json.loads(response.content.decode("utf-8", errors="replace"))
+    except ValueError as exc:
+      raise HttpTransportError("The brightdata backend returned a non-JSON body: "
+                               f"{_error_body_preview(response.content)}") from exc
     if "body" in payload and "status_code" in payload:
       # SERP zones like serp_api_lite wrap the payload in a status
       # envelope: surface the real upstream status, then parse the
@@ -273,19 +303,21 @@ class BrightDataSearch(SearchBackend):
       # or markdown/html text for other zone/format combinations).
       if payload["status_code"] != 200:
         raise HttpTransportError(
-            f"The brightdata backend returned HTTP {payload['status_code']}")
+            f"The brightdata backend returned HTTP {payload['status_code']}"
+            f" ({_error_body_preview(payload['body'])})")
       body = payload["body"]
       if isinstance(body, str):
         try:
           payload = json.loads(body)
         except ValueError as exc:
-          raise HttpTransportError(
-              "The brightdata backend returned a non-JSON body") from exc
+          raise HttpTransportError("The brightdata backend returned a non-JSON body: "
+                                   f"{_error_body_preview(body)}") from exc
       elif isinstance(body, dict):
         payload = body
       else:
         raise HttpTransportError(
-            "The brightdata backend returned an unexpected body type")
+            "The brightdata backend returned an unexpected body type: "
+            f"{_error_body_preview(body)}")
     return _results_from_payload(payload.get("organic", []), "snippet",
                                  url_key="link")[:max_results]
 
@@ -310,7 +342,8 @@ class SearxngSearch(SearchBackend):
                                       "format": "json",
                                   })
     if response.status != 200:
-      raise HttpTransportError(f"The searxng backend returned HTTP {response.status}")
+      raise HttpTransportError(f"The searxng backend returned HTTP {response.status} "
+                               f"({_error_body_preview(response.content)})")
     payload = json.loads(response.content.decode("utf-8", errors="replace"))
     return _results_from_payload(payload.get("results"), "content")
 
@@ -433,7 +466,8 @@ class DuckDuckGoSearch(SearchBackend):
                                   params={"q": query})
     if response.status != 200:
       raise HttpTransportError(
-          f"The duckduckgo backend returned HTTP {response.status}")
+          f"The duckduckgo backend returned HTTP {response.status} "
+          f"({_error_body_preview(response.content)})")
     soup = BeautifulSoup(_decode_markup(response.content), "lxml")
     results = []
     for item in _ddg_results(soup):
@@ -466,7 +500,8 @@ class YahooSearch(SearchBackend):
     url = self._URL + quote_plus(query)
     response = self._http.request("GET", url, headers=_user_agent_headers())
     if response.status != 200:
-      raise HttpTransportError(f"The yahoo backend returned HTTP {response.status}")
+      raise HttpTransportError(f"The yahoo backend returned HTTP {response.status} "
+                               f"({_error_body_preview(response.content)})")
     soup = BeautifulSoup(_decode_markup(response.content), "lxml")
     results = []
     for item in _yahoo_results(soup):
