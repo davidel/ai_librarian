@@ -219,7 +219,7 @@ Status: discussion material for the follow-up session — no code changed.
 
 The second e2e run indexed the demo repo with OpenRouter free-tier chat
 models while embeddings stayed on the local Ollama fork, carried by a
-throwaway HTTP shim (`.chatty/scratch/e2e2/ollama_shim.py`): one
+throwaway HTTP shim (promoted to `scripts/e2e2/ollama_shim.py`): one
 OpenAI-compatible endpoint at `127.0.0.1:18622` that splits chat
 (`->` superproxy `/openrouter`, 40 req/min global ceiling) from
 embeddings (`->` Ollama `/api/embed`, nomic-embed-text). The shim

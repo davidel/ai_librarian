@@ -1,0 +1,52 @@
+# E2E2 run config — OpenRouter experiment, lane-split via ollama_shim.py.
+# Copy to config.yaml (same folder) and adjust paths/upstreams before use.
+#
+# Topology (see README.md):
+#   chat  -> shim /v1/chat/completions -> superproxy /openrouter
+#            (model slug passes through; the superproxy injects the
+#            provider key server-side; the comma stack is the gateway's
+#            rotation list)
+#   embed -> shim /v1/embeddings -> Ollama /api/embed (nomic-embed-text,
+#            768 — matches the stored vectors)
+# F1: a single profile cannot route chat and embeddings to different
+# upstreams natively — the shim (ollama_shim.py) is the workaround.
+# Removal tracked in docs/EMBEDDING_REVISION.md.
+providers:
+  shim:
+    base_url: "http://127.0.0.1:18622/v1"
+
+llm:
+  indexer_llm:
+    # Stack notes from the first OpenRouter run:
+    # nvidia/nemotron-3-ultra-550b-a55b:free dropped: >90s with no answer
+    # particle-ai/particle-1:free dropped: 429 upstream-congested
+    # super-vl first: ernie is chronically verbose (blurbs 1.0-1.9x the
+    # 300-char cap) and drops fields; super-vl had zero shape failures.
+    # Structured-output failures do NOT rotate the stack (only transport
+    # errors do), so order matters.
+    model: "nvidia/nemotron-3.5-super-vl:free"
+    base_url: "http://127.0.0.1:18622/v1"
+    timeout_s: 300
+    # super-vl burns ~1500 tokens on reasoning before answering; ernie
+    # stops early, so one generous cap fits both.
+    max_tokens: 1600
+    # Free-tier discipline: stay under the :free per-model ceilings;
+    # the shim additionally enforces a global 40/min across the stack.
+    requests_per_minute: 40
+    embedding:
+      dimension: 768
+
+# Local build artifacts; gitignored via .gitignore in this folder.
+index_store_uri: "sqlite:scripts/e2e2/build/index.db"
+
+source_lookup_paths:
+  - "scripts/e2e2"
+
+websearch:
+  backends: ["brightdata", "tavily", "serper", "duckduckgo"]
+  backend_urls:
+    brightdata: "http://172.17.0.1:9400/brightdata/request"
+    tavily: "http://172.17.0.1:9400/tavily/search"
+    serper: "http://172.17.0.1:9400/serper/search"
+  brightdata_zone: "serp_api_lite"
+  max_results: 5
