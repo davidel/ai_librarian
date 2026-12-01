@@ -97,6 +97,10 @@ __all__ = [
 
 _LOG = logging.getLogger("ai_librarian.indexer.pipeline")
 
+# Cap on module-context lines (imports/includes/using/constants) in
+# summary prompts: provenance without flooding the prompt.
+_MAX_HEADER_LINES = 15
+
 #: Extra worker rounds over still-deferred items whose dependencies
 #: completed during the run; heals transient LLM failures in-run.
 DEFERRED_RETRY_ROUNDS = 2
@@ -281,6 +285,7 @@ class IndexPipeline:
     self._web_searcher = web_searcher
     self._fetch_url_fn = fetch_url_fn
     self._file_texts = {}
+    self._module_headers = {}
     self._summaries = {}
     self._graph_symbols = {}
     self._usage = {}
@@ -642,6 +647,13 @@ class IndexPipeline:
 
   def _summarize_stage(self, parse_results, graph):
     self._graph_symbols = graph.symbols
+    # Module-scope context per file (imports/bindings/using/constants)
+    # for the summary prompts and the summary freshness hash.
+    self._module_headers = {
+        rel: result.module_header
+        for rel, result in parse_results.items()
+        if result.module_header
+    }
     levels = graph.topological_levels()
     clusters = graph.sccs()
     items = self._build_work_items(graph, levels, clusters)
@@ -996,6 +1008,11 @@ class IndexPipeline:
     for dep_id, _summary in dep_context:
       dep_symbol = graph.symbols.get(dep_id)
       parts.append([dep_id, dep_symbol.ast_hash if dep_symbol else "?"])
+    # The module context (imports/using/constants) is part of the
+    # summary's prompt input: editing any of it must invalidate.
+    for member in members:
+      symbol = graph.symbols[member]
+      parts.append(["module_context", self._module_context_block(symbol.relative_path)])
     parts.append(["context", [text for _id, text in dep_context]])
     return {
         "member_hashes": member_hashes,
@@ -1083,9 +1100,42 @@ class IndexPipeline:
                    f"(from {', '.join(web_roots)}):\n" + "\n".join(digest_lines))
     return "".join(lines)
 
+  def _module_context_block(self, relative_path):
+    """`Module context:` lines for the summary prompt.
+
+    Import/include lines, alias bindings, using-directives and module
+    constants (name = value preview). Capped so import-heavy files
+    stay bounded; the constants listed here are the module-scope
+    bindings, including ones promoted to searchable constant symbols.
+    """
+    header = (self._module_headers or {}).get(relative_path)
+    if header is None:
+      return ""
+    lines = []
+    if header.import_lines:
+      for line in header.import_lines[:_MAX_HEADER_LINES]:
+        lines.append(f"  {line}")
+    if header.using_directives:
+      for directive in header.using_directives[:_MAX_HEADER_LINES]:
+        lines.append(f"  {directive}")
+    if header.bindings:
+      shown = ", ".join(header.bindings[:_MAX_HEADER_LINES])
+      more = ("" if len(header.bindings) <= _MAX_HEADER_LINES else
+              f" (+{len(header.bindings) - _MAX_HEADER_LINES} more)")
+      lines.append(f"  Bindings: {shown}{more}")
+    if header.constants:
+      for name, preview in header.constants[:_MAX_HEADER_LINES]:
+        lines.append(f"  {name} = {preview}")
+      if len(header.constants) > _MAX_HEADER_LINES:
+        lines.append(f"  (+{len(header.constants) - _MAX_HEADER_LINES} more)")
+    if not lines:
+      return ""
+    return "Module context:\n" + "\n".join(lines)
+
   def _symbol_source_block(self, symbol_id):
     symbol = self._graph_symbols[symbol_id]
     text = self._file_texts.get(symbol.relative_path, "")
+    module_context = self._module_context_block(symbol.relative_path)
     lines = text.splitlines()
     chunk = "\n".join(lines[max(symbol.start_line - 1, 0):symbol.end_line])
     header = ""
@@ -1095,7 +1145,10 @@ class IndexPipeline:
         ptext = self._file_texts.get(parent.relative_path, "")
         header = "\n".join(ptext.splitlines()[max(parent.start_line -
                                                   1, 0):parent.start_line + 2]) + "\n"
-    return (f"### {symbol_id} ({symbol.kind})\n"
+    if module_context:
+      module_context += "\n"
+    return (f"{module_context}"
+            f"### {symbol_id} ({symbol.kind})\n"
             f"signature: {symbol.signature or '(none)'}\n"
             f"{header}{chunk}")
 

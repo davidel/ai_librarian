@@ -131,14 +131,40 @@ def _node_text(node, source):
   return source[node.start_byte:node.end_byte].decode("utf-8", errors="replace")
 
 
+class ModuleHeader:
+  """Module-scope context lines for summarization prompts.
+
+  Collected by the adapters from each source file: verbatim
+  import/include lines, alias bindings, using-directives, and
+  module-scope constant bindings (``(name, value_preview)`` pairs).
+  Feed into SUMMARY prompts as provenance context; also part of the
+  summary freshness hash-inputs.
+  """
+
+  __slots__ = ("import_lines", "bindings", "using_directives", "constants")
+
+  def __init__(self,
+               import_lines=(),
+               bindings=None,
+               using_directives=(),
+               constants=None):
+    self.import_lines = list(import_lines)
+    # Bindings are "alias=target" strings, same shape as
+    # ModuleImports.bindings; a dict would lose duplicates.
+    self.bindings = list(bindings or [])
+    self.using_directives = list(using_directives)
+    self.constants = list(constants or [])
+
+
 class ParseResult:
   """What one adapter call produces: symbols + this file's imports."""
 
-  __slots__ = ("symbols", "module_imports")
+  __slots__ = ("symbols", "module_imports", "module_header")
 
-  def __init__(self, symbols, module_imports):
+  def __init__(self, symbols, module_imports, module_header=None):
     self.symbols = symbols
     self.module_imports = module_imports
+    self.module_header = module_header or ModuleHeader()
 
 
 _ADAPTERS = {}

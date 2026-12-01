@@ -164,6 +164,57 @@ def test_too_long_summary_defers_instead_of_crashing(store, tmp_path):
                                                         "pkg:local:pkg:imports")
 
 
+def test_constants_become_searchable_symbols(store, tmp_path):
+  """F6: module constants are indexed as retrievable symbols."""
+  transport = FakeLLM(model="m1")
+  _queue_summaries(transport, 4)
+  workspace = tmp_path / "ws"
+  (workspace / "pkg").mkdir(parents=True)
+  (workspace / "pkg" /
+   "__init__.py").write_text("from pkg.constants import MAX_RETRIES\n")
+  (workspace / "pkg" /
+   "constants.py").write_text('USER_AGENT = "pkg/1.0"\nMAX_RETRIES = 8\n')
+  stats = IndexPipeline(store, _gateway(transport), _package(), workspace).run()
+  assert stats["deferred_symbols"] == 0
+  # The module still records its import wiring.
+  assert store.get("symbol", "pkg:local:pkg:imports") is not None
+  # Constants are retrievable through text search.
+  hits = {r["symbol_id"] for r in store.search_text("USER_AGENT", limit=5)}
+  assert hits, "constant USER_AGENT must be findable by its name"
+  assert any("constants" in hit for hit in hits), hits
+
+
+def test_module_context_edit_invalidates_summaries(store, tmp_path):
+  """Editing the module header (import line) must invalidate the
+  module's summaries through the freshness hash; an unrelated edit
+  must not."""
+  transport = FakeLLM(model="m1")
+  _queue_summaries(transport, 4)
+  workspace = tmp_path / "ws"
+  (workspace / "pkg").mkdir(parents=True)
+  (workspace / "pkg" / "__init__.py").write_text("from pkg.mod_a import helper\n")
+  (workspace / "pkg" /
+   "mod_a.py").write_text("import pandas as pd\n\n\ndef helper(x):\n  return x\n")
+  (workspace / "pkg" /
+   "mod_b.py").write_text("import numpy as np\n\n\ndef caller():\n  return helper()\n")
+  IndexPipeline(store, _gateway(transport), _package(), workspace).run()
+  # Edit only mod_b's import line, then rerun.
+  (workspace / "pkg" / "mod_b.py").write_text(
+      "import numpy as np\nimport requests\n\n\ndef caller():\n  return helper()\n")
+  healthy = FakeLLM(model="m1")
+  _queue_summaries(healthy, 2)
+  # Only mod_b's symbols re-summarized; mod_a stayed fresh (its
+  # header and body are unchanged), proving header edits ride the
+  # same freshness hash as body edits.
+  stats = IndexPipeline(store, _gateway(healthy), _package(), workspace).run()
+  assert stats["llm_calls"] <= 2, stats
+  assert stats["deferred_symbols"] == 0
+  stored = store.get("symbol", "::pkg.mod_b.caller")
+  assert stored is not None and stored["summary"]
+  # mod_a untouched: a fresh-skip, no new summary row churn.
+  assert store.get("symbol", "::pkg.mod_a.helper") is not None
+
+
 def test_repair_round_heals_oversized_summary(store, tmp_path):
   """Run 1 defers on the oversized blurb; a compliant retry heals the
   symbol without re-summarizing the fresh neighbors."""

@@ -30,6 +30,7 @@ from ai_librarian.models import (
 )
 from ai_librarian.parsing.base import (
     LanguageAdapter,
+    ModuleHeader,
     ParseError,
     ParseResult,
     _node_text,
@@ -37,6 +38,18 @@ from ai_librarian.parsing.base import (
 )
 
 __all__ = ["PythonAdapter"]
+
+
+class _ModuleHeaderData:
+  """Internal carrier for `_collect_header` results before wrapping."""
+
+  __slots__ = ("import_lines", "bindings", "constants", "symbols")
+
+  def __init__(self, import_lines, bindings, constants, symbols):
+    self.import_lines = import_lines
+    self.bindings = bindings
+    self.constants = constants
+    self.symbols = symbols
 
 
 @register_adapter
@@ -112,10 +125,89 @@ class PythonAdapter(LanguageAdapter):
                 wrapper=wrapper,
                 module_prefix=module_prefix,
             ))
+    header = self._collect_header(root, source_bytes, file_path)
     return ParseResult(
-        symbols=symbols,
+        symbols=symbols + header.symbols,
         module_imports=self._extract_imports(root, source_bytes),
+        module_header=ModuleHeader(
+            import_lines=header.import_lines,
+            bindings=header.bindings,
+            constants=header.constants,
+        ),
     )
+
+  # -- module header ------------------------------------------------------
+
+  def _collect_header(self, root, source, file_path):
+    """Module-scope context + top-level constant symbols.
+
+    Imports/includes are prompt provenance (bindings resolve aliases
+    like `np` -> `numpy`); top-level constant assignments become
+    ExtractedSymbols of kind "constant" so they are searchable.
+    """
+    import_lines = []
+    bindings = []
+    constant_symbols = []
+    constant_pairs = []
+    for node in root.named_children:
+      if node.type in ("import_statement", "import_from_statement"):
+        import_lines.append(_node_text(node, source).strip())
+        bindings.extend(self._bindings_from_import_node(node, source))
+      elif node.type == "expression_statement":
+        child = node.named_children[0] if node.named_children else None
+        if child is not None and child.type == "assignment":
+          symbol, pair = self._extract_constant(child, source, file_path)
+          if symbol is not None:
+            constant_symbols.append(symbol)
+            constant_pairs.append(pair)
+    return _ModuleHeaderData(
+        import_lines=import_lines,
+        bindings=bindings,
+        constants=constant_pairs,
+        symbols=constant_symbols,
+    )
+
+  def _extract_constant(self, node, source, file_path):
+    """Top-level single-target assignment -> (symbol, (name, preview)).
+
+    Skips tuple targets, augmented assignments, and `__all__` (the
+    re-export surface is not a constant). Dunders like `__version__`
+    are kept.
+    """
+    left = node.child_by_field_name("left")
+    right = node.child_by_field_name("right")
+    if left is None or right is None or left.type != "identifier":
+      return None, None
+    name = _node_text(left, source).strip()
+    if name == "__all__":
+      return None, None
+    module_prefix = self._module_prefix(file_path)
+    qualified = f"{module_prefix}.{name}" if module_prefix else name
+    signature = _node_text(node, source).strip()
+    if len(signature) > 120:
+      signature = signature[:117] + "..."
+    # Header pair preview is the value only; the full statement lives
+    # on the symbol's signature.
+    preview = " ".join(_node_text(right, source).split())
+    if len(preview) > 80:
+      preview = preview[:77] + "..."
+    # Module constants never nest and have no calls of their own.
+    symbol = ExtractedSymbol(
+        symbol_id=ExtractedSymbol.make_symbol_id(package_id="",
+                                                 qualified_name=qualified),
+        kind="constant",
+        qualified_name=qualified,
+        signature=signature,
+        relative_path=file_path,
+        start_line=node.start_point[0] + 1,
+        end_line=node.end_point[0] + 1,
+        ast_hash=self.normalized_hash(node, source),
+        docstring="",
+        # The value binding itself is present in source; `has_body`
+        # False is reserved for declaration-only functions/methods.
+        has_body=True,
+    )
+    return symbol, (name, preview)
 
   # -- import extraction -------------------------------------------------
 
@@ -153,17 +245,12 @@ class PythonAdapter(LanguageAdapter):
         for name in node.children_by_field_name("name"):
           if name.type == "aliased_import":
             dotted = name.child_by_field_name("name")
-            alias = name.child_by_field_name("alias")
             dotted_text = _node_text(dotted, source).strip()
             imports.append(dotted_text)
-            bindings.append(f"{_node_text(alias, source).strip()}={dotted_text}")
           else:
             dotted_text = _node_text(name, source).strip()
             imports.append(dotted_text)
-            # Python semantics: a plain import binds its first component
-            # to the package; ``import numpy.linalg`` is referenced in
-            # code as ``numpy.<...>`` via attribute traversal.
-            bindings.append(f"{dotted_text.split('.')[0]}={dotted_text.split('.')[0]}")
+        bindings.extend(self._bindings_from_import_node(node, source))
       elif node.type == "import_from_statement":
         module = node.child_by_field_name("module_name")
         if module is None or module.type != "dotted_name":
@@ -173,18 +260,46 @@ class PythonAdapter(LanguageAdapter):
           continue
         module_text = _node_text(module, source).strip()
         imports.append(module_text)
-        for child in node.named_children:
-          if child.id == module.id:
-            continue
-          if child.type == "aliased_import":
-            name = child.child_by_field_name("name")
-            alias = child.child_by_field_name("alias")
-            bindings.append(f"{_node_text(alias, source).strip()}="
-                            f"{module_text}.{_node_text(name, source).strip()}")
-          elif child.type == "dotted_name":
-            name_text = _node_text(child, source).strip()
-            bindings.append(f"{name_text}={module_text}.{name_text}")
+        bindings.extend(self._bindings_from_import_node(node, source))
     return ModuleImports.build(python=imports, bindings=bindings)
+
+  def _bindings_from_import_node(self, node, source):
+    """Alias-binding strings (``pd=pandas``) for one import node.
+
+    Shared by `_extract_imports` (call attribution) and
+    `_collect_header` (prompt provenance) so both agree on the map.
+    """
+    bindings = []
+    if node.type == "import_statement":
+      for name in node.children_by_field_name("name"):
+        if name.type == "aliased_import":
+          dotted = name.child_by_field_name("name")
+          alias = name.child_by_field_name("alias")
+          dotted_text = _node_text(dotted, source).strip()
+          bindings.append(f"{_node_text(alias, source).strip()}={dotted_text}")
+        else:
+          dotted_text = _node_text(name, source).strip()
+          # Python semantics: a plain import binds its first component;
+          # ``numpy.linalg`` in code is attribute traversal from there.
+          bindings.append(f"{dotted_text.split('.')[0]}="
+                          f"{dotted_text.split('.')[0]}")
+    elif node.type == "import_from_statement":
+      module = node.child_by_field_name("module_name")
+      if module is None or module.type != "dotted_name":
+        return bindings
+      module_text = _node_text(module, source).strip()
+      for child in node.named_children:
+        if child.id == module.id:
+          continue
+        if child.type == "aliased_import":
+          name = child.child_by_field_name("name")
+          alias = child.child_by_field_name("alias")
+          bindings.append(f"{_node_text(alias, source).strip()}="
+                          f"{module_text}.{_node_text(name, source).strip()}")
+        elif child.type == "dotted_name":
+          name_text = _node_text(child, source).strip()
+          bindings.append(f"{name_text}={module_text}.{name_text}")
+    return bindings
 
   # -- symbol extraction ---------------------------------------------------
 

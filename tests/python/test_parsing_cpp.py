@@ -14,6 +14,46 @@ def test_get_adapter_routes_cpp_files():
   assert get_adapter("a/b/mod.py") is not CppAdapter
 
 
+def test_extract_cpp_header_context_and_constants():
+  source = '''
+#include <vector>
+#include "geometry/shape.hpp"
+#define MAX_LEVEL 8
+#define LOG(x) do { } while (0)
+using namespace std;
+namespace npkt {
+constexpr double kPi = 3.14159;
+const int kTimeoutMs = 250;
+enum class Mode { kFast = 2, kSlow };
+enum Color { RED, GREEN = 5 };
+int total = 5;
+void run(int x);
+}
+'''
+  result = _extract(source)
+  header = result.module_header
+  assert header.import_lines == ['#include <vector>', '#include "geometry/shape.hpp"']
+  assert header.using_directives == ["using namespace std;"]
+  by_name = {s.qualified_name: s for s in result.symbols if s.kind == "constant"}
+  # Value defines, namespace-scope const/constexpr.
+  assert "MAX_LEVEL" in by_name
+  assert "npkt::kPi" in by_name
+  assert "npkt::kTimeoutMs" in by_name
+  # Enumerators with C++ sequential semantics.
+  assert by_name["npkt::kFast"].signature == "const Mode::kFast = 2"
+  assert by_name["npkt::kSlow"].signature == "const Mode::kSlow = 3"
+  assert by_name["npkt::RED"].signature == "const Color::RED = 0"
+  assert by_name["npkt::GREEN"].signature == "const Color::GREEN = 5"
+  # Header pairs carry the values for the prompt context.
+  pairs = dict(header.constants)
+  assert pairs["kPi"] == "3.14159"
+  assert pairs["MAX_LEVEL"] == "8"
+  assert pairs["kFast"] == "2"
+  # Non-constant bindings and prototypes are not symbols.
+  assert "npkt::total" not in by_name
+  assert "npkt::run" not in {s.qualified_name for s in result.symbols}
+
+
 def test_extract_free_function_struct_and_namespaced_class():
   result = _extract("""
 namespace geometry {

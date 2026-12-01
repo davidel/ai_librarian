@@ -21,6 +21,60 @@ def test_get_adapter_routes_python_files():
   assert get_adapter("a/b/readme.txt") is None
 
 
+def test_extract_module_constants_and_header_context():
+  source = '''import pandas as pd
+import numpy.linalg
+from . import sibling
+
+__version__ = "1.2"
+MAX_RETRIES = 1024
+A, B = 1, 2
+SPEED = 3
+LIMIT: int = 4
+
+__all__ = ["MAX_RETRIES"]
+
+def helper(): pass
+'''
+  result = _extract(source)
+  constants = {s.qualified_name: s for s in result.symbols if s.kind == "constant"}
+  # Single-target module-scope assignments become constant symbols,
+  # including annotated assignments (tree-sitter unifies the node).
+  assert "pkg.mod.__version__" in constants
+  assert "pkg.mod.MAX_RETRIES" in constants
+  assert "pkg.mod.SPEED" in constants
+  assert "pkg.mod.LIMIT" in constants
+  # Tuple targets and `__all__` are not constants.
+  assert not any(name.endswith(".A") or name.endswith(".B") for name in constants)
+  assert "pkg.mod.__all__" not in constants
+  # Signature carries the full assignment statement.
+  assert constants["pkg.mod.MAX_RETRIES"].signature == "MAX_RETRIES = 1024"
+  # Module header pairs mirror the promoted constants.
+  pairs = dict(result.module_header.constants)
+  assert pairs["MAX_RETRIES"] == "1024"
+  assert pairs["LIMIT"] == "4"
+
+
+def test_module_header_collects_import_lines_and_bindings():
+  source = '''import pandas as pd
+import numpy.linalg
+from numpy import linalg
+'''
+  header = _extract(source).module_header
+  assert header.import_lines == [
+      "import pandas as pd", "import numpy.linalg", "from numpy import linalg"
+  ]
+  assert header.bindings == ["pd=pandas", "numpy=numpy", "linalg=numpy.linalg"]
+  assert header.using_directives == []
+
+
+def test_module_header_omitted_when_no_header_content():
+  result = _extract("def f(): pass\n")
+  assert result.module_header.import_lines == []
+  assert result.module_header.constants == []
+  assert not any(s.kind == "constant" for s in result.symbols)
+
+
 def test_extract_module_function_and_class_with_methods():
   result = _extract("""
 def helper(x):

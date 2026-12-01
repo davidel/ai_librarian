@@ -77,6 +77,28 @@ def test_symbol_metadata_method_requires_parent():
                    coordinates=None)
 
 
+def test_symbol_metadata_constant_kind_accepted():
+  symbol = SymbolMetadata(symbol_id="demo::MAX",
+                          package_id="demo",
+                          kind="constant",
+                          qualified_name="MAX",
+                          signature="MAX = 8",
+                          summary="Upper bound used across pkg.",
+                          coordinates=None)
+  assert symbol.kind == "constant"
+
+
+def test_symbol_metadata_rejects_unknown_kind():
+  with pytest.raises(ValueError):
+    SymbolMetadata(symbol_id="demo::f",
+                   package_id="demo",
+                   kind="macro",
+                   qualified_name="f",
+                   signature="f",
+                   summary="s",
+                   coordinates=None)
+
+
 def test_symbol_metadata_summary_budget():
   with pytest.raises(ValueError):
     SymbolMetadata(symbol_id="demo::f",
