@@ -361,6 +361,26 @@ def test_brightdata_wrapped_non_json_body_raises():
     backend.search("q", max_results=5)
 
 
+def test_brightdata_omits_num_and_caps_results():
+  """F4: serp_api_lite-style zones reject a `num` URL parameter, so the
+  cap is enforced on the parsed results instead."""
+  payload = {
+      "organic": [{
+          "title": f"Hit {i}",
+          "link": f"https://h{i}.example/",
+          "snippet": "sn"
+      } for i in range(9)]
+  }
+  http = FakeHttp()
+  http.queue("https://api.brightdata.com/request",
+             _http_response(content=_json_bytes(payload)))
+  backend = BrightDataSearch(http, api_key="bk", zone="serp_api_lite")
+  results = backend.search("q", max_results=5)
+  assert len(results) == 5
+  assert "num=" not in http.calls[0][4]["url"]
+  assert "google.com/search?q=q" in http.calls[0][4]["url"]
+
+
 def test_chain_all_backends_failing_returns_empty():
   http = FakeHttp()
   http.queue("https://api.tavily.com/search", _http_response(status=503,

@@ -268,11 +268,13 @@ class IndexPipeline:
                source_lookup_paths=(),
                websearch_config=None,
                web_searcher=None,
-               fetch_url_fn=None):
+               fetch_url_fn=None,
+               max_summary_chars=300):
     self._store = store
     self._gateway = gateway
     self._package = package
     self._workspace = workspace
+    self._max_summary_chars = int(max_summary_chars)
     self._max_workers = max(1, int(max_workers))
     self._source_lookup_paths = list(source_lookup_paths or ())
     self._websearch_config = websearch_config
@@ -877,6 +879,18 @@ class IndexPipeline:
       self._deferred_mark(item["members"], "llm", error)
       _LOG.warning("summarization failed for %s: %s", item["members"], error)
       return (0, 0)
+    except Exception as error:  # last resort: the failure policy is
+      # defer, never crash — a single item must cost its members a
+      # repairable deferral, not the whole package run (observed live:
+      # a construction-time ValueError escaped here, failed the
+      # futures loop, and lost the in-memory deferred ledger).
+      for member in item["members"]:
+        self._persist_structural(
+            member, self._build_member_metadata(member, _NO_SUMMARY_ENTRY, graph),
+            graph)
+      self._deferred_mark(item["members"], "unexpected", error)
+      _LOG.warning("unexpected failure for %s: %s", item["members"], error)
+      return (0, 0)
 
   def _process_item_inner(self, item, graph):
     members = item["members"]
@@ -918,7 +932,7 @@ class IndexPipeline:
       raw = self._gateway.chat_json(
           prompt,
           system=prompts.SUMMARY_SYSTEM,
-          validate=_validate_flat_response,
+          validate=_validate_flat_response(self._max_summary_chars),
       )
       entry = {
           "symbol_id": member,
@@ -932,7 +946,7 @@ class IndexPipeline:
     raw = self._gateway.chat_json(
         prompt,
         system=prompts.SUMMARY_CLUSTER_SYSTEM,
-        validate=_validate_cluster_response(members),
+        validate=_validate_cluster_response(members, self._max_summary_chars),
     )
     by_id = {entry["symbol_id"]: entry for entry in raw["symbols"]}
     for member in members:
@@ -1024,10 +1038,12 @@ class IndexPipeline:
           qualified_name=symbol.qualified_name,
           signature=symbol.signature or "(none)",
           source_context="\n\n".join(blocks) + context,
+          max_summary_chars=self._max_summary_chars,
       )
     return prompts.SUMMARY_CLUSTER_PROMPT.format(
         cluster_context="\n\n".join(blocks),
         dependency_summaries=(dep_lines or "(none)") + extra,
+        max_summary_chars=self._max_summary_chars,
     )
 
   def _web_context_for(self, item):
@@ -1111,9 +1127,7 @@ class IndexPipeline:
 
   def _build_member_metadata(self, member, entry, graph):
     symbol = self._graph_symbols[member]
-    summary = entry["summary"]
-    if entry.get("returns_desc"):
-      summary = f"{summary} Returns: {entry['returns_desc']}"
+    summary = entry["summary"] + _returns_suffix(entry.get("returns_desc"))
     package = self._package
     coordinates = SourceCoordinate(
         package_id=package.package_id,
@@ -1134,6 +1148,7 @@ class IndexPipeline:
         parameters_desc=dict(entry.get("parameters_desc") or {}),
         coordinates=coordinates,
         decl_coordinates=symbol.decl_coordinates,
+        max_summary_chars=self._max_summary_chars,
     )
     return metadata
 
@@ -1214,38 +1229,60 @@ class IndexPipeline:
 # --------------------------------------------------------------------------
 
 
-def _validate_flat_response(raw):
-  """Validator for the single-symbol summary schema.
+def _returns_suffix(returns_desc):
+  """The pipeline-appended returns clause; shared with the validators
+  so the length cap applies to the exact stored composition."""
+
+  return f" Returns: {returns_desc}" if returns_desc else ""
+
+
+def _validate_flat_response(max_summary_chars=300):
+  """Validator factory for the single-symbol summary schema.
 
   ``summary``/``returns_desc``/``keywords`` are required (the prompt
   asks for them); ``parameters_desc`` may be omitted when the symbol
-  has no parameters. LLM ``keywords`` are accepted but not stored —
-  `SymbolMetadata` carries no keywords field and parse-time keywords
-  (decorators, C++ specifiers) already feed the embedding text.
+  has no parameters. The summary cap mirrors the prompt's instruction
+  and `SymbolMetadata`'s construction check: feeding it back as a
+  validation problem drives the corrective-retry loop instead of
+  crashing at construction. LLM ``keywords`` are accepted but not
+  stored — `SymbolMetadata` carries no keywords field and parse-time
+  keywords (decorators, C++ specifiers) already feed the embedding
+  text.
   """
-  if not isinstance(raw, dict):
-    return "the response must be a JSON object"
-  allowed = {"summary", "parameters_desc", "returns_desc", "keywords"}
-  unknown = set(raw) - allowed
-  if unknown:
-    return f"unknown fields: {sorted(unknown)}"
-  for field in ("summary", "returns_desc", "keywords"):
-    if field not in raw:
-      return f"missing field: {field}"
-  if not isinstance(raw["summary"], str) or not raw["summary"].strip():
-    return "summary must be a non-empty string"
-  if not isinstance(raw["returns_desc"], str):
-    return "returns_desc must be a string"
-  if (not isinstance(raw["keywords"], list) or
-      not all(isinstance(k, str) for k in raw["keywords"])):
-    return "keywords must be a list of strings"
-  params = raw.get("parameters_desc")
-  if params is not None and not isinstance(params, dict):
-    return "parameters_desc must be an object"
-  return None
+
+  def validate(raw):
+    if not isinstance(raw, dict):
+      return "the response must be a JSON object"
+    allowed = {"summary", "parameters_desc", "returns_desc", "keywords"}
+    unknown = set(raw) - allowed
+    if unknown:
+      return f"unknown fields: {sorted(unknown)}"
+    for field in ("summary", "returns_desc", "keywords"):
+      if field not in raw:
+        return f"missing field: {field}"
+    if not isinstance(raw["summary"], str) or not raw["summary"].strip():
+      return "summary must be a non-empty string"
+    if not isinstance(raw["returns_desc"], str):
+      return "returns_desc must be a string"
+    # The pipeline composes the stored blurb as
+    # "<summary> Returns: <returns_desc>"; the cap applies to the
+    # composed string, exactly what SymbolMetadata enforces.
+    composed = raw["summary"] + _returns_suffix(raw.get("returns_desc") or "")
+    if len(composed) > max_summary_chars:
+      return (f"summary must be <= {max_summary_chars} characters"
+              f" (composed blurb would be {len(composed)})")
+    if (not isinstance(raw["keywords"], list) or
+        not all(isinstance(k, str) for k in raw["keywords"])):
+      return "keywords must be a list of strings"
+    params = raw.get("parameters_desc")
+    if params is not None and not isinstance(params, dict):
+      return "parameters_desc must be an object"
+    return None
+
+  return validate
 
 
-def _validate_cluster_response(members):
+def _validate_cluster_response(members, max_summary_chars=300):
   """Validator bound to a cluster's member ids (corrective retry loop)."""
 
   def validate(raw):
@@ -1268,6 +1305,10 @@ def _validate_cluster_response(members):
       for field in ("summary", "returns_desc"):
         if not isinstance(entry.get(field), str):
           return f"{field} must be a string for {symbol_id!r}"
+      composed = entry["summary"] + _returns_suffix(entry.get("returns_desc") or "")
+      if len(composed) > max_summary_chars:
+        return (f"summary must be <= {max_summary_chars} characters for"
+                f" {symbol_id!r} (composed blurb would be {len(composed)})")
       params = entry.get("parameters_desc")
       if params is not None and not isinstance(params, dict):
         return f"parameters_desc must be an object for {symbol_id!r}"

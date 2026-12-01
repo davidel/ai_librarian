@@ -141,6 +141,61 @@ def test_llm_failure_persists_structural_row_and_defers(store, tmp_path):
   assert "cascade:pkg.mod_a.helper" in reasons
 
 
+def test_too_long_summary_defers_instead_of_crashing(store, tmp_path):
+  """F2/F3: a summary over the cap must defer the symbol (repairable
+  via the corrective-retry/gateway path), never crash the run.
+
+  The pipeline composes "summary + Returns: ..."; the validator caps
+  the composed blurb, so an oversized returns_desc alone also trips.
+  """
+  transport = FakeLLM(model="m1")
+  oversized = dict(_SUMMARY)
+  oversized["summary"] = "s" * 301
+  for _ in range(6):
+    transport.queue("m1", json.dumps(oversized))
+  workspace = _make_pkg_tree(tmp_path)
+  stats = IndexPipeline(store, _gateway(transport), _package(), workspace).run()
+  assert stats["deferred_symbols"] == 2
+  ledger = store.get("symbol", "pkg:local:pkg:deferred")
+  assert ledger, "deferred ledger must persist for the repair run"
+  assert "llm" in {entry["reason"] for entry in ledger.values()}
+  # The package still persisted: the failure stayed per-item.
+  assert store.get("package", "local:pkg") or store.get("symbol",
+                                                        "pkg:local:pkg:imports")
+
+
+def test_repair_round_heals_oversized_summary(store, tmp_path):
+  """Run 1 defers on the oversized blurb; a compliant retry heals the
+  symbol without re-summarizing the fresh neighbors."""
+  transport = FakeLLM(model="m1")
+  oversized = dict(_SUMMARY)
+  oversized["summary"] = "s" * 301
+  for _ in range(6):
+    transport.queue("m1", json.dumps(oversized))
+  workspace = _make_pkg_tree(tmp_path)
+  IndexPipeline(store, _gateway(transport), _package(), workspace).run()
+  healthy = FakeLLM(model="m1")
+  _queue_summaries(healthy, 2)
+  stats = IndexPipeline(store, _gateway(healthy), _package(), workspace).run()
+  assert stats["deferred_symbols"] == 0
+  assert store.get("symbol", "pkg:local:pkg:deferred") is None
+  assert store.search_text("helper", limit=5)
+
+
+def test_unexpected_llm_error_defers_instead_of_crashing(store, tmp_path):
+  """F3: a non-GatewayError failure must defer, not kill the package
+  (the docstring's promised failure policy)."""
+  transport = FakeLLM(model="m1")
+  transport.queue("m1", ValueError("exploded mid-summary"))
+  transport.queue("m1", ValueError("exploded again"))
+  transport.queue("m1", ValueError("and again"))
+  workspace = _make_pkg_tree(tmp_path)
+  stats = IndexPipeline(store, _gateway(transport), _package(), workspace).run()
+  assert stats["deferred_symbols"] == 2
+  ledger = store.get("symbol", "pkg:local:pkg:deferred")
+  assert ledger, "deferred ledger must persist for the repair run"
+
+
 def test_cascade_defers_consumers_of_failed_dependency(store, tmp_path):
   """A consumer summarized while its dependency is deferred would bake
   '(no summary yet)' placeholders into the index; it must defer too

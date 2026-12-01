@@ -88,6 +88,22 @@ def test_symbol_metadata_summary_budget():
                    coordinates=None)
 
 
+def test_symbol_metadata_summary_budget_is_configurable():
+  kwargs = dict(symbol_id="demo::f",
+                package_id="demo",
+                kind="function",
+                qualified_name="f",
+                signature="def f(): ...",
+                coordinates=None)
+  # A raised cap accepts blurbs the default would reject.
+  SymbolMetadata(summary="x" * 301, max_summary_chars=400, **kwargs)
+  SymbolMetadata(summary="x" * 400, max_summary_chars=400, **kwargs)
+  with pytest.raises(ValueError, match="<= 100"):
+    SymbolMetadata(summary="x" * 101, max_summary_chars=100, **kwargs)
+  with pytest.raises(ValueError):
+    SymbolMetadata(summary="x" * 301, **kwargs)
+
+
 def test_symbol_metadata_roundtrip_with_nested_records():
   spec = InstallSpec(method="pip",
                      commands=["pip install demo"],

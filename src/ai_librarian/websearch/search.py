@@ -256,8 +256,10 @@ class BrightDataSearch(SearchBackend):
         },
         json_body={
             "zone": self._zone,
-            "url": ("https://www.google.com/search?q=" + quote_plus(query) +
-                    f"&num={min(max_results, 20)}"),
+            # No `num` parameter: serp_api_lite-style zones reject it
+            # (upstream strips it with an x-brd-serp-warn), so the
+            # cap is enforced client-side on the parsed results.
+            "url": "https://www.google.com/search?q=" + quote_plus(query),
             "format": "json",
         })
     if response.status != 200:
@@ -284,7 +286,8 @@ class BrightDataSearch(SearchBackend):
       else:
         raise HttpTransportError(
             "The brightdata backend returned an unexpected body type")
-    return _results_from_payload(payload.get("organic", []), "snippet", url_key="link")
+    return _results_from_payload(payload.get("organic", []), "snippet",
+                                 url_key="link")[:max_results]
 
 
 class SearxngSearch(SearchBackend):

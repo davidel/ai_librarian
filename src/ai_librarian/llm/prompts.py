@@ -58,7 +58,7 @@ Return STRICT raw JSON with exactly this shape:
   "symbols": [
     {{
       "symbol_id": "the member id given above",
-      "summary": "concise behavioral summary, <= 300 characters",
+      "summary": "concise behavioral summary, <= {max_summary_chars} characters",
       "parameters_desc": {{"param_name": "semantic meaning"}},
       "returns_desc": "description of return value or side effects"
     }}
@@ -80,7 +80,7 @@ Source (with class header and direct dependency summaries):
 
 Return STRICT raw JSON with exactly these fields:
 {{
-  "summary": "concise behavioral summary, <= 300 characters",
+  "summary": "concise behavioral summary, <= {max_summary_chars} characters",
   "parameters_desc": {{"param_name": "semantic meaning and expected structure"}},
   "returns_desc": "description of return value or side effects",
   "keywords": ["5-8 domain and algorithmic keywords"]

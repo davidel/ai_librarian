@@ -382,6 +382,17 @@ def test_websearch_numeric_fields_coerce():
   assert settings["max_unknown_apis"] == 3
 
 
+def test_max_summary_chars_config_env_and_validation():
+  config = load_config(environ={}, overrides={"max_summary_chars": 450})
+  assert config.max_summary_chars == 450
+  config = load_config(environ={"AI_LIBRARIAN_MAX_SUMMARY_CHARS": "512"})
+  assert config.max_summary_chars == 512
+  with pytest.raises(ConfigError):
+    load_config(environ={}, overrides={"max_summary_chars": 0})
+  with pytest.raises(ConfigError):
+    load_config(environ={}, overrides={"max_summary_chars": "lots"})
+
+
 def test_websearch_zone_config_value_used_when_env_unset():
   config = load_config(environ={},
                        overrides={"websearch": {

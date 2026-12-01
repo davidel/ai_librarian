@@ -257,13 +257,14 @@ class SymbolMetadata(SymbolMetadataBase):
       install_spec=None,
       decl_coordinates=None,
       source_snapshot=None,
+      max_summary_chars=300,
   ):
     if kind not in cls.KINDS:
       raise ValueError(f"SymbolMetadata.kind must be one of {cls.KINDS!r}")
     if kind == "method" and not parent_symbol_id:
       raise ValueError("Kind 'method' requires parent_symbol_id")
-    if len(summary) > 300:
-      raise ValueError("The summary must be <= 300 characters")
+    if len(summary) > max_summary_chars:
+      raise ValueError(f"The summary must be <= {max_summary_chars} characters")
     self = super().__new__(
         cls,
         symbol_id=symbol_id,

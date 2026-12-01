@@ -57,6 +57,7 @@ TOP_LEVEL_FIELDS = (
     "snapshot_cache",
     "lookup_paths",
     "auto_index_max_packages",
+    "max_summary_chars",
     "websearch",
     "git_clone_hosts",
     "git_allow_file_targets",
@@ -86,6 +87,10 @@ DEFAULTS = {
         "package": "auto"
     },
     "auto_index_max_packages": 5,
+    # Hard cap on per-symbol summary blurbs; mirrored by the summary
+    # prompts ("<= N characters") and enforced by the response
+    # validators and SymbolMetadata construction.
+    "max_summary_chars": 300,
     "websearch": {
         # "fallback": index locally when possible, else websearch the
         # actually-used APIs of unresolvable externals (policy lane);
@@ -291,6 +296,7 @@ class Config:
     self.git_allow_file_targets = DEFAULTS["git_allow_file_targets"]
     self.lookup_paths = {"symbol": "auto", "package": "auto"}
     self.auto_index_max_packages = 5
+    self.max_summary_chars = DEFAULTS["max_summary_chars"]
     self.websearch = {
         "policy": DEFAULTS["websearch"]["policy"],
         "backends": list(DEFAULTS["websearch"]["backends"]),
@@ -558,6 +564,10 @@ def _materialize(raw, environ):
     config.lookup_paths[key] = value
   config.auto_index_max_packages = _as_int(raw.get("auto_index_max_packages", 5),
                                            "auto_index_max_packages")
+  config.max_summary_chars = _as_int(
+      raw.get("max_summary_chars", DEFAULTS["max_summary_chars"]), "max_summary_chars")
+  if config.max_summary_chars <= 0:
+    raise ConfigError("The max_summary_chars must be a positive integer")
   _materialize_websearch(raw.get("websearch") or {}, config, environ)
   return config
 
