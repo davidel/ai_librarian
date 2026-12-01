@@ -77,15 +77,25 @@ def test_symbol_metadata_method_requires_parent():
                    coordinates=None)
 
 
-def test_symbol_metadata_constant_kind_accepted():
+def test_symbol_metadata_global_kind_accepted():
   symbol = SymbolMetadata(symbol_id="demo::MAX",
                           package_id="demo",
-                          kind="constant",
+                          kind="global",
                           qualified_name="MAX",
                           signature="MAX = 8",
                           summary="Upper bound used across pkg.",
                           coordinates=None)
-  assert symbol.kind == "constant"
+  assert symbol.kind == "global"
+  # The kind encodes module scope, not constness: a writeable global
+  # is equally welcome.
+  symbol = SymbolMetadata(symbol_id="demo::logger",
+                          package_id="demo",
+                          kind="global",
+                          qualified_name="logger",
+                          signature="logger = logging.getLogger(__name__)",
+                          summary="Module logger.",
+                          coordinates=None)
+  assert symbol.kind == "global"
 
 
 def test_symbol_metadata_rejects_unknown_kind():

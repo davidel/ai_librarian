@@ -382,6 +382,17 @@ def test_websearch_numeric_fields_coerce():
   assert settings["max_unknown_apis"] == 3
 
 
+def test_max_context_lines_config_env_and_validation():
+  config = load_config(environ={}, overrides={"max_context_lines": 32})
+  assert config.max_context_lines == 32
+  config = load_config(environ={"AI_LIBRARIAN_MAX_CONTEXT_LINES": "24"})
+  assert config.max_context_lines == 24
+  with pytest.raises(ConfigError):
+    load_config(environ={}, overrides={"max_context_lines": 0})
+  with pytest.raises(ConfigError):
+    load_config(environ={}, overrides={"max_context_lines": "lots"})
+
+
 def test_max_summary_chars_config_env_and_validation():
   config = load_config(environ={}, overrides={"max_summary_chars": 450})
   assert config.max_summary_chars == 450

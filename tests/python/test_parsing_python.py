@@ -21,12 +21,13 @@ def test_get_adapter_routes_python_files():
   assert get_adapter("a/b/readme.txt") is None
 
 
-def test_extract_module_constants_and_header_context():
+def test_extract_module_globals_and_header_context():
   source = '''import pandas as pd
 import numpy.linalg
 from . import sibling
 
 __version__ = "1.2"
+logger = logging.getLogger("pkg.mod")
 MAX_RETRIES = 1024
 A, B = 1, 2
 SPEED = 3
@@ -37,18 +38,23 @@ __all__ = ["MAX_RETRIES"]
 def helper(): pass
 '''
   result = _extract(source)
-  constants = {s.qualified_name: s for s in result.symbols if s.kind == "constant"}
-  # Single-target module-scope assignments become constant symbols,
-  # including annotated assignments (tree-sitter unifies the node).
-  assert "pkg.mod.__version__" in constants
-  assert "pkg.mod.MAX_RETRIES" in constants
-  assert "pkg.mod.SPEED" in constants
-  assert "pkg.mod.LIMIT" in constants
-  # Tuple targets and `__all__` are not constants.
-  assert not any(name.endswith(".A") or name.endswith(".B") for name in constants)
-  assert "pkg.mod.__all__" not in constants
+  globals = {s.qualified_name: s for s in result.symbols if s.kind == "global"}
+  # Single-target module-scope assignments become global symbols,
+  # including annotated assignments (tree-sitter unifies the node) and
+  # plain writeable globals -- the kind encodes scope, not constness.
+  assert "pkg.mod.__version__" in globals
+  assert "pkg.mod.logger" in globals
+  assert "pkg.mod.MAX_RETRIES" in globals
+  assert "pkg.mod.SPEED" in globals
+  assert "pkg.mod.LIMIT" in globals
+  # Tuple targets and `__all__` are not globals.
+  assert not any(name.endswith(".A") or name.endswith(".B") for name in globals)
+  assert "pkg.mod.__all__" not in globals
   # Signature carries the full assignment statement.
-  assert constants["pkg.mod.MAX_RETRIES"].signature == "MAX_RETRIES = 1024"
+  assert globals["pkg.mod.MAX_RETRIES"].signature == "MAX_RETRIES = 1024"
+  # A plain writeable global keeps kind "global" -- scope, not constness.
+  assert globals["pkg.mod.logger"].kind == "global"
+  assert globals["pkg.mod.logger"].signature == 'logger = logging.getLogger("pkg.mod")'
   # Module header pairs mirror the promoted constants.
   pairs = dict(result.module_header.constants)
   assert pairs["MAX_RETRIES"] == "1024"
@@ -72,7 +78,7 @@ def test_module_header_omitted_when_no_header_content():
   result = _extract("def f(): pass\n")
   assert result.module_header.import_lines == []
   assert result.module_header.constants == []
-  assert not any(s.kind == "constant" for s in result.symbols)
+  assert not any(s.kind == "global" for s in result.symbols)
 
 
 def test_extract_module_function_and_class_with_methods():

@@ -139,16 +139,16 @@ class PythonAdapter(LanguageAdapter):
   # -- module header ------------------------------------------------------
 
   def _collect_header(self, root, source, file_path):
-    """Module-scope context + top-level constant symbols.
+    """Module-scope context + top-level global symbols.
 
     Imports/includes are prompt provenance (bindings resolve aliases
-    like `np` -> `numpy`); top-level constant assignments become
-    ExtractedSymbols of kind "constant" so they are searchable.
+    like `np` -> `numpy`); top-level assignments become ExtractedSymbols
+    of kind "global" so they are searchable, whatever their mutability.
     """
     import_lines = []
     bindings = []
-    constant_symbols = []
-    constant_pairs = []
+    global_symbols = []
+    global_pairs = []
     for node in root.named_children:
       if node.type in ("import_statement", "import_from_statement"):
         import_lines.append(_node_text(node, source).strip())
@@ -156,18 +156,18 @@ class PythonAdapter(LanguageAdapter):
       elif node.type == "expression_statement":
         child = node.named_children[0] if node.named_children else None
         if child is not None and child.type == "assignment":
-          symbol, pair = self._extract_constant(child, source, file_path)
+          symbol, pair = self._extract_global(child, source, file_path)
           if symbol is not None:
-            constant_symbols.append(symbol)
-            constant_pairs.append(pair)
+            global_symbols.append(symbol)
+            global_pairs.append(pair)
     return _ModuleHeaderData(
         import_lines=import_lines,
         bindings=bindings,
-        constants=constant_pairs,
-        symbols=constant_symbols,
+        constants=global_pairs,
+        symbols=global_symbols,
     )
 
-  def _extract_constant(self, node, source, file_path):
+  def _extract_global(self, node, source, file_path):
     """Top-level single-target assignment -> (symbol, (name, preview)).
 
     Skips tuple targets, augmented assignments, and `__all__` (the
@@ -191,11 +191,11 @@ class PythonAdapter(LanguageAdapter):
     preview = " ".join(_node_text(right, source).split())
     if len(preview) > 80:
       preview = preview[:77] + "..."
-    # Module constants never nest and have no calls of their own.
+    # Module globals never nest and have no calls of their own.
     symbol = ExtractedSymbol(
         symbol_id=ExtractedSymbol.make_symbol_id(package_id="",
                                                  qualified_name=qualified),
-        kind="constant",
+        kind="global",
         qualified_name=qualified,
         signature=signature,
         relative_path=file_path,

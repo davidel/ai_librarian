@@ -14,7 +14,7 @@ def test_get_adapter_routes_cpp_files():
   assert get_adapter("a/b/mod.py") is not CppAdapter
 
 
-def test_extract_cpp_header_context_and_constants():
+def test_extract_cpp_header_context_and_globals():
   source = '''
 #include <vector>
 #include "geometry/shape.hpp"
@@ -34,7 +34,7 @@ void run(int x);
   header = result.module_header
   assert header.import_lines == ['#include <vector>', '#include "geometry/shape.hpp"']
   assert header.using_directives == ["using namespace std;"]
-  by_name = {s.qualified_name: s for s in result.symbols if s.kind == "constant"}
+  by_name = {s.qualified_name: s for s in result.symbols if s.kind == "global"}
   # Value defines, namespace-scope const/constexpr.
   assert "MAX_LEVEL" in by_name
   assert "npkt::kPi" in by_name
@@ -52,6 +52,16 @@ void run(int x);
   # Non-constant bindings and prototypes are not symbols.
   assert "npkt::total" not in by_name
   assert "npkt::run" not in {s.qualified_name for s in result.symbols}
+  # C++ constants keep kind "global" -- scope, not constness.
+  # Enumerators are qualified by namespace (the enum type name shows
+  # up in the signature label, e.g. `const Mode::kFast = 2`).
+  assert by_name["npkt::kPi"].kind == "global"
+  assert by_name["MAX_LEVEL"].kind == "global"
+  assert by_name["npkt::kFast"].kind == "global"
+  assert by_name["npkt::RED"].kind == "global"
+  assert by_name["npkt::GREEN"].kind == "global"
+  assert by_name["npkt::kFast"].signature == "const Mode::kFast = 2"
+  assert by_name["npkt::GREEN"].signature == "const Color::GREEN = 5"
 
 
 def test_extract_free_function_struct_and_namespaced_class():

@@ -89,6 +89,7 @@ __all__ = [
     "MissingDependenciesError",
     "IndexPipeline",
     "ImportGate",
+    "module_context_block",
     "IMPORT_INTERNAL",
     "IMPORT_KNOWN",
     "IMPORT_EXTERNAL",
@@ -97,13 +98,47 @@ __all__ = [
 
 _LOG = logging.getLogger("ai_librarian.indexer.pipeline")
 
-# Cap on module-context lines (imports/includes/using/constants) in
-# summary prompts: provenance without flooding the prompt.
-_MAX_HEADER_LINES = 15
-
 #: Extra worker rounds over still-deferred items whose dependencies
 #: completed during the run; heals transient LLM failures in-run.
 DEFERRED_RETRY_ROUNDS = 2
+
+
+def module_context_block(header, cap=15):
+  """The `Module context:` prompt block for one file's header.
+
+  Import/include lines, using-directives, alias bindings, and module
+  globals (name = value preview), each section capped at `cap` lines
+  with a "(+N more)" marker when truncated. Empty when the header is
+  None or carries nothing. The cap is the `max_context_lines` config
+  value; the globals shown here include ones promoted to searchable
+  "global" symbols.
+  """
+  if header is None:
+    return ""
+  lines = []
+  if header.import_lines:
+    for line in header.import_lines[:cap]:
+      lines.append(f"  {line}")
+    if len(header.import_lines) > cap:
+      lines.append(f"  (+{len(header.import_lines) - cap} more)")
+  if header.using_directives:
+    for directive in header.using_directives[:cap]:
+      lines.append(f"  {directive}")
+    if len(header.using_directives) > cap:
+      lines.append(f"  (+{len(header.using_directives) - cap} more)")
+  if header.bindings:
+    shown = ", ".join(header.bindings[:cap])
+    more = ("" if len(header.bindings) <= cap else
+            f" (+{len(header.bindings) - cap} more)")
+    lines.append(f"  Bindings: {shown}{more}")
+  if header.constants:
+    for name, preview in header.constants[:cap]:
+      lines.append(f"  {name} = {preview}")
+    if len(header.constants) > cap:
+      lines.append(f"  (+{len(header.constants) - cap} more)")
+  if not lines:
+    return ""
+  return "Module context:\n" + "\n".join(lines)
 
 
 class _EmbeddingError(Exception):
@@ -273,12 +308,14 @@ class IndexPipeline:
                websearch_config=None,
                web_searcher=None,
                fetch_url_fn=None,
-               max_summary_chars=300):
+               max_summary_chars=300,
+               max_context_lines=15):
     self._store = store
     self._gateway = gateway
     self._package = package
     self._workspace = workspace
     self._max_summary_chars = int(max_summary_chars)
+    self._max_context_lines = max(1, int(max_context_lines))
     self._max_workers = max(1, int(max_workers))
     self._source_lookup_paths = list(source_lookup_paths or ())
     self._websearch_config = websearch_config
@@ -647,7 +684,7 @@ class IndexPipeline:
 
   def _summarize_stage(self, parse_results, graph):
     self._graph_symbols = graph.symbols
-    # Module-scope context per file (imports/bindings/using/constants)
+    # Module-scope context per file (imports/bindings/using/globals)
     # for the summary prompts and the summary freshness hash.
     self._module_headers = {
         rel: result.module_header
@@ -1008,7 +1045,7 @@ class IndexPipeline:
     for dep_id, _summary in dep_context:
       dep_symbol = graph.symbols.get(dep_id)
       parts.append([dep_id, dep_symbol.ast_hash if dep_symbol else "?"])
-    # The module context (imports/using/constants) is part of the
+    # The module context (imports/using/globals) is part of the
     # summary's prompt input: editing any of it must invalidate.
     for member in members:
       symbol = graph.symbols[member]
@@ -1101,36 +1138,8 @@ class IndexPipeline:
     return "".join(lines)
 
   def _module_context_block(self, relative_path):
-    """`Module context:` lines for the summary prompt.
-
-    Import/include lines, alias bindings, using-directives and module
-    constants (name = value preview). Capped so import-heavy files
-    stay bounded; the constants listed here are the module-scope
-    bindings, including ones promoted to searchable constant symbols.
-    """
     header = (self._module_headers or {}).get(relative_path)
-    if header is None:
-      return ""
-    lines = []
-    if header.import_lines:
-      for line in header.import_lines[:_MAX_HEADER_LINES]:
-        lines.append(f"  {line}")
-    if header.using_directives:
-      for directive in header.using_directives[:_MAX_HEADER_LINES]:
-        lines.append(f"  {directive}")
-    if header.bindings:
-      shown = ", ".join(header.bindings[:_MAX_HEADER_LINES])
-      more = ("" if len(header.bindings) <= _MAX_HEADER_LINES else
-              f" (+{len(header.bindings) - _MAX_HEADER_LINES} more)")
-      lines.append(f"  Bindings: {shown}{more}")
-    if header.constants:
-      for name, preview in header.constants[:_MAX_HEADER_LINES]:
-        lines.append(f"  {name} = {preview}")
-      if len(header.constants) > _MAX_HEADER_LINES:
-        lines.append(f"  (+{len(header.constants) - _MAX_HEADER_LINES} more)")
-    if not lines:
-      return ""
-    return "Module context:\n" + "\n".join(lines)
+    return module_context_block(header, self._max_context_lines)
 
   def _symbol_source_block(self, symbol_id):
     symbol = self._graph_symbols[symbol_id]

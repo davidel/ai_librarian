@@ -113,7 +113,8 @@ class CppAdapter(LanguageAdapter):
     resolved (bare-name attribution would need a compile database);
     it changes what unqualified names mean, not the include graph.
     constants (namespace-scope const/constexpr, value `#define`s,
-    enum enumerators) become searchable ExtractedSymbols.
+    enum enumerators) become searchable ExtractedSymbols of kind
+    "global" -- the kind encodes scope, not constness.
     """
     import_lines = []
     using_directives = []
@@ -205,7 +206,7 @@ class CppAdapter(LanguageAdapter):
     symbol = ExtractedSymbol(
         symbol_id=ExtractedSymbol.make_symbol_id(package_id="",
                                                  qualified_name=qualified),
-        kind="constant",
+        kind="global",
         qualified_name=qualified,
         signature=signature,
         relative_path=file_path,
@@ -261,7 +262,7 @@ class CppAdapter(LanguageAdapter):
           ExtractedSymbol(
               symbol_id=ExtractedSymbol.make_symbol_id(package_id="",
                                                        qualified_name=qualified),
-              kind="constant",
+              kind="global",
               qualified_name=qualified,
               signature=f"const {label} = {value_text}",
               relative_path=file_path,
@@ -292,7 +293,7 @@ class CppAdapter(LanguageAdapter):
       signature = signature[:117] + "..."
     symbol = ExtractedSymbol(
         symbol_id=ExtractedSymbol.make_symbol_id(package_id="", qualified_name=name),
-        kind="constant",
+        kind="global",
         qualified_name=name,
         signature=signature,
         relative_path=file_path,

@@ -126,7 +126,8 @@ def _index_one(target,
                              websearch_config=websearch_config,
                              web_searcher=web_searcher,
                              fetch_url_fn=fetch_url_fn,
-                             max_summary_chars=config.max_summary_chars)
+                             max_summary_chars=config.max_summary_chars,
+                             max_context_lines=config.max_context_lines)
     stats = pipeline.run()
     _LOG.info("indexed %s: %s symbols, %s llm calls, %s websearch calls",
               package.package_id, stats.get("symbols",

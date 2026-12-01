@@ -241,7 +241,7 @@ class SourceCoordinate(SourceCoordinateBase):
 class SymbolMetadata(SymbolMetadataBase):
   """The core searchable unit stored in the index."""
 
-  KINDS = ("function", "method", "class", "struct", "constant")
+  KINDS = ("function", "method", "class", "struct", "global")
 
   def __new__(
       cls,
@@ -519,7 +519,7 @@ ExtractedSymbolBase.__new__.__defaults__ = (
 class ExtractedSymbol(ExtractedSymbolBase):
   """A symbol discovered by a LanguageAdapter, pre-IndexStore.
 
-  Kind "constant" covers module-scope value bindings that are part of
+  Kind "global" covers module-scope value bindings that are part of
   the searchable surface; parent_symbol_id is forbidden like class.
 
   This is the raw material for Phase 3: the indexer assigns summaries,
@@ -550,7 +550,7 @@ class ExtractedSymbol(ExtractedSymbolBase):
       None. Set by the C++ header/impl merge.
   """
 
-  KINDS = ("function", "method", "class", "struct", "constant")
+  KINDS = ("function", "method", "class", "struct", "global")
 
   def __new__(
       cls,
@@ -574,8 +574,8 @@ class ExtractedSymbol(ExtractedSymbolBase):
       raise ValueError(f"ExtractedSymbol.kind must be one of {cls.KINDS!r}")
     if kind == "method" and not parent_symbol_id:
       raise ValueError("Kind 'method' requires parent_symbol_id")
-    if kind in ("class", "struct", "constant") and parent_symbol_id:
-      raise ValueError("Kind 'class', 'struct' or 'constant' forbids parent_symbol_id")
+    if kind in ("class", "struct", "global") and parent_symbol_id:
+      raise ValueError("Kind 'class', 'struct' or 'global' forbids parent_symbol_id")
     _require_type("symbol_id", symbol_id, str)
     _require_type("qualified_name", qualified_name, str)
     _require_type("signature", signature, str)

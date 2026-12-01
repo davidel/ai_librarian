@@ -58,6 +58,7 @@ TOP_LEVEL_FIELDS = (
     "lookup_paths",
     "auto_index_max_packages",
     "max_summary_chars",
+    "max_context_lines",
     "websearch",
     "git_clone_hosts",
     "git_allow_file_targets",
@@ -91,6 +92,9 @@ DEFAULTS = {
     # prompts ("<= N characters") and enforced by the response
     # validators and SymbolMetadata construction.
     "max_summary_chars": 300,
+    # Cap on module-context lines (imports/includes/using/globals) in
+    # summary prompts: provenance without flooding the prompt.
+    "max_context_lines": 15,
     "websearch": {
         # "fallback": index locally when possible, else websearch the
         # actually-used APIs of unresolvable externals (policy lane);
@@ -297,6 +301,7 @@ class Config:
     self.lookup_paths = {"symbol": "auto", "package": "auto"}
     self.auto_index_max_packages = 5
     self.max_summary_chars = DEFAULTS["max_summary_chars"]
+    self.max_context_lines = DEFAULTS["max_context_lines"]
     self.websearch = {
         "policy": DEFAULTS["websearch"]["policy"],
         "backends": list(DEFAULTS["websearch"]["backends"]),
@@ -568,6 +573,10 @@ def _materialize(raw, environ):
       raw.get("max_summary_chars", DEFAULTS["max_summary_chars"]), "max_summary_chars")
   if config.max_summary_chars <= 0:
     raise ConfigError("The max_summary_chars must be a positive integer")
+  config.max_context_lines = _as_int(
+      raw.get("max_context_lines", DEFAULTS["max_context_lines"]), "max_context_lines")
+  if config.max_context_lines <= 0:
+    raise ConfigError("The max_context_lines must be a positive integer")
   _materialize_websearch(raw.get("websearch") or {}, config, environ)
   return config
 

@@ -22,11 +22,13 @@ from ai_librarian.indexer.pipeline import (
     IndexingError,
     IndexPipeline,
     MissingDependenciesError,
+    module_context_block,
 )
 from ai_librarian.indexer.usage import parse_bindings, qualified_api
 from ai_librarian.llm.gateway import GatewayError, LLMGateway
 from ai_librarian.llm.transport import FakeLLM, TransportError
 from ai_librarian.models import CallEdge, PackageRecord
+from ai_librarian.parsing.base import ModuleHeader
 from ai_librarian.storage.sqlite_store import SQLiteIndexStore
 
 __all__ = []
@@ -164,8 +166,36 @@ def test_too_long_summary_defers_instead_of_crashing(store, tmp_path):
                                                         "pkg:local:pkg:imports")
 
 
-def test_constants_become_searchable_symbols(store, tmp_path):
-  """F6: module constants are indexed as retrievable symbols."""
+def test_module_context_block_caps_sections_with_overflow_marker():
+  header = ModuleHeader(
+      import_lines=[f"import mod_{i}_" for i in range(20)],
+      bindings=["np=numpy", "pd=pandas"],
+      using_directives=["using namespace std;"],
+      constants=[("MAX_LEVEL", "8"), ("kPi", "3.14159")],
+  )
+  block = module_context_block(header, cap=3)
+  lines = block.splitlines()
+  assert lines[0] == "Module context:"
+  # Every section shows at most `cap` entries ...
+  assert "  import mod_2_" in lines
+  assert "  import mod_3_" not in lines
+  assert "  (+17 more)" in lines
+  # ... and later sections still render under the same cap.
+  assert "  Bindings: np=numpy, pd=pandas" in lines
+  assert "  using namespace std;" in lines
+  assert "  MAX_LEVEL = 8" in lines
+  assert "  kPi = 3.14159" in lines
+
+
+def test_module_context_block_empty_cases():
+  assert module_context_block(None) == ""
+  assert module_context_block(ModuleHeader()) == ""
+  assert module_context_block(ModuleHeader(import_lines=["import os"]),
+                              cap=15).startswith("Module context:")
+
+
+def test_globals_become_searchable_symbols(store, tmp_path):
+  """Module globals are indexed as retrievable symbols."""
   transport = FakeLLM(model="m1")
   _queue_summaries(transport, 4)
   workspace = tmp_path / "ws"
