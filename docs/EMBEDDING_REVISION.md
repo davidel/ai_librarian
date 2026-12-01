@@ -210,3 +210,142 @@ golden set shows the rewriter alone carries the recall.
   — the concrete failure mode that motivates graceful local options.
 - OpenRouter embeddings exist but with disjoint slugs and default dims
   (1536/3072) vs our 768 — a live trap for `mode: neural` users.
+
+---
+
+## Addendum — reflections from the 2026-12-02 OpenRouter run
+
+Status: discussion material for the follow-up session — no code changed.
+
+The second e2e run indexed the demo repo with OpenRouter free-tier chat
+models while embeddings stayed on the local Ollama fork, carried by a
+throwaway HTTP shim (`.chatty/scratch/e2e2/ollama_shim.py`): one
+OpenAI-compatible endpoint at `127.0.0.1:18622` that splits chat
+(`->` superproxy `/openrouter`, 40 req/min global ceiling) from
+embeddings (`->` Ollama `/api/embed`, nomic-embed-text). The shim
+exists only because a profile has **one** `base_url`/stack that the
+gateway shares between chat and embed (`gateway.py` embed() rotates the
+identical entries as chat()); removing it is either Option A's F1
+plumbing or a B/C choice that deletes the second upstream.
+
+### B.0 — Option B has two flavors; they are different products
+
+- **B-hash (B1-B3 above):** tokenize + hash into a 768-row table.
+  *Nothing to fetch* — the "tokenizer" is our own code and the tensor
+  is computed at runtime. Ships as ~60 lines of numpy and no artifacts.
+- **B-pretrained:** a real tokenizer plus a real static embedding
+  matrix (no transformer at inference — lookup + pooling only). Needs
+  a vendored or lazily-fetched artifact (see B.2). Strictly stronger
+  semantics than B-hash, still fully offline at query/index time.
+
+The open question "where do we fetch the tokenizer+embedding tensor?"
+applies only to the second flavor.
+
+### B.1 — Candidate pretrained artifacts
+
+| artifact | size (int8/fp16) | dim | tokenizer | code-vocab fit | notes |
+|---|---|---|---|---|---|
+| **model2vec `potion-base-8M`** (minishlab, MIT) | ~8 / ~16 MB | 256 | BERT WordPiece (30k) | good subword handling | a distilled static table; teacher-level quality at ~0 compute; the canonical "tokenizer + tensor" |
+| **GPT-2 `wte.weight` + tokenizer.json** | ~39 / ~77 MB | 768 native | BPE 50k | mediocre (prose vocab) | the only natively-768 option; weak code semantics |
+| GloVe 6B.300 / fastText cc.en.300 | 822 MB / 6.6 GB | 300 | text files / own | poor | fastText has char n-grams (good) but impractical size |
+| **self-distilled table** | our choice | our choice | inherited | best | run model2vec distillation **once, offline/CI-side** against a strong teacher (nomic or any neural embedder) over a *code-flavored* corpus → a custom table that knows `slugify`, camelCase, docstring-ese |
+
+Notes:
+
+- The 256→768 problem is cosmetic: tiling a 256-dim vector 3× is
+  **cosine-preserving** (`cos(repeat(a,3), repeat(b,3)) = cos(a,b)`),
+  so an existing 768-wide store works unchanged — or width stays a
+  creation-time constant read from config, as today.
+- Self-distillation is the highest-upside variant: the artifact is
+  ours, code-tokenizer-aware, and the distillation step needs no
+  runtime dependency — only a one-off offline job whenever we want to
+  refresh the teacher.
+
+### B.2 — Fetch policy under our constraints
+
+- **Source:** Hugging Face Hub public `resolve` URLs
+  (`huggingface.co/<repo>/resolve/<revision-sha>/<file>`); **no auth**
+  for public models, so the superproxy/no-secrets threat model is
+  untouched.
+- **Pin by revision SHA + sha256** in code/config — "fetch" must be
+  reproducible, never "latest"; integrity-check on write and validate
+  the tensor shape; the pipeline probe (which already enforces width)
+  pins the loader exactly like it pins a remote embedder today.
+- **Cache layout:** `~/.cache/ai-librarian/embeddings/<model>-<sha>/`,
+  lazily fetched on first embed use. The browser-fingerprint HTTP seam
+  in `websearch/http.py` (`browser_headers()`) is already a plain-HTTPS
+  client the HF CDN accepts — no new transport needed.
+- **Air-gapped/CI:** vendor the int8 tensor (~8 MB for potion-8M; LFS
+  or a wheel extra) so the fetch path is optional. Recommended policy:
+  **hybrid** — vendored for the bundled default model, lazy-download as
+  the generic mechanism for other models.
+- Config reminder: profiles are **YAML** (nested `embedding:` block),
+  never TOML.
+
+### B.3 — The eval can run today, offline, for free
+
+B-hash vectors are deterministic functions of the embedding text, and
+the embedding text is derived from **stored summaries** — so the whole
+comparison can be run against the existing `index.db` with **zero LLM
+calls**: recompute vectors offline from the DB, rescore the same
+queries.
+
+Proposed legs (golden set = the rig's 15-query set + expected-symbol
+map, which is also a candidate for committing as a fixture):
+
+1. **A** — nomic (current baseline: 14/15).
+2. **B2** — hash + char 3-5-grams (B-hash flavor).
+3. **C** — vector channel dropped, lexical/trigram only.
+4. *(optional)* **B-pretrained** — potion-8M, added only if B-hash
+   lags where it matters.
+
+All legs with the rewriter on, plus a rewrite on/off toggle to isolate
+the rewriter's contribution (per §8).
+
+Implementation pitfalls to encode in the eval and any later product
+code:
+
+- **Use `hashlib`, never Python's `hash()`** — the builtin is salted
+  per-process (`PYTHONHASHSEED`) and would silently invalidate every
+  stored vector.
+- Determinism requirement (§3.2) makes B-hash trivially compliant;
+  B-pretrained is compliant as long as the artifact is pinned.
+- Switching embedders changes the vector space: reindex required
+  (trivial in the rig, a real migration note for users — same as any
+  dimension change today).
+- **Success criterion:** B-hash must beat **C**, not merely approach
+  A. If the B-hash-vs-C delta is ~0 after rewriting, prefer C's
+  simplicity — the vector channel earns its complexity only when the
+  fuzzy channel adds recall the FTS+trigram channel cannot.
+
+### A-side note (for completeness)
+
+If A/F1 plumbing is chosen instead (or as the opt-in end-state), the
+shim's remaining jobs map cleanly onto product features:
+
+- per-profile nested `embedding:` lane in YAML (model, base_url,
+  api_key — empty allowed only on this lane —, dimension,
+  requests_per_minute);
+- an "ollama" embed dialect in the transport (POST `/api/embed`,
+  re-key `{"embeddings": [[...]]}` — the shim's `_extract` logic moved
+  to where it belongs);
+- a **second rotation stack** in the gateway: `embed()` rotates the
+  embedding entries, `chat()` the chat entries, independently. Side
+  benefit (lane isolation): today a dead embedding endpoint burns the
+  chat models' cool-offs while rotating through them; split lanes make
+  an embed outage degrade to keyword-only search without touching chat
+  rotation state;
+- the shim's 40/min free-tier ceiling is already native: the gateway's
+  per-endpoint token bucket enforces `requests_per_minute` across all
+  stack entries sharing the superproxy URL.
+
+Rough size if we ever build it: ~135 lines across config/transport/
+gateway/service + config and rotation tests — a focused day.
+
+### Updated recommendation
+
+Keep §10's end-state (B as default, neural as opt-in behind F1), but
+gate it on the B.3 eval: run the three legs offline first; add the
+potion-8M leg only if B-hash shows a real gap; decide between
+B-hash-default and C on whether the vector channel beats the rewriter-
+equipped FTS channel at all.
