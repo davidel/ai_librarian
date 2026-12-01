@@ -4,3 +4,6 @@
 # Build artifacts
 build/
 *.egg-info/
+
+# Websearch page cache
+.url_cache/
