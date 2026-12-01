@@ -42,6 +42,21 @@ SUMMARY_CLUSTER_SYSTEM = ("You are a precise code reader. Summarize symbols for 
                           " search index. STRICT raw JSON only. No markdown, no"
                           " code fences.")
 
+
+def summary_budgets(max_summary_chars):
+  """(summary, returns_desc) char budgets for the summary prompts.
+
+  The response validators enforce the *composed* length
+  (summary + " Returns: " + returns_desc) against max_summary_chars,
+  so the prompt must budget both fields -- not just the summary, or a
+  model that obeys the prompt can still fail validation.
+  """
+  returns_budget = 90
+  glue = len(" Returns: ")
+  summary_budget = max(1, max_summary_chars - glue - returns_budget)
+  return summary_budget, returns_budget
+
+
 SUMMARY_CLUSTER_PROMPT = """\
 Summarize a mutually recursive cluster of symbols as one behavioral unit.
 Each member gets its own summary; the summaries must be consistent with
@@ -58,9 +73,9 @@ Return STRICT raw JSON with exactly this shape:
   "symbols": [
     {{
       "symbol_id": "the member id given above",
-      "summary": "concise behavioral summary, <= {max_summary_chars} characters",
+      "summary": "concise behavioral summary, <= {summary_budget} characters",
       "parameters_desc": {{"param_name": "semantic meaning"}},
-      "returns_desc": "description of return value or side effects"
+      "returns_desc": "description of return value or side effects, <= {returns_budget} characters"
     }}
   ]
 }}
@@ -80,9 +95,9 @@ Source (with class header and direct dependency summaries):
 
 Return STRICT raw JSON with exactly these fields:
 {{
-  "summary": "concise behavioral summary, <= {max_summary_chars} characters",
+  "summary": "concise behavioral summary, <= {summary_budget} characters",
   "parameters_desc": {{"param_name": "semantic meaning and expected structure"}},
-  "returns_desc": "description of return value or side effects",
+  "returns_desc": "description of return value or side effects, <= {returns_budget} characters",
   "keywords": ["5-8 domain and algorithmic keywords"]
 }}
 """

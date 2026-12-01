@@ -14,18 +14,19 @@ import pytest
 
 from ai_librarian.config import load_config
 from ai_librarian.indexer.pipeline import (
-    IMPORT_EXTERNAL,
-    IMPORT_EXTERNAL_UNRESOLVABLE,
-    IMPORT_INTERNAL,
-    IMPORT_KNOWN,
-    ImportGate,
-    IndexingError,
-    IndexPipeline,
-    MissingDependenciesError,
-    module_context_block,
+  IMPORT_EXTERNAL,
+  IMPORT_EXTERNAL_UNRESOLVABLE,
+  IMPORT_INTERNAL,
+  IMPORT_KNOWN,
+  ImportGate,
+  IndexingError,
+  IndexPipeline,
+  MissingDependenciesError,
+  module_context_block,
 )
 from ai_librarian.indexer.usage import parse_bindings, qualified_api
 from ai_librarian.llm.gateway import GatewayError, LLMGateway
+from ai_librarian.llm.prompts import SUMMARY_PROMPT, summary_budgets
 from ai_librarian.llm.transport import FakeLLM, TransportError
 from ai_librarian.models import CallEdge, PackageRecord
 from ai_librarian.parsing.base import ModuleHeader
@@ -164,6 +165,27 @@ def test_too_long_summary_defers_instead_of_crashing(store, tmp_path):
   # The package still persisted: the failure stayed per-item.
   assert store.get("package", "local:pkg") or store.get("symbol",
                                                         "pkg:local:pkg:imports")
+
+
+def test_summary_prompt_budgets_cover_composed_blurb():
+  """The prompt must budget BOTH fields: the validator enforces
+  summary + " Returns: " + returns_desc together, so a model that
+  obeys a summary-only budget could still fail validation."""
+  budgets = summary_budgets(300)
+  summary_budget, returns_budget = budgets
+  assert summary_budget + len(" Returns: ") + returns_budget <= 300
+  assert summary_budget >= 1
+  # Small caps still leave a usable summary budget.
+  assert summary_budgets(50) == (1, 90)
+  prompt = SUMMARY_PROMPT.format(
+      qualified_name="pkg.fn",
+      signature="def fn(): ...",
+      source_context="code",
+      summary_budget=summary_budget,
+      returns_budget=returns_budget)
+  assert f"<= {summary_budget} characters" in prompt
+  assert f"<= {returns_budget} characters" in prompt
+  assert "max_summary_chars" not in prompt
 
 
 def test_module_context_block_caps_sections_with_overflow_marker():

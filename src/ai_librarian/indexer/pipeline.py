@@ -1085,6 +1085,8 @@ class IndexPipeline:
     if extra:
       context += extra
     blocks = [self._symbol_source_block(member) for member in item["members"]]
+    summary_budget, returns_budget = prompts.summary_budgets(
+        self._max_summary_chars)
     if len(item["members"]) == 1:
       member = item["members"][0]
       symbol = self._graph_symbols[member]
@@ -1092,12 +1094,14 @@ class IndexPipeline:
           qualified_name=symbol.qualified_name,
           signature=symbol.signature or "(none)",
           source_context="\n\n".join(blocks) + context,
-          max_summary_chars=self._max_summary_chars,
+          summary_budget=summary_budget,
+          returns_budget=returns_budget,
       )
     return prompts.SUMMARY_CLUSTER_PROMPT.format(
         cluster_context="\n\n".join(blocks),
         dependency_summaries=(dep_lines or "(none)") + extra,
-        max_summary_chars=self._max_summary_chars,
+        summary_budget=summary_budget,
+        returns_budget=returns_budget,
     )
 
   def _web_context_for(self, item):
