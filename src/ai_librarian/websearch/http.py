@@ -29,21 +29,31 @@ _MAX_RESPONSE_BYTES = 2_000_000
 #
 # The keyless HTML scrapers and general-purpose page fetches answer
 # selectively to real-browser UAs; a fixed default-UA request tends to
-# draw anti-bot responses (the chatty project landed the same recipe
-# for its fetch tool). Fingerprint surface mirrors a desktop browser:
-# Accept with HTML first, en-US language preference, keep-alive, and
-# the HTTPS-upgrade hint modern browsers send on the first request.
+# draw anti-bot responses. The pool and companion headers mirror the
+# field-proven recipe from the chatty project's fetch tool (six UAs
+# across Windows/macOS Chrome/Firefox/Safari/Edge). Fingerprint
+# surface mirrors a desktop browser: Accept with HTML and image
+# types first, en-US language preference, keep-alive, and the
+# HTTPS-upgrade hint modern browsers send on the first request.
 BROWSER_USER_AGENTS = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
     " (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"
-    " (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (X11; Linux x86_64; rv:124.0) Gecko/20100101 Firefox/124.0",
+    " (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:123.0)"
+    " Gecko/20100101 Firefox/123.0",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15"
+    " (KHTML, like Gecko) Version/17.3 Safari/605.1.15",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+    " (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36 Edg/122.0.0.0",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:123.0)"
+    " Gecko/20100101 Firefox/123.0",
 )
 
 
 def browser_headers(accept="text/html,application/xhtml+xml,"
-                    "application/xml;q=0.9,*/*;q=0.8"):
+                    "application/xml;q=0.9,image/avif,image/webp,"
+                    "image/apng,*/*;q=0.8"):
   """Headers for a direct key-less request that must look human.
 
   The User-Agent varies per call. `accept` lets HTML/PDF/text fetchers
