@@ -5,16 +5,57 @@ touches the network; tests inject a scripted double. Production uses
 `requests` with a fixed timeout and redirects OFF — callers that need
 to follow redirects (fetch_url's SSRF guard re-checks every hop) do
 it explicitly hop by hop.
+
+Direct (key-less) HTTP talks to sites that filter bots by header
+fingerprint, so the seam also ships `browser_headers()`: a randomized
+modern User-Agent plus the Accept/Accept-Language fingerprint of a
+real browser. Keyed provider APIs (Tavily, Serper, BrightData, ...)
+identify by credential instead and should not use it.
 """
+import random
 
 __all__ = [
     "HttpTransportError",
     "HttpTransport",
     "HttpResponse",
     "RequestsHttp",
+    "browser_headers",
+    "BROWSER_USER_AGENTS",
 ]
 
 _MAX_RESPONSE_BYTES = 2_000_000
+
+# Browser-ish headers with a randomized modern User-Agent.
+#
+# The keyless HTML scrapers and general-purpose page fetches answer
+# selectively to real-browser UAs; a fixed default-UA request tends to
+# draw anti-bot responses (the chatty project landed the same recipe
+# for its fetch tool). Fingerprint surface mirrors a desktop browser:
+# Accept with HTML first, en-US language preference, keep-alive, and
+# the HTTPS-upgrade hint modern browsers send on the first request.
+BROWSER_USER_AGENTS = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+    " (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"
+    " (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (X11; Linux x86_64; rv:124.0) Gecko/20100101 Firefox/124.0",
+)
+
+
+def browser_headers(accept="text/html,application/xhtml+xml,"
+                    "application/xml;q=0.9,*/*;q=0.8"):
+  """Headers for a direct key-less request that must look human.
+
+  The User-Agent varies per call. `accept` lets HTML/PDF/text fetchers
+  negotiate content types while keeping the same browser fingerprint.
+  """
+  return {
+      "User-Agent": random.choice(BROWSER_USER_AGENTS),
+      "Accept": accept,
+      "Accept-Language": "en-US,en;q=0.9",
+      "Connection": "keep-alive",
+      "Upgrade-Insecure-Requests": "1",
+  }
 
 
 class HttpTransportError(RuntimeError):

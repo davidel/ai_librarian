@@ -16,7 +16,6 @@ own SearXNG self-hosted path.
 
 import json
 import logging
-import random
 import re
 from html import unescape
 from urllib.parse import parse_qs, quote_plus, unquote, urlsplit
@@ -24,7 +23,7 @@ from urllib.parse import parse_qs, quote_plus, unquote, urlsplit
 from bs4 import BeautifulSoup, UnicodeDammit
 
 from ai_librarian.websearch.guard import FetchGuardError
-from ai_librarian.websearch.http import HttpTransportError
+from ai_librarian.websearch.http import HttpTransportError, browser_headers
 
 __all__ = [
     "SearchBackend",
@@ -428,26 +427,6 @@ def _yahoo_results(soup):
   return results
 
 
-def _user_agent_headers():
-  """Browser-ish headers with a randomized modern User-Agent.
-
-  The keyless HTML scrapers answer selectively to real-browser UAs;
-  a fixed default-UA request tends to draw anti-bot responses.
-  """
-  user_agents = (
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-      " (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"
-      " (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
-      "Mozilla/5.0 (X11; Linux x86_64; rv:124.0) Gecko/20100101 Firefox/124.0",
-  )
-  return {
-      "User-Agent": random.choice(user_agents),
-      "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-      "Accept-Language": "en-US,en;q=0.9",
-  }
-
-
 class DuckDuckGoSearch(SearchBackend):
   """Keyless last resort: scrapes the DDG HTML endpoint.
 
@@ -462,7 +441,7 @@ class DuckDuckGoSearch(SearchBackend):
   def search(self, query, max_results):
     response = self._http.request("GET",
                                   self._ENDPOINT,
-                                  headers=_user_agent_headers(),
+                                  headers=browser_headers(),
                                   params={"q": query})
     if response.status != 200:
       raise HttpTransportError(
@@ -498,7 +477,7 @@ class YahooSearch(SearchBackend):
 
   def search(self, query, max_results):
     url = self._URL + quote_plus(query)
-    response = self._http.request("GET", url, headers=_user_agent_headers())
+    response = self._http.request("GET", url, headers=browser_headers())
     if response.status != 200:
       raise HttpTransportError(f"The yahoo backend returned HTTP {response.status} "
                                f"({_error_body_preview(response.content)})")

@@ -21,7 +21,7 @@ from urllib.parse import urljoin
 from bs4 import BeautifulSoup, UnicodeDammit
 
 from ai_librarian.websearch.guard import guard_url
-from ai_librarian.websearch.http import HttpTransportError
+from ai_librarian.websearch.http import HttpTransportError, browser_headers
 
 __all__ = ["FetchError", "fetch_url"]
 
@@ -32,8 +32,6 @@ _OCR_MAX_PAGES = 5
 
 _ALLOWED_TEXT_PREFIXES = ("text/", "application/xhtml", "application/json",
                           "application/xml")
-
-_USER_AGENT = "ai-librarian-websearch/0.1"
 
 _BLOCK_TAGS = ("p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "table",
                "ul", "ol")
@@ -175,14 +173,15 @@ def fetch_url(http, url, max_chars=24000):
   for _hop in range(_MAX_REDIRECT_HOPS + 1):
     guard_url(current)
     try:
-      response = http.request("GET",
-                              current,
-                              headers={
-                                  "User-Agent":
-                                      _USER_AGENT,
-                                  "Accept": ("text/html, application/pdf,"
-                                             " text/*; q=0.5, */*; q=0.1"),
-                              })
+      # Key-less direct fetches answer selectively to real-browser
+      # header fingerprints; the Accept chain negotiates the HTML/PDF/
+      # text types _extract_text handles.
+      response = http.request(
+          "GET",
+          current,
+          headers=browser_headers(
+              accept=("text/html,application/xhtml+xml,application/pdf,"
+                      "text/*;q=0.5,*/*;q=0.1")))
     except HttpTransportError as exc:
       raise FetchError(f"{current}: {exc}") from exc
     if response.status in (301, 302, 303, 307, 308):

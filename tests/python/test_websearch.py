@@ -10,7 +10,12 @@ import pytest
 
 from ai_librarian.websearch.fetch import FetchError, fetch_url
 from ai_librarian.websearch.guard import FetchGuardError, guard_url
-from ai_librarian.websearch.http import HttpResponse, HttpTransportError
+from ai_librarian.websearch.http import (
+    BROWSER_USER_AGENTS,
+    HttpResponse,
+    HttpTransportError,
+    browser_headers,
+)
 from ai_librarian.websearch.search import (
     BraveSearch,
     BrightDataSearch,
@@ -408,8 +413,8 @@ def test_brightdata_error_body_is_sanitized_and_truncated():
     backend.search("q", 5)
   message = str(exc_info.value)
   assert "\n" not in message and "\t" not in message  # collapsed to spaces
-  assert "SECRETFINALE" not in message                # the tail is not kept
-  assert message.endswith("...")                      # preview truncated
+  assert "SECRETFINALE" not in message  # the tail is not kept
+  assert message.endswith("...")  # preview truncated
   assert "non-JSON" in message
 
 
@@ -662,3 +667,61 @@ def test_fetch_ocr_fallback_produces_page_markers(monkeypatch):
   text = fetch_url(http, "https://example.com/scanned.pdf", max_chars=500)
   assert "--- Page 1 (OCR) ---" in text
   assert "SCANNED WORDS" in text
+
+
+# ------------------------------------------------- browser headers --
+
+
+def test_browser_headers_fingerprint_and_randomized_user_agent():
+  """Direct key-less requests must carry a real-browser fingerprint;
+  the User-Agent rotates so one UA never burns the whole workflow."""
+  headers = browser_headers()
+  assert headers["User-Agent"].startswith("Mozilla/5.0 ")
+  assert headers["User-Agent"] in BROWSER_USER_AGENTS
+  assert headers["Accept"].startswith("text/html")
+  assert headers["Accept-Language"] == "en-US,en;q=0.9"
+  assert headers["Connection"] == "keep-alive"
+  assert headers["Upgrade-Insecure-Requests"] == "1"
+  seen = {browser_headers()["User-Agent"] for _ in range(50)}
+  assert seen == set(BROWSER_USER_AGENTS)
+
+
+def test_fetch_url_sends_browser_headers_per_hop():
+  """fetch_url is the case that needed this: it fetches arbitrary
+  third-party pages with no credential, so a product UA would read as
+  a bot. Headers must be rebuilt every hop (fresh random UA)."""
+  http = FakeHttp()
+  http.queue(
+      "https://example.com/start",
+      _http_response(status=302, headers={"Location": "https://example.com/docs"}))
+  http.queue(
+      "https://example.com/docs",
+      _http_response(headers={"Content-Type": "text/html; charset=utf-8"},
+                     content=b"<html><body><p>hello</p></body></html>"))
+  fetch_url(http, "https://example.com/start")
+  uas = {call[2]["User-Agent"] for call in http.calls}
+  assert len(http.calls) == 2
+  assert uas <= set(BROWSER_USER_AGENTS)
+  for _method, _url, headers, _params, _body in http.calls:
+    assert headers["Accept"].startswith("text/html")
+    assert headers["Accept-Language"] == "en-US,en;q=0.9"
+    assert headers["Connection"] == "keep-alive"
+    assert headers["Upgrade-Insecure-Requests"] == "1"
+
+
+def test_keyed_backends_do_not_send_browser_fingerprint():
+  """Keyed APIs identify by credential; the browser fingerprint is
+  reserved for key-less traffic (keeps provider traffic legible)."""
+  http = FakeHttp()
+  http.queue("https://api.tavily.com/search",
+             _http_response(content=_tavily_payload([])))
+  http.queue("https://api.search.brave.com/res/v1/web/search",
+             _http_response(content=_brave_payload([])))
+  chain = WebSearch([TavilySearch(http, api_key="t"), BraveSearch(http, api_key="b")])
+  chain.search("q", max_results=5)
+  for _method, _url, headers, _params, _body in http.calls:
+    assert "User-Agent" not in headers
+    if "Authorization" in headers:
+      assert headers["Authorization"].startswith("Bearer ")
+    else:
+      assert headers["X-Subscription-Token"] == "b"
