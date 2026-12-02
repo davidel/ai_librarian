@@ -67,7 +67,10 @@ def open_gateway(config):
   reuse it so the gateway's transports and rate limits match what the
   indexer exercised.
   """
-  return LLMGateway(config.llm_profile("indexer_llm"))
+  profile = config.llm_profile("indexer_llm")
+  return LLMGateway(profile,
+                    json_retry_rounds=profile.json_retry_rounds,
+                    max_tool_rounds=profile.max_tool_rounds)
 
 
 def query_services(config, store, gateway):

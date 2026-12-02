@@ -34,6 +34,10 @@ llm:
     model: "openrouter:z-ai/glm-5.3-flash:floor,llama3.1:8b"
     temperature: 0.2
     max_tokens: 4096
+    # Corrective rounds for strict-JSON calls (chat_json) and turns for
+    # the tool-calling loop (chat_with_tools).
+    json_retry_rounds: 3
+    max_tool_rounds: 4
     requests_per_minute: 60.0
     max_concurrency: 4
     timeout_s: 180.0

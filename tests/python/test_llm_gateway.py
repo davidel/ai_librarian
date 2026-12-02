@@ -169,3 +169,31 @@ def test_fake_llm_deterministic_embeddings():
   assert a == b
   assert a != c
   assert len(a) == FakeLLM.FAKE_DIM
+
+
+def test_chat_json_round_budget_comes_from_profile():
+  llm = FakeLLM(model="llama3.1:8b")
+  for _ in range(3):
+    llm.queue("llama3.1:8b", "not json at all")
+  gateway = _gateway("indexer_llm", [llm], json_retry_rounds=2)
+  with pytest.raises(GatewayError):
+    gateway.chat_json("give me json")
+  assert len(llm.invocations) == 2
+  # The call-site override still wins over the profile value: with
+  # max_rounds=1 there is exactly one attempt, so the very first
+  # payload must be the valid one.
+  llm = FakeLLM(model="llama3.1:8b")
+  llm.queue("llama3.1:8b", '{"answer": 42}')
+  gateway = _gateway("indexer_llm", [llm], json_retry_rounds=2)
+  result = gateway.chat_json("give me json", max_rounds=1)
+  assert result == {"answer": 42}
+  assert len(llm.invocations) == 1
+
+
+def test_chat_json_error_message_reports_rounds_used():
+  llm = FakeLLM("llama3.1:8b")
+  for _ in range(2):
+    llm.queue("llama3.1:8b", "still not json")
+  gateway = _gateway("indexer_llm", [llm], json_retry_rounds=2)
+  with pytest.raises(GatewayError, match=r"after 2 attempts"):
+    gateway.chat_json("give me json")

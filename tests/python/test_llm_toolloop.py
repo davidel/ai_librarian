@@ -58,7 +58,8 @@ def _gateway(profile_name, transports, **kwargs):
                     transports=transports,
                     cool_off_s=0.0,
                     retry_min_wait_s=0.01,
-                    retry_max_wait_s=0.01)
+                    retry_max_wait_s=0.01,
+                    **kwargs)
 
 
 def _record_executor(calls):
@@ -223,3 +224,26 @@ def test_chat_with_tools_all_entries_failing_raises_gateway_error():
                                    tools=[_loop_tool()],
                                    execute=lambda name, args: {"ok": True})
   assert result["content"] == "recovered"
+
+
+def test_chat_with_tools_profile_max_rounds_and_call_site_priority():
+  fake = FakeLLM(model="m1")
+  for i in range(5):
+    fake.queue(
+        "m1",
+        {"tool_calls": [_call(f"id{i}", "lookup_indexed_symbol", '{"name": "x"}')]})
+  # Profile budget 2: the loop degrades after 2 rounds when the
+  # call site stays silent.
+  gateway = _gateway("indexer_llm", [fake], max_tool_rounds=2)
+  result = gateway.chat_with_tools(list(_MESSAGES),
+                                   tools=[_loop_tool()],
+                                   execute=_record_executor([]))
+  assert result["content"] is None
+  assert result["rounds_used"] == 2
+  # Explicit call-site argument still beats the profile default.
+  gateway = _gateway("indexer_llm", [fake], max_tool_rounds=2)
+  result = gateway.chat_with_tools(list(_MESSAGES),
+                                   tools=[_loop_tool()],
+                                   execute=_record_executor([]),
+                                   max_rounds=3)
+  assert result["rounds_used"] == 3

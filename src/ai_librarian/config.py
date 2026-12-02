@@ -33,6 +33,8 @@ DEFAULT_MODEL = "llama3.1:8b"
 DEFAULT_MAX_CONCURRENCY = 4
 DEFAULT_TIMEOUT_S = 120.0
 DEFAULT_EMBEDDING_DIMENSION = 768
+DEFAULT_JSON_RETRY_ROUNDS = 3
+DEFAULT_MAX_TOOL_ROUNDS = 4
 
 ENV_PREFIX = "AI_LIBRARIAN_"
 
@@ -45,6 +47,8 @@ PROFILE_FIELDS = (
     "requests_per_minute",
     "max_concurrency",
     "timeout_s",
+    "json_retry_rounds",
+    "max_tool_rounds",
     "embedding",
     "embedding_stack",
     "client",
@@ -203,6 +207,8 @@ class LlmProfile:
                requests_per_minute=None,
                max_concurrency=None,
                timeout_s=None,
+               json_retry_rounds=None,
+               max_tool_rounds=None,
                embedding=None,
                embedding_stack=None):
     self.name = name
@@ -222,8 +228,21 @@ class LlmProfile:
                             _as_int(max_concurrency, "max_concurrency"))
     self.timeout_s = (DEFAULT_TIMEOUT_S if timeout_s is None else _as_float(
         timeout_s, "timeout_s"))
+    self.json_retry_rounds = (DEFAULT_JSON_RETRY_ROUNDS
+                              if json_retry_rounds is None else self._positive_int(
+                                  json_retry_rounds, "json_retry_rounds"))
+    self.max_tool_rounds = (DEFAULT_MAX_TOOL_ROUNDS if max_tool_rounds is None else
+                            self._positive_int(max_tool_rounds, "max_tool_rounds"))
     self.embedding = dict(embedding or {})
     self.embedding_stack = list(embedding_stack or [])
+
+  @staticmethod
+  def _positive_int(value, name):
+    """`_as_int` + a >=1 guard, shared by the two round-budget fields."""
+    parsed = _as_int(value, name)
+    if parsed < 1:
+      raise ConfigError(f"Config field {name} must be >= 1, got {parsed!r}")
+    return parsed
 
   @property
   def embedding_model(self):
@@ -247,6 +266,8 @@ class LlmProfile:
         "requests_per_minute": self.requests_per_minute,
         "max_concurrency": self.max_concurrency,
         "timeout_s": self.timeout_s,
+        "json_retry_rounds": self.json_retry_rounds,
+        "max_tool_rounds": self.max_tool_rounds,
         "embedding": dict(self.embedding),
         "embedding_stack": [dict(entry._asdict()) for entry in self.embedding_stack],
     }
@@ -623,6 +644,11 @@ def _materialize_profile(name, raw, providers, environ):
   profile_api_version = raw.get("api_version")
   profile_rpm = (None if raw.get("requests_per_minute") is None else _as_float(
       raw["requests_per_minute"], f"llm.{name}.requests_per_minute"))
+  profile_json_retry_rounds = (None if raw.get("json_retry_rounds") is None else
+                               _as_int(raw["json_retry_rounds"],
+                                       f"llm.{name}.json_retry_rounds"))
+  profile_max_tool_rounds = (None if raw.get("max_tool_rounds") is None else _as_int(
+      raw["max_tool_rounds"], f"llm.{name}.max_tool_rounds"))
   profile_timeout = (DEFAULT_TIMEOUT_S if raw.get("timeout_s") is None else _as_float(
       raw["timeout_s"], f"llm.{name}.timeout_s"))
   stack = []
@@ -668,6 +694,8 @@ def _materialize_profile(name, raw, providers, environ):
       api_key=stack[0].api_key,
       temperature=raw.get("temperature"),
       max_tokens=raw.get("max_tokens"),
+      json_retry_rounds=profile_json_retry_rounds,
+      max_tool_rounds=profile_max_tool_rounds,
       requests_per_minute=profile_rpm,
       max_concurrency=(DEFAULT_MAX_CONCURRENCY
                        if raw.get("max_concurrency") is None else _as_int(

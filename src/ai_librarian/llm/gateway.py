@@ -15,6 +15,7 @@ import time
 
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
+from ai_librarian.config import DEFAULT_JSON_RETRY_ROUNDS, DEFAULT_MAX_TOOL_ROUNDS
 from ai_librarian.llm.transport import (
     AzureOpenAITransport,
     OpenAITransport,
@@ -27,7 +28,6 @@ __all__ = [
     "RateLimiter",
 ]
 
-JSON_RETRY_LIMIT = 3
 COOL_OFF_S = 60.0
 RETRY_MIN_WAIT_S = 1.0
 RETRY_MAX_WAIT_S = 10.0
@@ -127,9 +127,15 @@ class LLMGateway:
                embed_transports=None,
                cool_off_s=None,
                retry_min_wait_s=None,
-               retry_max_wait_s=None):
+               retry_max_wait_s=None,
+               json_retry_rounds=None,
+               max_tool_rounds=None):
     self._profile = profile
     self._cool_off_s = COOL_OFF_S if cool_off_s is None else cool_off_s
+    self._json_retry_rounds = (DEFAULT_JSON_RETRY_ROUNDS
+                               if json_retry_rounds is None else json_retry_rounds)
+    self._max_tool_rounds = (DEFAULT_MAX_TOOL_ROUNDS
+                             if max_tool_rounds is None else max_tool_rounds)
     self._retry_min_wait_s = (RETRY_MIN_WAIT_S
                               if retry_min_wait_s is None else retry_min_wait_s)
     self._retry_max_wait_s = (RETRY_MAX_WAIT_S
@@ -272,8 +278,9 @@ class LLMGateway:
                 system=None,
                 validate=None,
                 temperature=None,
-                max_tokens=None):
-    """Structured-output call: strict JSON, ≤3 corrective retries.
+                max_tokens=None,
+                max_rounds=None):
+    """Structured-output call: strict JSON with bounded corrective retries.
 
     Prompts request raw JSON (no code fences) because weak local models
     produce scaffolded output; unparseable responses are treated as
@@ -284,7 +291,8 @@ class LLMGateway:
     full_prompt = f"{instruction}\n\n{prompt}"
     corrective = ""
     last_error = None
-    for _attempt in range(JSON_RETRY_LIMIT):
+    rounds = (self._json_retry_rounds if max_rounds is None else max_rounds)
+    for _attempt in range(rounds):
       body = full_prompt if not corrective else (
           f"{full_prompt}\n\nYour previous reply was not valid JSON for this schema"
           f" ({last_error}). Return corrected STRICT raw JSON only.")
@@ -308,7 +316,7 @@ class LLMGateway:
       last_error = "unparseable JSON"
       corrective = f"your previous reply was not parseable JSON ({last_error})"
     raise GatewayError(
-        f"Structured output failed after {JSON_RETRY_LIMIT} attempts for profile {self._profile.name!r}: {last_error}"
+        f"Structured output failed after {rounds} attempts for profile {self._profile.name!r}: {last_error}"
     )
 
   def chat_with_tools(self,
@@ -317,7 +325,7 @@ class LLMGateway:
                       execute,
                       temperature=None,
                       max_tokens=None,
-                      max_rounds=4):
+                      max_rounds=None):
     """Bounded tool-calling loop over the model stack.
 
     `messages` start as OpenAI-format chat history; `tools` are OpenAI
@@ -341,7 +349,8 @@ class LLMGateway:
                          f"{type(messages).__name__}")
     invocations = []
     rounds_used = 0
-    for _round in range(max_rounds):
+    rounds = (self._max_tool_rounds if max_rounds is None else max_rounds)
+    for _round in range(rounds):
       answer = None
       last_error = None
       for start in range(len(self._entries)):

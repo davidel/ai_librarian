@@ -472,3 +472,52 @@ def test_config_file_yaml_is_loaded(tmp_path):
   assert (config.websearch["backend_urls"]["serper"] ==
           "http://127.0.0.1:9400/serper/search")
   assert config.websearch["backend_keys"]["serper"] == ""
+
+
+def test_llm_round_budget_defaults_override_and_validation():
+  # Built-in defaults: 3 corrective JSON rounds, 4 tool-loop rounds.
+  profile = load_config(environ={}).llm_profile("indexer_llm")
+  assert profile.json_retry_rounds == 3
+  assert profile.max_tool_rounds == 4
+  # Config overrides land on the profile and survive to_dict.
+  config = load_config(environ={},
+                       overrides={
+                           "llm": {
+                               "indexer_llm": {
+                                   "json_retry_rounds": 5,
+                                   "max_tool_rounds": 2,
+                               },
+                           },
+                       })
+  profile = config.llm_profile("indexer_llm")
+  assert profile.json_retry_rounds == 5
+  assert profile.max_tool_rounds == 2
+  raw = profile.to_dict()
+  assert raw["json_retry_rounds"] == 5
+  assert raw["max_tool_rounds"] == 2
+  # Env vars follow the established AI_LIBRARIAN_ mapping.
+  config = load_config(
+      environ={
+          "AI_LIBRARIAN_LLM__INDEXER_LLM__JSON_RETRY_ROUNDS": "1",
+          "AI_LIBRARIAN_LLM__INDEXER_LLM__MAX_TOOL_ROUNDS": "7",
+      })
+  profile = config.llm_profile("indexer_llm")
+  assert profile.json_retry_rounds == 1
+  assert profile.max_tool_rounds == 7
+  # Validation: types must be integers, values must be >= 1.
+  with pytest.raises(ConfigError):
+    load_config(environ={},
+                overrides={"llm": {
+                    "indexer_llm": {
+                        "json_retry_rounds": 0,
+                    },
+                }})
+  with pytest.raises(ConfigError):
+    load_config(environ={},
+                overrides={"llm": {
+                    "indexer_llm": {
+                        "max_tool_rounds": "lots",
+                    },
+                }})
+  with pytest.raises(ConfigError):
+    load_config(environ={}, overrides={"llm": {"indexer_llm": {"nope": 1,},}})
