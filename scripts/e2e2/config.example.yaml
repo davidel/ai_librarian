@@ -33,9 +33,12 @@ llm:
     model: "nvidia/nemotron-3.5-super-vl:free"
     base_url: "http://172.17.0.1:9400/openrouter"
     timeout_s: 300
-    # super-vl burns ~1500 tokens on reasoning before answering; ernie
-    # stops early, so one generous cap fits both.
-    max_tokens: 1600
+    # super-vl burns up to ~800 reasoning tokens on even trivial JSON
+    # asks and 1500+ on summary/rerank-sized prompts before the payload
+    # starts; at a 1600 cap the payload alone never fits (finish_reason
+    # =length, empty content). ernie stops early, so one cap must fit
+    # both: measured super-vl summary usage is ~2450 tokens.
+    max_tokens: 4096
     # Free-tier discipline: stay under the :free per-model ceilings.
     # Chat and embed are different models, so each lane carries its own
     # budget; the two lanes do not share one 40/min pool.

@@ -197,3 +197,85 @@ def test_chat_json_error_message_reports_rounds_used():
   gateway = _gateway("indexer_llm", [llm], json_retry_rounds=2)
   with pytest.raises(GatewayError, match=r"after 2 attempts"):
     gateway.chat_json("give me json")
+
+
+def _profile_max_tokens(profile_name, max_tokens, **extra):
+  spec = {"model": "llama3.1:8b", "max_tokens": max_tokens}
+  spec.update(extra)
+  config = load_config(environ={}, overrides={"llm": {profile_name: spec}})
+  return config.llm_profile(profile_name)
+
+
+def test_chat_json_empty_reply_escalates_max_tokens():
+  # The e2e2 failure mode: a reasoning model burns the whole cap on
+  # chain-of-thought, so content comes back EMPTY (finish_reason=
+  # length). Corrective feedback cannot fix an empty reply — the
+  # gateway must raise the cap instead of re-asking at the same one.
+  llm = FakeLLM("llama3.1:8b")
+  llm.queue("llama3.1:8b", "")  # round 1: budget exhausted
+  llm.queue("llama3.1:8b", '{"answer": 42}')
+  profile = _profile_max_tokens("indexer_llm", 1600)
+  gateway = LLMGateway(profile, transports=[llm], cool_off_s=0.0)
+  assert gateway.chat_json("give me json") == {"answer": 42}
+  # Round 2 got a doubled cap: 1600 -> 3200.
+  assert llm.invocations == [("llama3.1:8b", llm.invocations[0][1], 1600),
+                             ("llama3.1:8b", llm.invocations[1][1], 3200)]
+
+
+def test_chat_json_escalation_is_bounded_at_four_times_base():
+  llm = FakeLLM("llama3.1:8b")
+  llm.queue("llama3.1:8b", "")
+  llm.queue("llama3.1:8b", "")
+  llm.queue("llama3.1:8b", '{"answer": 42}')
+  # 1600 -> 3200 -> 6400: the ceiling is 4x base, so the second
+  # doubling is clamped (6400, not 12_800). The extra json_retry_rounds
+  # budget proves the clamp — not round scarcity — ends the growth.
+  profile = _profile_max_tokens("indexer_llm", 1600, json_retry_rounds=4)
+  gateway = LLMGateway(profile, transports=[llm], cool_off_s=0.0)
+  assert gateway.chat_json("give me json", max_rounds=4) == {"answer": 42}
+  caps = [entry[2] for entry in llm.invocations]
+  assert caps == [1600, 3200, 6400]
+
+
+def test_chat_json_empty_reply_without_cap_escalates_prompt_only():
+  llm = FakeLLM("llama3.1:8b")
+  llm.queue("llama3.1:8b", "")
+  llm.queue("llama3.1:8b", '{"answer": 42}')
+  profile = _profile_max_tokens("indexer_llm", None)
+  gateway = LLMGateway(profile, transports=[llm], cool_off_s=0.0)
+  gateway.chat_json("give me json")
+  # No cap configured -> nothing to escalate, the corrective note
+  # still rides along.
+  assert all(entry[2] is None for entry in llm.invocations)
+
+
+def test_chat_json_schema_violation_keeps_base_cap():
+  # A wrong-schema (but parseable) reply is not a budget problem:
+  # "answer smaller" feedback at the SAME cap is the right corrective
+  # action; escalating would waste the caller's token budget.
+  llm = FakeLLM("llama3.1:8b")
+  llm.queue("llama3.1:8b", '{"wrong": "shape"}')
+  llm.queue("llama3.1:8b", '{"answer": 42}')
+  llm.queue("llama3.1:8b", '{"answer": 42}')
+  profile = _profile_max_tokens("indexer_llm", 1600)
+  gateway = LLMGateway(profile, transports=[llm], cool_off_s=0.0)
+  assert gateway.chat_json("give me json",
+                           validate=lambda parsed: None
+                           if "answer" in parsed else "missing answer") == {
+                               "answer": 42
+                           }
+  caps = [entry[2] for entry in llm.invocations]
+  assert caps == [1600, 1600]
+
+
+def test_chat_json_empty_reply_error_reports_budget():
+  llm = FakeLLM("llama3.1:8b")
+  # 3 empty rounds at the default budget: the final error reports the
+  # cap of the LAST attempt (1600 -> 3200 -> 6400), so an operator
+  # sees exactly how far escalation already reached.
+  for _ in range(3):
+    llm.queue("llama3.1:8b", "")
+  profile = _profile_max_tokens("indexer_llm", 1600)
+  gateway = LLMGateway(profile, transports=[llm], cool_off_s=0.0)
+  with pytest.raises(GatewayError, match=r"empty reply.*max_tokens=6400"):
+    gateway.chat_json("give me json")

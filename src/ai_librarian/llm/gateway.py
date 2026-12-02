@@ -284,11 +284,19 @@ class LLMGateway:
 
     Prompts request raw JSON (no code fences) because weak local models
     produce scaffolded output; unparseable responses are treated as
-    retryable errors with corrective feedback, never crashes.
+    retryable errors with corrective feedback, never crashes. Empty
+    replies are different: a reasoning model whose completion budget
+    runs out before the payload starts (finish_reason=length,
+    content="") cannot be fixed by corrective feedback, so the
+    max_tokens cap escalates — doubling each empty round, bounded at
+    4x the base cap — until headroom suffices or rounds run out.
     """
     instruction = ("Return STRICT raw JSON only. No markdown, no code fences, no"
                    " commentary.")
     full_prompt = f"{instruction}\n\n{prompt}"
+    base_cap = (max_tokens if max_tokens is not None else self._profile.max_tokens)
+    cap = base_cap
+    cap_ceiling = (4 * base_cap if base_cap is not None else None)
     corrective = ""
     last_error = None
     rounds = (self._json_retry_rounds if max_rounds is None else max_rounds)
@@ -298,11 +306,17 @@ class LLMGateway:
           f" ({last_error}). Return corrected STRICT raw JSON only.")
       # Transport/rotation failures (GatewayError) propagate as-is: the
       # retry loop below only owns JSON-quality problems.
-      text = self._chat_with_rotation(body,
-                                      system,
-                                      temperature,
-                                      max_tokens,
-                                      json_mode=True)
+      text = self._chat_with_rotation(body, system, temperature, cap, json_mode=True)
+      if not text.strip():
+        # Truncation signature (empty content at finish_reason=length):
+        # more tokens are the only corrective action that can help.
+        last_error = ("empty reply (completion budget exhausted at"
+                      f" max_tokens={cap})")
+        corrective = ("your previous reply was empty; the completion budget"
+                      " was too small to finish the JSON")
+        if cap is not None:
+          cap = min(2 * cap, cap_ceiling)
+        continue
       parsed = _extract_json(text)
       if parsed is not None:
         if validate is not None:

@@ -277,6 +277,10 @@ class FakeLLM(LLMTransport):
     plain string is a text answer; a dict scripts a `chat_with_tools`
     round (`content`, `tool_calls` list of
     `{"id", "name", "arguments"}`).
+  - `chat()` invocations are logged as
+    `(model, prompt_hash, max_tokens)`; `chat_with_tools()` logs
+    `(model, messages_hash)` — so tests can assert wire arguments
+    (e.g. the escalating max_tokens cap) without poking private state.
   - `queue_error(profile_name, error)` scripts transport failures.
   - `embed()` is deterministic: `sha256(text)` mapped into a fixed
     dimension — identical text yields identical vectors.
@@ -314,7 +318,7 @@ class FakeLLM(LLMTransport):
            max_tokens=None,
            json_mode=False):
     # Log first, then serve from the scripted queue.
-    self.invocations.append((self._model, hash(prompt) & 0xFFFF))
+    self.invocations.append((self._model, hash(prompt) & 0xFFFF, max_tokens))
     item = self._next_scripted()
     if isinstance(item, str):
       return item
