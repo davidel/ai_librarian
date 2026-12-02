@@ -69,7 +69,10 @@ def _gateway(transport, model="m1"):
                        })
   profile = config.llm_profile("indexer_llm")
   profile.embedding["dimension"] = FakeLLM.FAKE_DIM
-  return LLMGateway(profile, transports=[transport])
+  return LLMGateway(profile,
+                    transports=[transport],
+                    retry_min_wait_s=0.1,
+                    retry_max_wait_s=1.0)
 
 
 def _package(package_id="local:pkg", name="pkg", language="python", version="v1"):

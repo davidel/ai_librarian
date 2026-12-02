@@ -71,7 +71,10 @@ def _patch_cli(monkeypatch, transport, db_path, source_roots=(), cap=5):
     from ai_librarian.llm.gateway import LLMGateway
     profile = config.llm_profile("indexer_llm")
     profile.embedding["dimension"] = FakeLLM.FAKE_DIM
-    return LLMGateway(profile, transports=[transport])
+    return LLMGateway(profile,
+                      transports=[transport],
+                      retry_min_wait_s=0.1,
+                      retry_max_wait_s=1.0)
 
   monkeypatch.setattr(cli, "_open_store", fake_open_store)
   monkeypatch.setattr(cli, "_open_gateway", fake_open_gateway)
@@ -126,7 +129,10 @@ def test_index_one_reuses_injected_gateway_and_websearch_tools(tmp_path, monkeyp
     from ai_librarian.llm.gateway import LLMGateway
     profile = config.llm_profile("indexer_llm")
     profile.embedding["dimension"] = FakeLLM.FAKE_DIM
-    return LLMGateway(profile, transports=[transport])
+    return LLMGateway(profile,
+                      transports=[transport],
+                      retry_min_wait_s=0.1,
+                      retry_max_wait_s=1.0)
 
   gateway_count = []
 
