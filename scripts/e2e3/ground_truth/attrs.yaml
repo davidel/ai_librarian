@@ -1,0 +1,84 @@
+Fixture: attrs
+sha: cfc9a33b8f8624b8d02075b18a1984fa2f367377
+language: python
+workspace: src
+
+# --- walk ---
+expected_files_present:
+  - attr/__init__.py
+  - attr/_make.py
+  - attr/validators.py
+  - attr/converters.py
+  - attr/setters.py
+  - attr/exceptions.py
+  - attr/_cmp.py
+  - attr/_compat.py
+  - attr/_next_gen.py
+  - attr/filters.py
+
+# --- parse health ---
+# The five attr.* shims are pure re-export modules (no defs by design).
+parse_error_threshold: 5
+allowed_zero_symbols:
+  - attrs/converters.py
+  - attrs/exceptions.py
+  - attrs/filters.py
+  - attrs/setters.py
+  - attrs/validators.py
+
+headline_symbols:
+  - ::attr._make.Attribute
+  - ::attr._make._CountingAttr
+  - ::attr._make.ClassProps
+  - ::attr.validators.in_
+  - ::attr.validators.gt
+  - ::attr.validators._InstanceOfValidator
+  - ::attr.converters.optional
+  - ::attr.converters.to_bool
+  - ::attr.filters.include
+  - ::attr.setters.pipe
+  - ::attr.exceptions.PythonTooOldError
+  - ::attr._cmp.cmp_using
+
+# --- gate verdicts (sample) ---
+import_verdicts:
+  python:attr: INTERNAL
+  python:attr.validators: INTERNAL
+  python:sys: KNOWN
+  python:typing: KNOWN
+  python:functools: KNOWN
+  python:linecache: KNOWN
+
+# --- usage surface (frozen) ---
+usage_surface:
+  abc: ["abc.update_abstractmethods"]
+  re: ["re.compile"]
+  enum: ["enum.auto"]
+  itertools: ["itertools.chain"]
+  functools: ["functools.total_ordering"]
+  contextlib: ["contextlib.suppress"]
+  sys: ["sys._clear_type_descriptors", "sys._getframe",
+        "sys._getframe(1).f_globals.get"]
+
+# --- graph edges (anchors hand-verified) ---
+anchor_edges:
+  - ["::attr._make.Attribute.__init__", "::attr._make._determine_attrib_eq_order"]
+  - ["::attr._make._add_eq", "::attr._make._make_eq_script"]
+  - ["::attr._make._add_hash", "::attr._make._make_hash_script"]
+  - ["::attr._make._add_repr", "::attr._make._make_repr_script"]
+  - ["::attr._funcs.asdict", "::attr._funcs._asdict_anything"]
+  - ["::attr._cmp.cmp_using", "::attr._cmp._make_init"]
+
+# --- store round-trip ---
+store:
+  symbols_min: 240
+  edges_min: 90
+  completion_markers: true
+  rerun_reparsed: 0
+  idempotent_stats_keys:
+    - symbols
+    - deferred_symbols
+    - websearch_calls
+
+# --- determinism ---
+dep_tree_hash_stable: true

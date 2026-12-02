@@ -1,0 +1,64 @@
+Fixture: fmt
+sha: 50ba042c25e6ba793bf3f4b1d64b644a2f97c87b
+language: cpp
+workspace: include/fmt
+
+# Real-world parser limits, verified on fmt @ 50ba042c:
+#  - args.h/color.h/fmt-c.h/format.h: macro-openers (FMT_BEGIN_NAMESPACE,
+#    extern "C" under preproc conditionals) leave tree-sitter ERROR or
+#    no discovery targets; zero symbols is a known limit, not a crash.
+#  - base.h: pure include shim ("core.h"); zero symbols is correct.
+# parse_error_threshold=5 covers exactly the five files above; base.h
+# is a legitimate zero-symbol case (include shim) and is listed below.
+parse_error_threshold: 5
+allowed_zero_symbols:
+  - args.h
+  - base.h
+  - color.h
+  - fmt-c.h
+  - format.h
+
+expected_files_present:
+  - core.h
+  - format.h
+  - format-inl.h
+  - chrono.h
+  - ranges.h
+  - std.h
+  - os.h
+  - compile.h
+  - args.h
+  - color.h
+  - enum.h
+  - ostream.h
+  - printf.h
+  - xchar.h
+  - fmt-c.h
+  - base.h
+
+headline_symbols:
+  - ::basic_format_arg
+  - ::basic_format_args
+  - ::basic_specs
+  - ::basic_string_view
+  - ::detail::duration_formatter
+  - ::detail::duration_formatter.days
+  - ::buffer
+  - ::buffer_traits
+  - ::context
+  - ::container_buffer
+
+import_verdicts:
+  cpp:core.h: INTERNAL
+
+anchor_edges:
+  - ["::push_back", "::try_reserve"]
+  - ["::try_resize", "::try_reserve"]
+  - ["::basic_specs.copy_fill_from", "::basic_specs.set_fill_size"]
+
+store:
+  symbols_min: 850
+  edges_min: 400
+  completion_markers: true
+
+dep_tree_hash_stable: true
