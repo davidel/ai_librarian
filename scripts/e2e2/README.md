@@ -90,4 +90,4 @@ reports: `build/score_supervl_limit5_run1.json` (14/15),
 `build/score_supervl_limit5_run2.json` (11/15).
 
 Known misses and candidates for improvement are tracked in the
-embedding/pipeline discussion (`docs/EMBEDDING_REVISION.md`).
+embedding/pipeline discussion.
