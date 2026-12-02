@@ -4,6 +4,9 @@ Runs a fixed set of natural-language queries through the SearchEngine
 via the CLI's own wiring, then scores semantic relevance of the top
 hits against an expected-symbol map. Read-only wrt the store.
 
+--lang selects the golden query set: the python demo_repo fixture or
+the C++ demo_repo_cpp one (the config must have indexed that fixture).
+
 Exit code: 0 when >= 80% of queries recall their expected symbol in
 the top --limit; 1 otherwise.
 """
@@ -32,6 +35,29 @@ DEFAULT_QUERIES = [
     ("does the symbol library have anything for colors", "colors"),
     ("cache with expiration", "tlrcache.get"),
     ("http user agent constant", "constants.USER_AGENT"),
+]
+
+# The golden set for the demo_repo_cpp fixture. Expected tokens are
+# matched as substrings of qualified names, so the header-decl and
+# impl-body spellings (netlab::Class.member vs Class.member) both hit.
+QUERIES_CPP = [
+    ("cut a string to width with a trailing ellipsis", "truncate"),
+    ("render a truncation policy as a short human label", "to_label"),
+    ("normalize a measured byte transfer to a per-second rate", "ByteRate.per_second"),
+    ("ceiling on concurrent fetch workers", "kMaxConcurrency"),
+    ("keep a requested worker rate inside the configured ceiling", "clamp_rate"),
+    ("which wire fields does the librarian store from a reply", "netlab::Response"),
+    ("send a json payload to an endpoint path", "HttpClient.post"),
+    ("health probe for the transport", "HttpClient.healthy"),
+    ("encode the payload into the wire form the server expects",
+     "HttpClient.serialize"),
+    ("exponential delay before the next transport attempt", "HttpClient.retry_backoff"),
+    ("bounded admission gate for retried work", "RetryQueue.admit"),
+    ("build a retry policy without instantiating the transport", "make_policy"),
+    ("package-wide version constant", "NETLAB_VERSION"),
+    ("record that n bytes crossed the transport", "TelemetrySink.on_bytes"),
+    ("console implementation printing byte events and failures",
+     "ConsoleSink.on_error"),
 ]
 
 DEFAULT_RPM_GATE = 0.8
@@ -65,11 +91,16 @@ def main():
                       default=None,
                       help="optional path for the per-query result report")
   parser.add_argument("--timeout", type=int, default=600)
+  parser.add_argument("--lang",
+                      choices=("python", "cpp"),
+                      default="python",
+                      help="golden query set / fixture under test")
   args = parser.parse_args()
 
+  queries = DEFAULT_QUERIES if args.lang == "python" else QUERIES_CPP
   rows = []
   passed = 0
-  for query, expected in DEFAULT_QUERIES:
+  for query, expected in queries:
     hit = _run_query(args.config, query, expected, args.limit, args.timeout)
     passed += bool(hit)
     rows.append({"query": query, "expected": expected, "pass": bool(hit)})

@@ -13,12 +13,19 @@ new-pipeline experiments run before anything graduates into unit tests.
   shapes (`BatchTask`, `HttpClient`). Ships **without** `.git` (a
   nested repo cannot be committed); create it once:
   `cd demo_repo && git init && git add -A && git commit -m fixture`
+- `demo_repo_cpp/` — the C++ fixture: 12 files in one `netlab`
+  namespace (split class decl/impl merge, a function template, enum
+  class constants, a define, pure-virtual vs `override` vs `inline`
+  methods, all four call kinds). Also ships **without** `.git`; same
+  one-time `git init` dance applies.
 - `config.example.yaml` — two-lane rig config (chat + explicit
   embedding lane); copy to `config.yaml` and adjust upstreams/paths.
   Local outputs go to `build/` (gitignored).
 - `score_queries.py` — query-phase acceptance: fires 15 golden
   natural-language queries through the CLI's own wiring and gates at
-  80% recall of the expected symbol in top-5.
+  80% recall of the expected symbol in top-5. `--lang` picks the
+  fixture set: `python` (default, demo_repo) or `cpp`
+  (demo_repo_cpp).
 - `inspect_store.py` — read-only SQLite peeks (packages, symbols,
   deferred, kv records) for any index DB.
 - `build/` — local artifacts (index DB, query reports); not committed.
@@ -55,6 +62,7 @@ root-relative). The rig lives in `scripts/e2e2/`.
 
     # 0) one-time: fixture repo history (the pipeline needs origin_type=git)
     (cd scripts/e2e2/demo_repo && git init && git add -A && git commit -m fixture)
+    (cd scripts/e2e2/demo_repo_cpp && git init && git add -A && git commit -m fixture)
 
     # 1) copy and adjust the rig config
     cp scripts/e2e2/config.example.yaml scripts/e2e2/config.yaml
@@ -64,7 +72,14 @@ root-relative). The rig lives in `scripts/e2e2/`.
     python3 -m ai_librarian.cli --config-file scripts/e2e2/config.yaml \
         index scripts/e2e2/demo_repo
 
+    # 2b) same for the C++ fixture. The store holds one fixture at a
+    #     time (rm scripts/e2e2/build/index.db first when switching),
+    #     so golden-set runs never compete with the other language.
+    python3 -m ai_librarian.cli --config-file scripts/e2e2/config.yaml \
+        index scripts/e2e2/demo_repo_cpp
+
     # 3) acceptance: >= 80% of golden queries must recall their symbol
+    #    (--lang cpp scores the C++ golden set)
     python3 scripts/e2e2/score_queries.py --config scripts/e2e2/config.yaml \
         --json-out scripts/e2e2/build/query_results.json
 
@@ -86,8 +101,13 @@ runs. Same store/config re-run hours later: **11/15** (identical at
 `colors`, `tlrcache.get` — the symbols whose summaries dropped fields
 at index time. Preserve both run reports under `build/` when comparing
 config/model changes; a single run is not a verdict. Per-query raw
-reports: `build/score_supervl_limit5_run1.json` (14/15),
+`build/score_supervl_limit5_run1.json` (14/15),
 `build/score_supervl_limit5_run2.json` (11/15).
+
+C++ fixture baselines: none recorded yet — first two
+`score_queries.py --lang cpp` runs land under
+`build/score_cpp_limit10_run{1,2}.json`; record the verdicts here
+once they exist (same two-run rule).
 
 Known misses and candidates for improvement are tracked in the
 embedding/pipeline discussion.
