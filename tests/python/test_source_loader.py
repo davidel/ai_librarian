@@ -412,6 +412,45 @@ def test_clone_workspace_is_removed_on_failure(tmp_path):
   assert [p for p in after if p not in leftovers] == []
 
 
+def test_git_clone_timeout_env_override(tmp_path, monkeypatch):
+  """AI_LIBRARIAN_GIT_TIMEOUT_S retunes the budget handed to the clone
+  subprocess, resolved at clone time; a deadline breach surfaces as a
+  SourceLoadError ("timed out"). The subprocess is forced to expire so
+  the wiring is proven without racing a real clock."""
+  repo, _pkg = _file_repo(tmp_path, "slowclone")
+  seen = {}
+  real_run = subprocess.run
+
+  def expiring_run(args, **kwargs):
+    # Only the env-budgeted clone call is forced to expire; the short
+    # git query calls run for real.
+    if kwargs.get("timeout") in (1.0, 300.0):
+      seen["timeout"] = kwargs.get("timeout")
+      raise subprocess.TimeoutExpired(cmd=list(args), timeout=kwargs.get("timeout"))
+    return real_run(args, **kwargs)
+
+  monkeypatch.setattr(subprocess, "run", expiring_run)
+  monkeypatch.setenv("AI_LIBRARIAN_GIT_TIMEOUT_S", "1")
+  with pytest.raises(SourceLoadError, match="timed out"):
+    load_source(f"file://{repo}", git_allow_file_targets=True)
+  assert seen["timeout"] == 1.0
+  # Unset falls back to the built-in 300s budget.
+  monkeypatch.delenv("AI_LIBRARIAN_GIT_TIMEOUT_S")
+  with pytest.raises(SourceLoadError, match="timed out"):
+    load_source(f"file://{repo}", git_allow_file_targets=True)
+  assert seen["timeout"] == 300.0
+
+
+def test_git_timeout_env_rejects_garbage_before_any_process(monkeypatch):
+  """A malformed or non-positive override fails the clone loudly — the
+  check runs before any git subprocess, so even a bogus remote never
+  spawns one."""
+  for value in ("soon", "0", "-5"):
+    monkeypatch.setenv("AI_LIBRARIAN_GIT_TIMEOUT_S", value)
+    with pytest.raises(SourceLoadError, match="AI_LIBRARIAN_GIT_TIMEOUT_S"):
+      load_source("https://github.com/org/repo.git")
+
+
 # ---------------------------------------------------------------------------
 # Manifest scan
 # ---------------------------------------------------------------------------

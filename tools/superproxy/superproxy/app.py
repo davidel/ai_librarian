@@ -28,6 +28,41 @@ assert superproxy.handlers.HANDLERS_LOADED, "handler modules failed to import"
 _RELAYED_RESPONSE_HEADERS = ("content-type", "location", "retry-after")
 
 
+def _upstream_timeout(handler):
+  """The httpx.Timeout for one upstream relay.
+
+  Handler.TIMEOUT is the (connect/pool, read/write) pair in seconds.
+  SUPERPROXY_CONNECT_TIMEOUT_S overrides the connect and pool slots
+  and SUPERPROXY_READ_TIMEOUT_S the read and write slots; each is
+  resolved per request (cheap), so a deployment can retune them
+  without restarting code changes. Malformed or non-positive values
+  fail the relay loudly (500) at the point of use instead of silently
+  falling back.
+  """
+  connect, read = handler.TIMEOUT
+  connect_raw = os.environ.get("SUPERPROXY_CONNECT_TIMEOUT_S", "")
+  if connect_raw:
+    try:
+      connect = float(connect_raw)
+    except ValueError:
+      raise ValueError(f"Invalid float for SUPERPROXY_CONNECT_TIMEOUT_S: "
+                       f"{connect_raw!r}") from None
+    if connect <= 0:
+      raise ValueError(f"The SUPERPROXY_CONNECT_TIMEOUT_S must be positive: "
+                       f"{connect_raw!r}")
+  read_raw = os.environ.get("SUPERPROXY_READ_TIMEOUT_S", "")
+  if read_raw:
+    try:
+      read = float(read_raw)
+    except ValueError:
+      raise ValueError(f"Invalid float for SUPERPROXY_READ_TIMEOUT_S: "
+                       f"{read_raw!r}") from None
+    if read <= 0:
+      raise ValueError(f"The SUPERPROXY_READ_TIMEOUT_S must be positive: "
+                       f"{read_raw!r}")
+  return httpx.Timeout(connect, read=read, write=read, pool=connect)
+
+
 def create_app(env=None):
   """Build the app with handlers resolved against `env` (os.environ
   by default). Disabled handlers are announced loudly but only 404
@@ -64,10 +99,7 @@ def create_app(env=None):
     client = current_app.config["SUPERPROXY_CLIENT"]
     if request.query_string:
       url = f"{url}?{request.query_string.decode('latin-1')}"
-    timeout = httpx.Timeout(handler.TIMEOUT[0],
-                            read=handler.TIMEOUT[1],
-                            write=handler.TIMEOUT[1],
-                            pool=handler.TIMEOUT[0])
+    timeout = _upstream_timeout(handler)
     try:
       upstream = client.request(method,
                                 url,

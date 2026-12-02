@@ -20,6 +20,8 @@ class Handler:
   # (path, allowed methods) pairs; exact path match only.
   ALLOWED = ()
   # (connect, read) seconds. LLM handlers need a long read budget.
+  # SUPERPROXY_{CONNECT,READ}_TIMEOUT_S override the two slots for
+  # every handler at relay time (see app._upstream_timeout).
   TIMEOUT = (10.0, 30.0)
 
   def __init__(self, env):

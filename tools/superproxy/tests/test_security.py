@@ -10,6 +10,7 @@ directly.
 import json
 
 import httpx
+import pytest
 import superproxy.handlers
 from superproxy.app import create_app
 
@@ -45,7 +46,8 @@ def _redirect_factory(request):
 
 def _mk_app(monkeypatch, factory, **env):
   for name in ("OPENROUTER_API_KEY", "SERPER_API_KEY", "TAVILY_API_KEY",
-               "BRAVE_API_KEY", "OPENAI_API_KEY", "BRIGHTDATA_API_KEY"):
+               "BRAVE_API_KEY", "OPENAI_API_KEY", "BRIGHTDATA_API_KEY",
+               "SUPERPROXY_CONNECT_TIMEOUT_S", "SUPERPROXY_READ_TIMEOUT_S"):
     monkeypatch.delenv(name, raising=False)
   for name, value in env.items():
     monkeypatch.setenv(name, value)
@@ -157,3 +159,45 @@ def test_healthz_lists_enabled_handlers(monkeypatch):
   resp = app.test_client().get("/healthz")
   assert resp.status_code == 200
   assert json.loads(resp.data)["handlers"] == ["serper"]
+
+
+def test_env_overrides_upstream_timeouts(monkeypatch):
+  """SUPERPROXY_{CONNECT,READ}_TIMEOUT_S retune the handler's slots at
+  the httpx layer: connect/pool ride the first timeout slot, read and
+  write the second."""
+  app, transport = _mk_app(monkeypatch,
+                           _key_echo_factory,
+                           SERPER_API_KEY="sk-test",
+                           SUPERPROXY_CONNECT_TIMEOUT_S="3.5",
+                           SUPERPROXY_READ_TIMEOUT_S="42")
+  app.test_client().post("/serper/search", json={"q": "x"})
+  sent = transport.requests[0]
+  timeout = sent.extensions["timeout"]
+  assert timeout == {"connect": 3.5, "pool": 3.5, "read": 42.0, "write": 42.0}
+
+
+def test_default_upstream_timeouts_use_handler_pair(monkeypatch):
+  """Without env overrides the handler's (connect, read) pair applies:
+  serper's (10, 30) lands as connect/pool=10 and read/write=30, not
+  the openai_compat tuple's long read budget."""
+  app, transport = _mk_app(monkeypatch, _key_echo_factory, SERPER_API_KEY="sk-test")
+  app.test_client().post("/serper/search", json={"q": "x"})
+  timeout = transport.requests[0].extensions["timeout"]
+  assert timeout == {"connect": 10.0, "pool": 10.0, "read": 30.0, "write": 30.0}
+
+
+def test_bad_timeout_env_fails_the_relay_loudly(monkeypatch):
+  for bad, value in (("SUPERPROXY_CONNECT_TIMEOUT_S", "soon"),
+                     ("SUPERPROXY_CONNECT_TIMEOUT_S", "0"),
+                     ("SUPERPROXY_READ_TIMEOUT_S", "-3"),
+                     ("SUPERPROXY_READ_TIMEOUT_S", "fast")):
+    app, _ = _mk_app(monkeypatch,
+                     _key_echo_factory,
+                     SERPER_API_KEY="sk-test",
+                     **{bad: value})
+    # testing=True re-raises the handler exception so the loud message
+    # (naming the offending env var) is asserted directly; in
+    # production the same failure surfaces as a 500 + error log line.
+    app.testing = True
+    with pytest.raises(ValueError, match=bad):
+      app.test_client().post("/serper/search", json={"q": "x"})

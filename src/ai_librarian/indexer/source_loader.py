@@ -177,7 +177,29 @@ _MANIFEST_FILES = (
     ("README.md", "readme"),
 )
 
+#: Short git query wall time; init/remote-add/fetch of a pinned SHA is
+#: fast, only the clone itself needs the longer budget below.
+_GIT_QUERY_TIMEOUT_SECONDS = 30
+
+#: Longest git clone/fetch wall time in seconds; resolved at clone
+#: time from AI_LIBRARIAN_GIT_TIMEOUT_S so a deployment can retune it
+#: without code changes. Malformed or non-positive values fail the
+#: clone loudly at the point of use.
 _GIT_TIMEOUT_SECONDS = 300
+
+
+def _git_timeout_seconds():
+  raw = os.getenv("AI_LIBRARIAN_GIT_TIMEOUT_S", "")
+  if raw == "":
+    return _GIT_TIMEOUT_SECONDS
+  try:
+    value = float(raw)
+  except ValueError:
+    raise SourceLoadError(
+        f"Invalid float for AI_LIBRARIAN_GIT_TIMEOUT_S: {raw!r}") from None
+  if value <= 0:
+    raise SourceLoadError(f"The AI_LIBRARIAN_GIT_TIMEOUT_S must be positive: {raw!r}")
+  return value
 
 
 def load_source(target,
@@ -541,12 +563,12 @@ def _clone(remote, clone_dir):
     args += ["--branch", ref]
   args += [url, clone_dir]
   try:
-    _git_output(args, timeout=_GIT_TIMEOUT_SECONDS)
+    _git_output(args, timeout=_git_timeout_seconds())
   except SourceLoadError as error:
     raise SourceLoadError(f"Cloning {url!r} failed: {error}") from error
 
 
-def _git_output(args, cwd=None, timeout=30):
+def _git_output(args, cwd=None, timeout=_GIT_QUERY_TIMEOUT_SECONDS):
   try:
     proc = subprocess.run(
         ["git", *args],

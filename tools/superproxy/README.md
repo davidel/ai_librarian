@@ -17,8 +17,11 @@ OPENROUTER_API_KEY=... SERPER_API_KEY=... python3 -m superproxy
 
 Binds to 127.0.0.1:9400 by default. `SUPERPROXY_BIND`,
 `SUPERPROXY_PORT`, `SUPERPROXY_LOG_LEVEL` and `SUPERPROXY_LOG_FILE`
-override that. A provider without its key is disabled at startup with
-a warning and 404s when called; the other handlers keep working.
+override that. `SUPERPROXY_CONNECT_TIMEOUT_S` and
+`SUPERPROXY_READ_TIMEOUT_S` retune the per-handler upstream timeouts
+(connect/pool and read/write) without code changes. A provider
+without its key is disabled at startup with a warning and 404s when
+called; the other handlers keep working.
 
 ## Routes
 
