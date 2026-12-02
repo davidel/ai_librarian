@@ -103,6 +103,64 @@ class OpenAITransport(LLMTransport):
     """The underlying SDK client (read-only, for diagnostics/tests)."""
     return self._client
 
+  def chat(self,
+           prompt,
+           system=None,
+           temperature=None,
+           max_tokens=None,
+           json_mode=False):
+    messages = []
+    if system:
+      messages.append({"role": "system", "content": system})
+    messages.append({"role": "user", "content": prompt})
+    kwargs = {}
+    if temperature is not None:
+      kwargs["temperature"] = temperature
+    if max_tokens is not None:
+      kwargs["max_tokens"] = max_tokens
+    if json_mode:
+      kwargs["response_format"] = {"type": "json_object"}
+    try:
+      response = self._client.chat.completions.create(model=self._model,
+                                                      messages=messages,
+                                                      **kwargs)
+    except Exception as exc:  # openai emits many exception types
+      raise TransportError(str(exc)) from exc
+    return (response.choices[0].message.content or "")
+
+  def chat_with_tools(self, messages, tools, temperature=None, max_tokens=None):
+    kwargs = {}
+    if temperature is not None:
+      kwargs["temperature"] = temperature
+    if max_tokens is not None:
+      kwargs["max_tokens"] = max_tokens
+    try:
+      response = self._client.chat.completions.create(model=self._model,
+                                                      messages=messages,
+                                                      tools=tools,
+                                                      **kwargs)
+    except Exception as exc:  # openai emits many exception types
+      raise TransportError(str(exc)) from exc
+    message = response.choices[0].message
+    calls = []
+    for call in (message.tool_calls or []):
+      calls.append({
+          "id": call.id,
+          "name": call.function.name,
+          "arguments": call.function.arguments or "",
+      })
+    return {"content": message.content, "tool_calls": calls}
+
+  def embed(self, text):
+    kwargs = {}
+    if self._dimensions is not None:
+      kwargs["dimensions"] = self._dimensions
+    try:
+      response = self._client.embeddings.create(model=self._model, input=text, **kwargs)
+    except Exception as exc:
+      raise TransportError(str(exc)) from exc
+    return list(response.data[0].embedding)
+
 
 class AzureOpenAITransport(OpenAITransport):
   """Transport for classic Azure OpenAI endpoints.
