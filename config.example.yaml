@@ -41,8 +41,9 @@ llm:
     requests_per_minute: 60.0
     max_concurrency: 4
     timeout_s: 180.0
-    embedding:
-      dimension: 768
+    # Embeddings share the chat model by default (768 dims). To use a
+    # dedicated embedder, add an `embedding:` block here — it must
+    # name `model` (e.g. `model: "nomic-embed-text"`).
 
   query_llm:
     # Query serving: latency-tuned; a fast local model is usually enough.
@@ -53,8 +54,6 @@ llm:
     requests_per_minute: 120.0
     max_concurrency: 8
     timeout_s: 60.0
-    embedding:
-      dimension: 768
 
 # Query serving: recall width per channel before fusion, rerank prompt
 # pool, and the default result count of search_library (CLI --limit and
