@@ -187,10 +187,10 @@ def test_default_upstream_timeouts_use_handler_pair(monkeypatch):
 
 
 def test_bad_timeout_env_fails_the_relay_loudly(monkeypatch):
-  for bad, value in (("SUPERPROXY_CONNECT_TIMEOUT_S", "soon"),
-                     ("SUPERPROXY_CONNECT_TIMEOUT_S", "0"),
-                     ("SUPERPROXY_READ_TIMEOUT_S", "-3"),
-                     ("SUPERPROXY_READ_TIMEOUT_S", "fast")):
+  for bad, value in (("SUPERPROXY_CONNECT_TIMEOUT_S",
+                      "soon"), ("SUPERPROXY_CONNECT_TIMEOUT_S", "0"),
+                     ("SUPERPROXY_READ_TIMEOUT_S", "-3"), ("SUPERPROXY_READ_TIMEOUT_S",
+                                                           "fast")):
     app, _ = _mk_app(monkeypatch,
                      _key_echo_factory,
                      SERPER_API_KEY="sk-test",
