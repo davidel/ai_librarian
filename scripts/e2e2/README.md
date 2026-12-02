@@ -13,9 +13,9 @@ new-pipeline experiments run before anything graduates into unit tests.
   shapes (`BatchTask`, `HttpClient`). Ships **without** `.git` (a
   nested repo cannot be committed); create it once:
   `cd demo_repo && git init && git add -A && git commit -m fixture`
-- `config.example.yaml` — lane-split rig config; copy to `config.yaml`
-  and adjust upstreams/paths. Local outputs go to `build/` (gitignored).
-- `ollama_shim.py` — the F1 lane-splitter (see below).
+- `config.example.yaml` — two-lane rig config (chat + explicit
+  embedding lane); copy to `config.yaml` and adjust upstreams/paths.
+  Local outputs go to `build/` (gitignored).
 - `score_queries.py` — query-phase acceptance: fires 15 golden
   natural-language queries through the CLI's own wiring and gates at
   80% recall of the expected symbol in top-5.
@@ -23,25 +23,30 @@ new-pipeline experiments run before anything graduates into unit tests.
   deferred, kv records) for any index DB.
 - `build/` — local artifacts (index DB, query reports); not committed.
 
-## Why the shim exists (F1)
+## The embedding lane (F1)
 
-A profile has a single `base_url`/model stack that the gateway shares
-between chat and embeddings, but the experiment needs chat on
-superproxy `/openrouter` (free-tier models, key injected server-side)
-and embeddings on a local Ollama fork (`nomic-embed-text`, 768-dim, a
-separate native `/api/embed` endpoint with a different response shape).
-`ollama_shim.py` is one OpenAI-compatible endpoint at
-`127.0.0.1:18622/v1` that splits the lanes and enforces the free-tier
-global ceiling. Its parameterized form:
+A profile's `embedding:` block routes the embed lane explicitly: its
+own model (plus optional comma `stack` — replicas of that one model on
+different endpoints; mixed models are rejected at load), `base_url`,
+`api_key`, `requests_per_minute`, `timeout_s`, `dimensions`
+(Matryoshka-style API truncation, where supported — it becomes the
+store width) and `client: openai|azure` (+ `api_version` for classic
+Azure endpoints; Azure's `/openai/v1/` endpoint works with plain
+`openai`), resolved against the `[providers.*]` registry exactly like
+chat entries. The gateway builds
+the lane from `embedding_stack`, gives it its own rate limiter, and
+rotates within the lane on transport failures — the chat stack is
+untouched by embed failures. Omitting the whole block shares the chat
+model and stack (legacy behavior).
 
-    python3 scripts/e2e2/ollama_shim.py \
-        --chat-upstream http://172.17.0.1:9400/openrouter \
-        --embed-upstream http://172.17.0.1:35503 --embed-model nomic-embed-text \
-        --listen 127.0.0.1:18622 --rpm 40
+This replaces `ollama_shim.py`, which existed only because a profile
+could not name a different embedding model (F1). With native per-lane
+routing the shim had no reason to exist and is deleted.
 
-Removal is tracked in `docs/EMBEDDING_REVISION.md` ("A-side note"):
-either per-lane embedding config ships natively, or the second upstream
-is deleted in favor of a local embedder.
+Embedding model changes change the vector width (`nomic-embed-text`
+768-dim -> `nemotron-3.5-embed-1b` 2048-dim): delete `build/index.db`
+and reindex. `indexer/pipeline.py` probes the live dimension at
+startup and fails fast on mismatch.
 
 ## Runbook
 
@@ -54,18 +59,16 @@ root-relative). The rig lives in `scripts/e2e2/`.
     # 1) copy and adjust the rig config
     cp scripts/e2e2/config.example.yaml scripts/e2e2/config.yaml
 
-    # 2) start the lane shim (and have superproxy + Ollama reachable)
-    python3 scripts/e2e2/ollama_shim.py &
-
-    # 3) index the fixture
+    # 2) index the fixture (superproxy must be reachable). After an
+    #    embedding model/dimension change: rm build/index.db first.
     python3 -m ai_librarian.cli --config-file scripts/e2e2/config.yaml \
         index scripts/e2e2/demo_repo
 
-    # 4) acceptance: >= 80% of golden queries must recall their symbol
+    # 3) acceptance: >= 80% of golden queries must recall their symbol
     python3 scripts/e2e2/score_queries.py --config scripts/e2e2/config.yaml \
         --json-out scripts/e2e2/build/query_results.json
 
-    # 5) optional: eyeball the store
+    # 4) optional: eyeball the store
     python3 scripts/e2e2/inspect_store.py --db scripts/e2e2/build/index.db
 
 ## Recorded baselines

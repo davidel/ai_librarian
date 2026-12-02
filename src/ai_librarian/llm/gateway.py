@@ -15,7 +15,11 @@ import time
 
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
-from ai_librarian.llm.transport import OpenAITransport, TransportError
+from ai_librarian.llm.transport import (
+    AzureOpenAITransport,
+    OpenAITransport,
+    TransportError,
+)
 
 __all__ = [
     "GatewayError",
@@ -59,6 +63,27 @@ def _is_transport_error(exc):
   return isinstance(exc, TransportError)
 
 
+def _build_transport(entry, dimensions=None):
+  """Build the production transport for one resolved stack entry.
+
+  The entry's `client` flavor selects the transport class; everything
+  else (base_url/model/key/timeout/rpm) is entry data. `dimensions` is
+  the embeddings request width and only applies to the embedding lane.
+  """
+  kwargs = {
+      "base_url": entry.base_url,
+      "model": entry.model,
+      "api_key": entry.api_key,
+      "timeout_s": entry.timeout_s,
+      "requests_per_minute": entry.requests_per_minute,
+  }
+  if entry.client == "azure":
+    return AzureOpenAITransport(api_version=entry.api_version,
+                                dimensions=dimensions,
+                                **kwargs)
+  return OpenAITransport(dimensions=dimensions, **kwargs)
+
+
 class _StackEntry:
   """Runtime state for one resolved model stack entry."""
 
@@ -83,6 +108,7 @@ class LLMGateway:
   def __init__(self,
                profile,
                transports=None,
+               embed_transports=None,
                cool_off_s=None,
                retry_min_wait_s=None,
                retry_max_wait_s=None):
@@ -95,15 +121,7 @@ class LLMGateway:
     self._lock = threading.Lock()
     self._concurrency = threading.Semaphore(max(1, profile.max_concurrency))
     if transports is None:
-      transports = [
-          OpenAITransport(
-              base_url=entry.base_url,
-              model=entry.model,
-              api_key=entry.api_key,
-              timeout_s=entry.timeout_s,
-              requests_per_minute=entry.requests_per_minute,
-          ) for entry in profile.stack
-      ]
+      transports = [_build_transport(entry) for entry in profile.stack]
     if len(transports) != len(profile.stack):
       raise GatewayError(
           f"Transports ({len(transports)}) must match stack entries ({len(profile.stack)})"
@@ -112,22 +130,53 @@ class LLMGateway:
         _StackEntry(profile, entry, transport)
         for entry, transport in zip(profile.stack, transports, strict=False)
     ]
+    lane_entries = list(profile.embedding_stack or [])
+    if embed_transports is not None and not lane_entries:
+      raise GatewayError(
+          "embed_transports provided but the profile has no embedding lane")
+    self._embed_entries = None
+    if lane_entries:
+      if embed_transports is None:
+        embed_transports = [
+            # Store width is a single profile-level constant, so
+            # Matryoshka-style truncation rides on the lane, not
+            # per entry.
+            _build_transport(entry, dimensions=profile.embedding.get("dimensions"))
+            for entry in lane_entries
+        ]
+      if len(embed_transports) != len(lane_entries):
+        raise GatewayError(
+            f"Embed transports ({len(embed_transports)}) must match embedding"
+            f" stack entries ({len(lane_entries)})")
+      # Lane entries carry their own rpm/timeout/base_url/key, so the
+      # shared _StackEntry state (limiter + cool-off) works as-is.
+      self._embed_entries = [
+          _StackEntry(profile, entry, transport)
+          for entry, transport in zip(lane_entries, embed_transports, strict=False)
+      ]
 
   # ------------------------------------------------------------- helpers ---
   def _pick_entry(self, start_index):
     """Return the first usable (not cooling-off) entry index, or None."""
+    return self._pick_from(self._entries, start_index)
+
+  def _pick_from(self, entries, start_index):
+    """Return the first usable (not cooling-off) entry index, or None."""
     now = time.monotonic()
     with self._lock:
-      for offset in range(len(self._entries)):
-        idx = (start_index + offset) % len(self._entries)
-        candidate = self._entries[idx]
+      for offset in range(len(entries)):
+        idx = (start_index + offset) % len(entries)
+        candidate = entries[idx]
         if candidate.cool_off_until <= now:
           return idx
     return None
 
   def _cool_off(self, index):
+    self._cool_off_entry(self._entries[index])
+
+  def _cool_off_entry(self, entry):
     with self._lock:
-      self._entries[index].cool_off_until = time.monotonic() + self._cool_off_s
+      entry.cool_off_until = time.monotonic() + self._cool_off_s
 
   def _chat_once(self, index, prompt, system, temperature, max_tokens, json_mode):
     entry = self._entries[index]
@@ -171,6 +220,26 @@ class LLMGateway:
     )
     def _call():
       return self._chat_once(index, prompt, system, temperature, max_tokens, json_mode)
+
+    return _call()
+
+  def _embed_once(self, entry, text):
+    entry.rate_limiter.acquire()
+    with self._concurrency:
+      return entry.transport.embed(text)
+
+  def _embed_with_retries(self, entry, text):
+
+    @retry(
+        retry=retry_if_exception(_is_transport_error),
+        wait=wait_exponential(multiplier=self._retry_min_wait_s,
+                              min=self._retry_min_wait_s,
+                              max=self._retry_max_wait_s),
+        stop=stop_after_attempt(3),
+        reraise=True,
+    )
+    def _call():
+      return self._embed_once(entry, text)
 
     return _call()
 
@@ -332,23 +401,29 @@ class LLMGateway:
     }
 
   def embed(self, text):
-    """Embed via the first usable stack entry (rotation + cool-off)."""
+    """Embed via the explicit embedding lane when configured.
+
+    With no `embedding:` block the lane is the chat stack itself
+    (legacy shared-model behavior). With a lane, `embedding_stack`
+    entries carry their own model/base_url/key/rpm, and transport
+    failures cool that lane entry off and rotate within the lane —
+    the chat stack is untouched by embed failures.
+    """
+    entries = self._embed_entries or self._entries
+    label = ("embedding lane" if self._embed_entries is not None else "model stack")
     last_error = None
-    for start in range(len(self._entries)):
-      index = self._pick_entry(start)
+    for start in range(len(entries)):
+      index = self._pick_from(entries, start)
       if index is None:
         continue
-      entry = self._entries[index]
+      entry = entries[index]
       try:
-        entry.rate_limiter.acquire()
-        with self._concurrency:
-          return entry.transport.embed(text)
+        return self._embed_with_retries(entry, text)
       except TransportError as exc:
         last_error = exc
-        self._cool_off(index)
+        self._cool_off_entry(entry)
     raise GatewayError(
-        f"All model stack entries failed for profile {self._profile.name!r}: {last_error}"
-    )
+        f"All {label} entries failed for profile {self._profile.name!r}: {last_error}")
 
   @property
   def profile(self):

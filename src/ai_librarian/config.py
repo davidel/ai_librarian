@@ -47,6 +47,9 @@ PROFILE_FIELDS = (
     "max_concurrency",
     "timeout_s",
     "embedding",
+    "embedding_stack",
+    "client",
+    "api_version",
 )
 PROVIDER_FIELDS = ("base_url", "api_key_env", "requests_per_minute", "timeout_s")
 TOP_LEVEL_FIELDS = (
@@ -201,7 +204,8 @@ class LlmProfile:
                requests_per_minute=None,
                max_concurrency=None,
                timeout_s=None,
-               embedding=None):
+               embedding=None,
+               embedding_stack=None):
     self.name = name
     self.model = _require("model", _as_str(model, "model"))
     self.stack = list(stack)
@@ -219,6 +223,12 @@ class LlmProfile:
     self.timeout_s = (DEFAULT_TIMEOUT_S if timeout_s is None else _as_float(
         timeout_s, "timeout_s"))
     self.embedding = dict(embedding or {})
+    self.embedding_stack = list(embedding_stack or [])
+
+  @property
+  def embedding_model(self):
+    """Primary embed-lane model, or None when the chat model is shared."""
+    return self.embedding_stack[0].model if self.embedding_stack else None
 
   @property
   def embedding_dimension(self):
@@ -238,11 +248,21 @@ class LlmProfile:
         "max_concurrency": self.max_concurrency,
         "timeout_s": self.timeout_s,
         "embedding": dict(self.embedding),
+        "embedding_stack": [dict(entry._asdict()) for entry in self.embedding_stack],
     }
 
   def redacted_dict(self):
     raw = self.to_dict()
     raw["api_key"] = "***" if raw["api_key"] else None
+    raw["embedding"] = dict(raw["embedding"])
+    raw["embedding_stack"] = [
+        dict(entry, api_key="***" if entry["api_key"] else None)
+        for entry in raw["embedding_stack"]
+    ]
+    raw["stack"] = [
+        dict(entry, api_key="***" if entry["api_key"] else None)
+        for entry in raw["stack"]
+    ]
     return raw
 
 
@@ -256,6 +276,8 @@ ModelStackEntryBase = namedtuple(
         "api_key",
         "requests_per_minute",
         "timeout_s",
+        "client",
+        "api_version",
     ],
 )
 
@@ -359,6 +381,111 @@ def _parse_stack(raw_value, name, providers):
           " strings must not contain a provider prefix")
     entries.append({"raw": part, "provider": None, "model": part})
   return entries
+
+
+EMBEDDING_LANE_FIELDS = (
+    "model",
+    "stack",
+    "base_url",
+    "api_key",
+    "requests_per_minute",
+    "timeout_s",
+    "dimension",
+    "dimensions",
+    "client",
+    "api_version",
+)
+
+
+def _resolve_embedding_lane(profile_raw, name, providers, profile_rpm, profile_timeout,
+                            environ):
+  """Resolve a profile's `embedding:` lane into stack-entry dicts, or None.
+
+  The lane is explicit: an omitted block means "share the chat model
+  and stack" (legacy behavior), but a present block must name `model`
+  and rejects unknown keys. The optional comma-separated `stack`
+  extends the primary model the same way the chat `model` string does.
+  Lane base_url/api_key/rpm/timeout default to the profile values (and
+  only then to the global defaults), and `provider:`-prefixed elements
+  overlay the `[providers.*]` registry entry exactly like chat entries
+  do — including taking their api key solely from `api_key_env`.
+  """
+  lane = profile_raw.get("embedding")
+  if lane is None:
+    return None
+  if not isinstance(lane, dict):
+    raise ConfigError(f"The llm.{name}.embedding must be a table")
+  unknown = set(lane) - set(EMBEDDING_LANE_FIELDS)
+  if unknown:
+    raise ConfigError(f"Unknown llm.{name}.embedding fields: {sorted(unknown)!r}"
+                      f" (allowed: {list(EMBEDDING_LANE_FIELDS)!r})")
+  if lane.get("model") in (None, ""):
+    raise ConfigError(
+        f"llm.{name}.embedding.model is required when an embedding block is"
+        " present (omit the whole block to share the chat model)")
+  lane_rpm = (profile_rpm if lane.get("requests_per_minute") is None else _as_float(
+      lane["requests_per_minute"], f"llm.{name}.embedding.requests_per_minute"))
+  lane_timeout = (profile_timeout if lane.get("timeout_s") is None else _as_float(
+      lane["timeout_s"], f"llm.{name}.embedding.timeout_s"))
+  if lane.get("dimension") is not None:
+    _as_int(lane["dimension"], f"llm.{name}.embedding.dimension")
+  lane_dimensions = (None if lane.get("dimensions") is None else _as_int(
+      lane["dimensions"], f"llm.{name}.embedding.dimensions"))
+  if lane_dimensions is not None and lane.get("dimension") is not None:
+    if _as_int(lane["dimension"], "dimension") != lane_dimensions:
+      raise ConfigError(
+          f"llm.{name}.embedding.dimension ({lane['dimension']}) must equal"
+          f" llm.{name}.embedding.dimensions ({lane_dimensions}) when both are"
+          " set")
+  elif lane_dimensions is not None:
+    lane["dimension"] = lane_dimensions
+  elif lane.get("dimension") is not None:
+    lane["dimensions"] = _as_int(lane["dimension"], "dimension")
+  client = lane.get("client") or profile_raw.get("client") or "openai"
+  if client not in ("openai", "azure"):
+    raise ConfigError(f"llm.{name}.embedding.client must be 'openai' or 'azure', got"
+                      f" {client!r}")
+  api_version = (lane.get("api_version") or profile_raw.get("api_version"))
+  model_text = _as_str(lane["model"], f"llm.{name}.embedding.model")
+  stack_text = (None if lane.get("stack") in (None, "") else _as_str(
+      lane["stack"], f"llm.{name}.embedding.stack"))
+  combined = model_text if stack_text is None else f"{model_text},{stack_text}"
+  stack = _parse_stack(combined, f"llm.{name}.embedding.model", providers)
+  model_slugs = {meta["model"] for meta in stack}
+  if len(model_slugs) > 1:
+    raise ConfigError(
+        f"llm.{name}.embedding entries must all name the same model (got"
+        f" {sorted(model_slugs)!r}): embedding models cannot be rotated like"
+        " chat models — vectors from different models live in different"
+        " spaces and comparing them is meaningless; use the comma stack for"
+        " failover replicas of one model on different endpoints")
+  lane_base_url = lane.get("base_url")
+  lane_api_key = lane.get("api_key")
+  for meta in stack:
+    provider = providers.get(meta["provider"])
+    if provider is None:
+      # Bare model: lane value, then profile value, then global default.
+      meta["base_url"] = (lane_base_url if lane_base_url is not None else
+                          profile_raw.get("base_url", DEFAULT_BASE_URL))
+      meta["api_key"] = (lane_api_key
+                         if lane_api_key is not None else profile_raw.get("api_key"))
+      meta["requests_per_minute"] = lane_rpm
+      meta["timeout_s"] = lane_timeout
+      meta["client"] = client
+      meta["api_version"] = api_version
+    else:
+      # Provider-prefixed model: the registry entry owns the endpoint
+      # and the key (same rule as chat entries).
+      meta["base_url"] = provider.base_url
+      meta["api_key"] = _env_api_key(provider.api_key_env, environ)
+      meta["requests_per_minute"] = (provider.requests_per_minute
+                                     if provider.requests_per_minute is not None else
+                                     lane_rpm)
+      meta["timeout_s"] = (provider.timeout_s
+                           if provider.timeout_s is not None else lane_timeout)
+      meta["client"] = client
+      meta["api_version"] = api_version
+  return stack
 
 
 def _load_provider_registry(raw_providers):
@@ -471,10 +598,29 @@ def _validate_known_keys(raw):
       raise ConfigError(
           f"Unknown llm.{profile_name} fields: {sorted(unknown)!r} (allowed: {list(PROFILE_FIELDS)!r})"
       )
+    embedding_raw = profile_raw.get("embedding")
+    if embedding_raw is not None:
+      if not isinstance(embedding_raw, dict):
+        raise ConfigError(f"The llm.{profile_name}.embedding must be a table")
+      unknown_lane = set(embedding_raw) - set(EMBEDDING_LANE_FIELDS)
+      if unknown_lane:
+        raise ConfigError(
+            f"Unknown llm.{profile_name}.embedding fields: {sorted(unknown_lane)!r}"
+            f" (allowed: {list(EMBEDDING_LANE_FIELDS)!r})")
+
+
+def _client_flavor(raw, name):
+  """Profile-level transport flavor ('openai' | 'azure'), lane-overridable."""
+  client = raw.get("client") or "openai"
+  if client not in ("openai", "azure"):
+    raise ConfigError(f"llm.{name}.client must be 'openai' or 'azure', got {client!r}")
+  return client
 
 
 def _materialize_profile(name, raw, providers, environ):
   entries_meta = _parse_stack(raw.get("model"), f"llm.{name}.model", providers)
+  profile_client = _client_flavor(raw, name)
+  profile_api_version = raw.get("api_version")
   profile_rpm = (DEFAULT_REQUESTS_PER_MINUTE
                  if raw.get("requests_per_minute") is None else _as_float(
                      raw["requests_per_minute"], f"llm.{name}.requests_per_minute"))
@@ -499,6 +645,8 @@ def _materialize_profile(name, raw, providers, environ):
               api_key=_env_api_key(provider.api_key_env, environ),
               requests_per_minute=entry_rpm,
               timeout_s=entry_timeout,
+              client=profile_client,
+              api_version=profile_api_version,
           ))
     else:
       stack.append(
@@ -510,6 +658,8 @@ def _materialize_profile(name, raw, providers, environ):
               api_key=raw.get("api_key"),
               requests_per_minute=profile_rpm,
               timeout_s=profile_timeout,
+              client=profile_client,
+              api_version=profile_api_version,
           ))
   return LlmProfile(
       name=name,
@@ -524,7 +674,21 @@ def _materialize_profile(name, raw, providers, environ):
                        if raw.get("max_concurrency") is None else _as_int(
                            raw["max_concurrency"], f"llm.{name}.max_concurrency")),
       timeout_s=profile_timeout,
-      embedding=raw.get("embedding"),
+      embedding=raw.get("embedding") or {},
+      embedding_stack=[
+          ModelStackEntry(
+              raw=meta["raw"],
+              provider=meta["provider"],
+              model=meta["model"],
+              base_url=meta["base_url"],
+              api_key=meta["api_key"],
+              requests_per_minute=meta["requests_per_minute"],
+              timeout_s=meta["timeout_s"],
+              client=meta["client"],
+              api_version=meta["api_version"],
+          ) for meta in (_resolve_embedding_lane(raw, name, providers, profile_rpm,
+                                                 profile_timeout, environ) or [])
+      ],
   )
 
 

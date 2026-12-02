@@ -16,6 +16,7 @@ __all__ = [
     "TransportError",
     "LLMTransport",
     "OpenAITransport",
+    "AzureOpenAITransport",
     "FakeLLM",
 ]
 
@@ -68,21 +69,26 @@ class OpenAITransport(LLMTransport):
                api_key=None,
                timeout_s=None,
                requests_per_minute=None,
+               dimensions=None,
                client=None):
     self._base_url = base_url
     self._model = model
     self._api_key = api_key
     self._timeout_s = timeout_s
+    self._dimensions = dimensions
     self._client = client
     if client is None:
-      import openai
+      self._client = self._build_client(base_url, api_key)
 
-      self._client = openai.OpenAI(
-          base_url=base_url,
-          api_key=api_key or "not-needed",
-          timeout=timeout_s,
-          max_retries=0,  # retries live in the gateway, not the client
-      )
+  def _build_client(self, base_url, api_key):
+    import openai
+
+    return openai.OpenAI(
+        base_url=base_url,
+        api_key=api_key or "not-needed",
+        timeout=self._timeout_s,
+        max_retries=0,  # retries live in the gateway, not the client
+    )
 
   @property
   def model(self):
@@ -91,6 +97,57 @@ class OpenAITransport(LLMTransport):
   @property
   def base_url(self):
     return self._base_url
+
+  @property
+  def client(self):
+    """The underlying SDK client (read-only, for diagnostics/tests)."""
+    return self._client
+
+
+class AzureOpenAITransport(OpenAITransport):
+  """Transport for classic Azure OpenAI endpoints.
+
+  The chat/embeddings wire surface is identical to OpenAI-compat; only
+  client construction differs (api-key header, `api_version`, and the
+  deployment name passed as the `model`). The gateway/rotation/lane
+  machinery is reused unchanged. Azure's v1 API
+  (`https://<resource>.openai.azure.com/openai/v1/`) needs none of
+  this — plain `OpenAITransport` with that base_url works.
+  """
+
+  def __init__(self,
+               base_url,
+               model,
+               api_version=None,
+               api_key=None,
+               timeout_s=None,
+               requests_per_minute=None,
+               dimensions=None,
+               client=None):
+    self._api_version = api_version
+    super().__init__(base_url,
+                     model,
+                     api_key=api_key,
+                     timeout_s=timeout_s,
+                     requests_per_minute=requests_per_minute,
+                     dimensions=dimensions,
+                     client=client)
+
+  def _build_client(self, base_url, api_key):
+    import openai
+
+    kwargs = {
+        "base_url": base_url,
+        "api_version": self._api_version,
+        "timeout": self._timeout_s,
+        "max_retries": 0,  # retries live in the gateway, not the client
+    }
+    if api_key is not None:
+      # An explicit key must not shadow the AZURE_OPENAI_API_KEY /
+      # AZURE_OPENAI_AD_TOKEN env fallbacks (explicit beats env in the
+      # SDK's credential resolution).
+      kwargs["api_key"] = api_key
+    return openai.AzureOpenAI(**kwargs)
 
   def chat(self,
            prompt,
@@ -141,8 +198,14 @@ class OpenAITransport(LLMTransport):
     return {"content": message.content, "tool_calls": calls}
 
   def embed(self, text):
+    kwargs = {"model": self._model, "input": text}
+    # Optional Matryoshka-style truncation: some models return fewer
+    # dimensions when asked (e.g. 2048-dim model serving 1024-wide
+    # vectors). None means "whatever the model defaults to".
+    if self._dimensions is not None:
+      kwargs["dimensions"] = self._dimensions
     try:
-      response = self._client.embeddings.create(model=self._model, input=text)
+      response = self._client.embeddings.create(**kwargs)
     except Exception as exc:
       raise TransportError(str(exc)) from exc
     return list(response.data[0].embedding)
