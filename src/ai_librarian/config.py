@@ -30,7 +30,6 @@ __all__ = [
 
 DEFAULT_BASE_URL = "http://localhost:11434/v1"
 DEFAULT_MODEL = "llama3.1:8b"
-DEFAULT_REQUESTS_PER_MINUTE = 60.0
 DEFAULT_MAX_CONCURRENCY = 4
 DEFAULT_TIMEOUT_S = 120.0
 DEFAULT_EMBEDDING_DIMENSION = 768
@@ -215,9 +214,10 @@ class LlmProfile:
         temperature, "temperature"))
     self.max_tokens = (None if max_tokens is None else _as_int(
         max_tokens, "max_tokens"))
-    self.requests_per_minute = (DEFAULT_REQUESTS_PER_MINUTE
-                                if requests_per_minute is None else _as_float(
-                                    requests_per_minute, "requests_per_minute"))
+    # None = unlimited: the profile is unthrottled unless the config
+    # names a rate explicitly.
+    self.requests_per_minute = (None if requests_per_minute is None else _as_float(
+        requests_per_minute, "requests_per_minute"))
     self.max_concurrency = (DEFAULT_MAX_CONCURRENCY if max_concurrency is None else
                             _as_int(max_concurrency, "max_concurrency"))
     self.timeout_s = (DEFAULT_TIMEOUT_S if timeout_s is None else _as_float(
@@ -621,9 +621,8 @@ def _materialize_profile(name, raw, providers, environ):
   entries_meta = _parse_stack(raw.get("model"), f"llm.{name}.model", providers)
   profile_client = _client_flavor(raw, name)
   profile_api_version = raw.get("api_version")
-  profile_rpm = (DEFAULT_REQUESTS_PER_MINUTE
-                 if raw.get("requests_per_minute") is None else _as_float(
-                     raw["requests_per_minute"], f"llm.{name}.requests_per_minute"))
+  profile_rpm = (None if raw.get("requests_per_minute") is None else _as_float(
+      raw["requests_per_minute"], f"llm.{name}.requests_per_minute"))
   profile_timeout = (DEFAULT_TIMEOUT_S if raw.get("timeout_s") is None else _as_float(
       raw["timeout_s"], f"llm.{name}.timeout_s"))
   stack = []

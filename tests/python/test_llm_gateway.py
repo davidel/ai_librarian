@@ -140,6 +140,26 @@ def test_rate_limiter_spacing():
   assert elapsed >= 0.02  # at least 2 * 10ms
   unlimited = RateLimiter(requests_per_minute=0)
   assert unlimited._min_interval == 0.0
+  by_none = RateLimiter(requests_per_minute=None)
+  assert by_none._min_interval == 0.0
+  started = time.monotonic()
+  for _ in range(5):
+    by_none.acquire()
+  assert time.monotonic() - started < 0.5
+
+
+def test_rate_limiter_none_never_sleeps(monkeypatch):
+  import time as time_mod
+
+  from ai_librarian.llm import gateway
+
+  def _explode(_seconds):
+    raise AssertionError("unlimited limiter must not sleep")
+
+  monkeypatch.setattr(time_mod, "sleep", _explode)
+  limiter = gateway.RateLimiter(requests_per_minute=None)
+  for _ in range(5):
+    limiter.acquire()
 
 
 def test_fake_llm_deterministic_embeddings():

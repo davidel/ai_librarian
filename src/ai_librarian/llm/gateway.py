@@ -38,7 +38,14 @@ class GatewayError(RuntimeError):
 
 
 class RateLimiter:
-  """Thread-safe minimum-interval limiter (`requests_per_minute`)."""
+  """Thread-safe minimum-interval limiter (`requests_per_minute`).
+
+  `requests_per_minute=None` (or <= 0) means unlimited: `acquire()`
+  never sleeps. Otherwise each call is assigned the next 60/rpm slot
+  reservation, so the average rate is honored even with bursts, and
+  the sleep happens under the lock — waiters cannot wake simultaneously
+  and hammer the endpoint together.
+  """
 
   def __init__(self, requests_per_minute):
     self._min_interval = (0.0 if not requests_per_minute or requests_per_minute <= 0
@@ -49,14 +56,14 @@ class RateLimiter:
   def acquire(self):
     if self._min_interval <= 0.0:
       return
-    while True:
-      with self._lock:
+    with self._lock:
+      while True:
         now = time.monotonic()
         wait_for = self._next_slot - now
         if wait_for <= 0.0:
           self._next_slot = max(now, self._next_slot) + self._min_interval
           return
-      time.sleep(wait_for)
+        time.sleep(wait_for)
 
 
 def _is_transport_error(exc):
@@ -84,14 +91,23 @@ def _build_transport(entry, dimensions=None):
   return OpenAITransport(dimensions=dimensions, **kwargs)
 
 
+def _resolve_rpm(entry, profile):
+  """Effective rate limit for one entry: entry-level, then profile.
+
+  Both default to None — throttling is opt-in; None means unlimited.
+  """
+  if entry.requests_per_minute is not None:
+    return entry.requests_per_minute
+  return profile.requests_per_minute
+
+
 class _StackEntry:
   """Runtime state for one resolved model stack entry."""
 
   def __init__(self, profile, entry, transport):
     self.entry = entry
     self.transport = transport
-    self.rate_limiter = RateLimiter(entry.requests_per_minute or
-                                    profile.requests_per_minute)
+    self.rate_limiter = RateLimiter(_resolve_rpm(entry, profile))
     self.cool_off_until = 0.0
 
 
