@@ -351,16 +351,33 @@ class CppAdapter(LanguageAdapter):
         self._walk(child.child_by_field_name("body"), source, file_path,
                    f"{namespace}{name}::", out)
       elif child.type == "function_definition":
-        out.append(self._function_symbol(child, source, file_path, namespace))
+        symbol = self._function_symbol(child, source, file_path, namespace)
+        if symbol is not None:
+          out.append(symbol)
       elif child.type == "template_declaration":
         # Primary template only: specializations are separate
         # declarations with the same name and would explode the symbol
         # count for no discovery value.
         for inner in child.named_children:
           if inner.type == "function_definition":
-            out.append(self._function_symbol(inner, source, file_path, namespace))
+            symbol = self._function_symbol(inner, source, file_path, namespace)
+            if symbol is not None:
+              out.append(symbol)
+          elif inner.type in ("class_specifier", "struct_specifier"):
+            # Template classes/structs: the primary template is a real
+            # discovery target (fmt/nlohmann style headers are mostly
+            # template classes). Specializations share the name and are
+            # disambiguated downstream like overloads.
+            self._class_symbol(inner, source, file_path, namespace, out)
       elif child.type in ("class_specifier", "struct_specifier"):
         self._class_symbol(child, source, file_path, namespace, out)
+      elif child.type in ("preproc_ifdef", "preproc_if", "preproc_else",
+                          "preproc_elif"):
+        # Include guards and conditional blocks wrap the real body of
+        # virtually every real-world header; descend without changing
+        # the namespace context (condition identifiers inside hit no
+        # branch and are ignored).
+        self._walk(child, source, file_path, namespace, out)
       # Free-function *declarations* (prototypes in headers) and pure
       # field declarations are recorded by _class_symbol; nothing to do
       # at this level.

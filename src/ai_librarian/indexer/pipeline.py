@@ -391,6 +391,10 @@ class IndexPipeline:
         "websearch_calls": self.websearch_calls,
         "websearch_findings": dict(self._websearch_findings),
         "deferred_symbols": self._deferred_count(),
+        # Parse-health signal: files that failed to parse OR parsed to
+        # zero symbols (tree-sitter ERROR nodes), so empty results can
+        # never be silently conflated with clean parses.
+        "parse_errors": dict(self.parse_errors),
     })
     _LOG.info("indexed %s: %s symbols, %s llm calls, %s fresh skips, "
               "%s deferred", self._package.package_id, stats["symbols"],
@@ -405,6 +409,7 @@ class IndexPipeline:
     """Parse every dispatchable file; errors skip with a warning."""
     results = {}
     parsed = 0
+    parse_errors = {}
     for rel, full in _walk_source_files(self._workspace):
       adapter_cls = get_adapter(rel)
       if adapter_cls is None:
@@ -415,8 +420,17 @@ class IndexPipeline:
         source_text = source_bytes.decode("utf-8", errors="replace")
         result = adapter_cls().extract_file(rel, source_text)
       except Exception as error:  # parse failure never kills the run
+        parse_errors[rel] = str(error)
         _LOG.warning("parse failed for %s: %s", rel, error)
         continue
+      if not result.symbols and result.module_imports is not None:
+        # A parsed-but-empty result on a non-trivial file is how
+        # tree-sitter ERROR nodes surface (the whole file devolves into
+        # one error node); never silently zero-symbol.
+        empty_note = ("parsed but produced no symbols (possible "
+                      "unparsable region); see parse_health")
+        parse_errors[rel] = empty_note
+        _LOG.warning("parse produced no symbols for %s: %s", rel, empty_note)
       results[rel] = result
       self._file_texts[rel] = source_text
       self._store.set(
@@ -426,6 +440,7 @@ class IndexPipeline:
                   "sha256:" + hashlib.sha256(source_bytes).hexdigest(),
           })
       parsed += 1
+    self.parse_errors = parse_errors
     _LOG.info("parsed %s files", parsed)
     return results
 
@@ -652,13 +667,21 @@ class IndexPipeline:
     """
     modules = set()
     for rel in parse_results:
-      if not rel.endswith(".py"):
-        continue
-      parts = rel[:-3].split("/")
-      if parts[-1] == "__init__":
-        parts = parts[:-1]
-      for depth in range(1, len(parts) + 1):
-        modules.add("/".join(parts[:depth]))
+      if rel.endswith(".py"):
+        parts = rel[:-3].split("/")
+        if parts[-1] == "__init__":
+          parts = parts[:-1]
+        for depth in range(1, len(parts) + 1):
+          modules.add("/".join(parts[:depth]))
+      else:
+        # C++/other source files: directories and header/source file
+        # names are the anchors quoted includes resolve against
+        # (``"detail/base.h"`` matches the dir prefix chain; flat
+        # sibling includes like fmt's ``"core.h"`` match the file
+        # name). Python layouts are unaffected.
+        parts = rel.split("/")
+        for depth in range(1, len(parts) + 1):
+          modules.add("/".join(parts[:depth]))
     # The package's own root name is importable from within it (a
     # sibling module may import ``<name>.other_module`` from a *flat*
     # layout where the workspace root IS the package).
@@ -672,14 +695,22 @@ class IndexPipeline:
 
   def _graph_stage(self, parse_results):
     graph = SymbolGraph()
+    # Overload collisions (same qualified_name, same bare id) must be
+    # split before graph build: downstream validation rejects
+    # duplicate ids with different content, and everything after
+    # this point (summaries, edges, persisted records) reads
+    # graph.symbols. The bare id survives on the primary overload,
+    # so statically resolved call edges stay correct.
+    #
+    # Disambiguation is package-wide, not per-file: C++ headers split
+    # one logical entity across files (declaration in x.h, definition
+    # in y.h share a qualified name), which per-file numbering would
+    # leave as duplicate ids. Python is unaffected — module-prefixed
+    # qualified names never collide across files.
+    all_symbols = []
     for result in parse_results.values():
-      # Overload collisions (same qualified_name, same bare id) must be
-      # split before graph build: downstream validation rejects
-      # duplicate ids with different content, and everything after
-      # this point (summaries, edges, persisted records) reads
-      # graph.symbols. The bare id survives on the primary overload,
-      # so statically resolved call edges stay correct.
-      graph.add_symbols(disambiguate_overloads(result.symbols))
+      all_symbols.extend(result.symbols)
+    graph.add_symbols(disambiguate_overloads(all_symbols))
     return graph
 
   # ------------------------------------------------------------------
