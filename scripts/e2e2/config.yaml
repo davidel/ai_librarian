@@ -1,0 +1,80 @@
+# E2E2 run config — direct two-lane OpenRouter experiment (no shim).
+# Copy to config.yaml (same folder) and adjust paths/upstreams before use.
+#
+# Topology (see README.md):
+#   chat  -> superproxy /openrouter/chat/completions
+#            (model slug passes through; the superproxy injects the
+#            provider key server-side; the comma stack is the gateway's
+#            rotation list)
+#   embed -> superproxy /openrouter/embeddings
+#            (explicit embedding lane: its own model, rpm and timeout;
+#            OpenRouter serves embeddings natively)
+# F1 is fixed natively: the profile's `embedding:` block routes the
+# embed lane to a different model on the same OpenAI-compatible
+# endpoint. Omitting the whole block shares the chat model instead.
+# No local api_key: the superproxy authenticates outbound. Talking to a
+# provider directly instead? Set `embedding.api_key` (or a
+# `providers.<name>.api_key_env`) — the transport sends it as a bearer
+# token. Any OpenAI-compatible embeddings endpoint works (OpenRouter,
+# Ollama /v1, vLLM, LM Studio, ...).
+providers:
+  superproxy:
+    base_url: "http://172.17.0.1:9400/openrouter"
+
+llm:
+  indexer_llm:
+    # Stack notes from the first OpenRouter run:
+    # nvidia/nemotron-3-ultra-550b-a55b:free dropped: >90s with no answer
+    # particle-ai/particle-1:free dropped: 429 upstream-congested
+    # super-vl first: ernie is chronically verbose (blurbs 1.0-1.9x the
+    # 300-char cap) and drops fields; super-vl had zero shape failures.
+    # Structured-output failures do NOT rotate the stack (only transport
+    # errors do), so order matters.
+    model: "nvidia/nemotron-3.5-super-vl:free"
+    base_url: "http://172.17.0.1:9400/openrouter"
+    timeout_s: 300
+    # super-vl burns up to ~800 reasoning tokens on even trivial JSON
+    # asks and 1500+ on summary/rerank-sized prompts before the payload
+    # starts; at a 1600 cap the payload alone never fits (finish_reason
+    # =length, empty content). ernie stops early, so one cap must fit
+    # both: measured super-vl summary usage is ~2450 tokens.
+    max_tokens: 4096
+    # Free-tier discipline: stay under the :free per-model ceilings.
+    # Chat and embed are different models, so each lane carries its own
+    # budget; the two lanes do not share one 40/min pool.
+    requests_per_minute: 40
+    # Explicit embedding lane (F1): a different model than chat, same
+    # superproxy route. dimension must match the store — changing the
+    # embed model changes the width and requires deleting
+    # build/index.db and reindexing.
+    embedding:
+      model: nvidia/nemotron-3.5-embed-1b:free
+      base_url: "http://172.17.0.1:9400/openrouter"
+      requests_per_minute: 40
+      timeout_s: 120
+      dimension: 2048
+      # Matryoshka-style truncation, if the model supports it: `dimensions`
+      # is the width requested from the API (e.g. a 2048-dim model serving
+      # 1024-wide vectors). It becomes the store width; if `dimension` is
+      # also set, both must agree. Unverified for this model.
+      # dimensions: 1024
+      # client: openai | azure   # azure = classic endpoint via
+      #                          # openai.AzureOpenAI (needs api_version
+      #                          # or OPENAI_API_VERSION); Azure's
+      #                          # /openai/v1/ works with plain openai
+      # api_version: "2024-02-01"
+
+# Local build artifacts; gitignored via .gitignore in this folder.
+index_store_uri: "sqlite:scripts/e2e2/build/index.db"
+
+source_lookup_paths:
+  - "scripts/e2e2"
+
+websearch:
+  backends: ["brightdata", "tavily", "serper", "duckduckgo"]
+  backend_urls:
+    brightdata: "http://172.17.0.1:9400/brightdata/request"
+    tavily: "http://172.17.0.1:9400/tavily/search"
+    serper: "http://172.17.0.1:9400/serper/search"
+  brightdata_zone: "serp_api_lite"
+  max_results: 5

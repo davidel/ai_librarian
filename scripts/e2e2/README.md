@@ -104,10 +104,15 @@ config/model changes; a single run is not a verdict. Per-query raw
 `build/score_supervl_limit5_run1.json` (14/15),
 `build/score_supervl_limit5_run2.json` (11/15).
 
-C++ fixture baselines: none recorded yet — first two
-`score_queries.py --lang cpp` runs land under
-`build/score_cpp_limit10_run{1,2}.json`; record the verdicts here
-once they exist (same two-run rule).
+C++ fixture baselines (first recorded run, 2026-12-02): 15/15 and
+15/15 at top-10 across two `score_queries.py --lang cpp` runs
+(run1/run2 JSONs were produced under the run's scratch build dir —
+`.chatty/scratch/e2e2_cpp/build/score_cpp_limit10_run{1,2}.json` —
+not the usual `build/`, since this verification round ran off-tree).
+Indexed with the post-max_tokens-escalation gateway and the 4096 cap:
+36 symbols, 36 LLM calls, 0 deferred, and — notably — zero
+"empty reply" corrective rounds, which is what killed the previous
+(live-fire) attempt at this fixture.
 
 Known misses and candidates for improvement are tracked in the
 embedding/pipeline discussion.
