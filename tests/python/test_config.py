@@ -523,6 +523,21 @@ def test_llm_round_budget_defaults_override_and_validation():
     load_config(environ={}, overrides={"llm": {"indexer_llm": {"nope": 1,},}})
 
 
+def test_indexer_knobs_defaults_override_and_validation():
+  config = load_config(environ={})
+  assert config.indexer == {"deferred_retry_rounds": 2, "max_workers": 4}
+  # Partial YAML override keeps the unset sibling at its default.
+  config = load_config(environ={}, overrides={"indexer": {"max_workers": 8,}})
+  assert config.indexer == {"deferred_retry_rounds": 2, "max_workers": 8}
+  # Unknown key names the allowed set; invalid values are loud.
+  with pytest.raises(ConfigError, match="allowed: .*deferred_retry_rounds"):
+    load_config(environ={}, overrides={"indexer": {"retry_rounds": 2}})
+  with pytest.raises(ConfigError, match="deferred_retry_rounds must be non-negative"):
+    load_config(environ={}, overrides={"indexer": {"deferred_retry_rounds": -1}})
+  with pytest.raises(ConfigError, match="max_workers must be a positive"):
+    load_config(environ={}, overrides={"indexer": {"max_workers": 0}})
+
+
 def test_query_knobs_defaults_override_and_validation():
   config = load_config(environ={})
   assert config.query == {"recall_limit": 50, "rerank_pool": 20, "search_limit": 10}
@@ -595,6 +610,8 @@ def test_default_constants_read_environment_at_import():
       "DEFAULT_JSON_RETRY_ROUNDS": "2",
       "DEFAULT_MODEL": "test:model",
       "DEFAULT_FETCH_MAX_CHARS": "1234",
+      "DEFAULT_MAX_WORKERS": "9",
+      "DEFAULT_DEFERRED_RETRY_ROUNDS": "7",
   })
   probe = ("import json; from ai_librarian import config;"
            "print(json.dumps({"
@@ -602,7 +619,9 @@ def test_default_constants_read_environment_at_import():
            "'json_rounds': config.DEFAULT_JSON_RETRY_ROUNDS,"
            "'model': config.DEFAULT_MODEL,"
            "'fetch_max_chars': config.DEFAULTS['websearch']['fetch_max_chars'],"
-           "'query_recall': config.DEFAULTS['query']['recall_limit']}))")
+           "'query_recall': config.DEFAULTS['query']['recall_limit'],"
+           "'indexer_workers': config.DEFAULTS['indexer']['max_workers'],"
+           "'indexer_rounds': config.DEFAULTS['indexer']['deferred_retry_rounds']}))")
   proc = subprocess.run([sys.executable, "-c", probe],
                         env=env,
                         capture_output=True,
@@ -616,3 +635,5 @@ def test_default_constants_read_environment_at_import():
   # The query defaults table resolves from the same constants — no
   # duplicated literals anywhere.
   assert observed["query_recall"] == 128
+  assert observed["indexer_workers"] == 9
+  assert observed["indexer_rounds"] == 7

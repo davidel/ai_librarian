@@ -118,16 +118,19 @@ def _index_one(target,
     if websearch_config is None and (config.websearch or {}).get("policy") != "never":
       websearch_config = config.websearch
       web_searcher, fetch_url_fn = service.websearch_services(config)
-    pipeline = IndexPipeline(store,
-                             gateway or _open_gateway(config),
-                             package,
-                             loaded.workspace_path,
-                             source_lookup_paths=config.source_lookup_paths,
-                             websearch_config=websearch_config,
-                             web_searcher=web_searcher,
-                             fetch_url_fn=fetch_url_fn,
-                             max_summary_chars=config.max_summary_chars,
-                             max_context_lines=config.max_context_lines)
+    pipeline = IndexPipeline(
+        store,
+        gateway or _open_gateway(config),
+        package,
+        loaded.workspace_path,
+        source_lookup_paths=config.source_lookup_paths,
+        websearch_config=websearch_config,
+        web_searcher=web_searcher,
+        fetch_url_fn=fetch_url_fn,
+        max_summary_chars=config.max_summary_chars,
+        max_context_lines=config.max_context_lines,
+        max_workers=config.indexer["max_workers"],
+        deferred_retry_rounds=config.indexer["deferred_retry_rounds"])
     stats = pipeline.run()
     _LOG.info("indexed %s: %s symbols, %s llm calls, %s websearch calls",
               package.package_id, stats.get("symbols",

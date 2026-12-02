@@ -301,6 +301,39 @@ def test_unexpected_llm_error_defers_instead_of_crashing(store, tmp_path):
   assert ledger, "deferred ledger must persist for the repair run"
 
 
+def test_deferred_retry_rounds_zero_disables_in_run_repair(store, tmp_path):
+  """deferred_retry_rounds=0: a deferred item persists for the next
+  run instead of healing in-run."""
+  transport = FakeLLM(model="m1")
+  # One healthy summary (the first item checkpoints), then hard
+  # failures: the second item defers, and with zero repair rounds the
+  # ledger must persist it for the next run instead of healing.
+  _queue_summaries(transport, 1)
+  for _ in range(4):
+    transport.queue_error("m1", GatewayError("boom"))
+  workspace = _make_pkg_tree(tmp_path)
+  stats = IndexPipeline(store,
+                        _gateway(transport),
+                        _package(),
+                        workspace,
+                        max_workers=1,
+                        deferred_retry_rounds=0).run()
+  assert stats["deferred_symbols"] >= 1
+  ledger = store.get("symbol", "pkg:local:pkg:deferred")
+  assert ledger, "the ledger must persist for the next run"
+
+
+def test_deferred_retry_rounds_negative_clamps_to_zero(store, tmp_path):
+  """Negative rounds clamp to 0 instead of raising."""
+  stats = IndexPipeline(store,
+                        _gateway(FakeLLM(model="m1")),
+                        _package(),
+                        _make_pkg_tree(tmp_path),
+                        max_workers=1,
+                        deferred_retry_rounds=-3).run()
+  assert "deferred_symbols" in stats
+
+
 def test_cascade_defers_consumers_of_failed_dependency(store, tmp_path):
   """A consumer summarized while its dependency is deferred would bake
   '(no summary yet)' placeholders into the index; it must defer too

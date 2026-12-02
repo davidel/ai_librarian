@@ -84,6 +84,8 @@ DEFAULT_MAX_TOOL_ROUNDS = _env_int("DEFAULT_MAX_TOOL_ROUNDS", 4)
 DEFAULT_RECALL_LIMIT = _env_int("DEFAULT_RECALL_LIMIT", 50)
 DEFAULT_RERANK_POOL = _env_int("DEFAULT_RERANK_POOL", 20)
 DEFAULT_SEARCH_LIMIT = _env_int("DEFAULT_SEARCH_LIMIT", 10)
+DEFAULT_DEFERRED_RETRY_ROUNDS = _env_int("DEFAULT_DEFERRED_RETRY_ROUNDS", 2)
+DEFAULT_MAX_WORKERS = _env_int("DEFAULT_MAX_WORKERS", 4)
 
 ENV_PREFIX = "AI_LIBRARIAN_"
 
@@ -115,6 +117,7 @@ TOP_LEVEL_FIELDS = (
     "max_summary_chars",
     "max_context_lines",
     "query",
+    "indexer",
     "websearch",
     "git_clone_hosts",
     "git_allow_file_targets",
@@ -159,6 +162,14 @@ DEFAULTS = {
         "recall_limit": DEFAULT_RECALL_LIMIT,
         "rerank_pool": DEFAULT_RERANK_POOL,
         "search_limit": DEFAULT_SEARCH_LIMIT,
+    },
+    # Indexer knobs: how many extra worker rounds heal still-deferred
+    # items whose dependencies completed during the run (0 disables
+    # in-run repair; the ledger still defers them for the next run),
+    # and the summary thread-pool width.
+    "indexer": {
+        "deferred_retry_rounds": DEFAULT_DEFERRED_RETRY_ROUNDS,
+        "max_workers": DEFAULT_MAX_WORKERS,
     },
     "websearch": {
         # "fallback": index locally when possible, else websearch the
@@ -404,6 +415,7 @@ class Config:
     self.max_summary_chars = DEFAULTS["max_summary_chars"]
     self.max_context_lines = DEFAULTS["max_context_lines"]
     self.query = dict(DEFAULTS["query"])
+    self.indexer = dict(DEFAULTS["indexer"])
     self.websearch = {
         "policy": DEFAULTS["websearch"]["policy"],
         "backends": list(DEFAULTS["websearch"]["backends"]),
@@ -828,6 +840,7 @@ def _materialize(raw, environ):
   if config.max_context_lines <= 0:
     raise ConfigError("The max_context_lines must be a positive integer")
   _materialize_query(raw.get("query") or {}, config)
+  _materialize_indexer(raw.get("indexer") or {}, config)
   _materialize_websearch(raw.get("websearch") or {}, config, environ)
   return config
 
@@ -848,6 +861,34 @@ def _materialize_query(raw_query, config):
     if value <= 0:
       raise ConfigError(f"The query.{key} must be a positive integer")
     config.query[key] = value
+
+
+def _materialize_indexer(raw_indexer, config):
+  """Resolve the [indexer] table onto the Config instance.
+
+  Two non-negative integer knobs: the in-run repair round cap and the
+  summary thread-pool width (floored at 1). Unknown keys are rejected
+  with the allowed set named, matching the query table's strictness.
+  """
+  allowed = frozenset(DEFAULTS["indexer"])
+  unknown = set(raw_indexer) - allowed
+  if unknown:
+    raise ConfigError(f"Unknown indexer fields: {sorted(unknown)!r} "
+                      f"(allowed: {sorted(allowed)!r})")
+  rounds = _as_int(
+      raw_indexer.get("deferred_retry_rounds",
+                      DEFAULTS["indexer"]["deferred_retry_rounds"]),
+      "indexer.deferred_retry_rounds")
+  if rounds < 0:
+    raise ConfigError("The indexer.deferred_retry_rounds must be non-negative")
+  workers = _as_int(raw_indexer.get("max_workers", DEFAULTS["indexer"]["max_workers"]),
+                    "indexer.max_workers")
+  if workers < 1:
+    raise ConfigError("The indexer.max_workers must be a positive integer")
+  config.indexer = {
+      "deferred_retry_rounds": rounds,
+      "max_workers": workers,
+  }
 
 
 #: Websearch backends that authenticate through a named environment

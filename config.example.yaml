@@ -64,6 +64,14 @@ query:
   rerank_pool: 20
   search_limit: 10
 
+# Indexer: how many extra worker rounds may heal still-deferred
+# summaries whose dependencies completed during the same run (0
+# disables in-run repair; deferred items still persist for the next
+# run), and how wide the summary thread pool runs.
+indexer:
+  deferred_retry_rounds: 2
+  max_workers: 4
+
 # Storage
 index_store_uri: "sqlite://~/.ai_librarian/index.db"
 

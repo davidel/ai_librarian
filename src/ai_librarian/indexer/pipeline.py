@@ -59,6 +59,10 @@ import os
 import sys
 import threading
 
+from ai_librarian.config import (
+    DEFAULT_DEFERRED_RETRY_ROUNDS,
+    DEFAULT_MAX_WORKERS,
+)
 from ai_librarian.indexer.graph import SymbolGraph
 from ai_librarian.indexer.source_loader import gitignore_dirs, is_ignored_dir
 from ai_librarian.indexer.usage import aggregate_usage
@@ -97,10 +101,6 @@ __all__ = [
 ]
 
 _LOG = logging.getLogger("ai_librarian.indexer.pipeline")
-
-#: Extra worker rounds over still-deferred items whose dependencies
-#: completed during the run; heals transient LLM failures in-run.
-DEFERRED_RETRY_ROUNDS = 2
 
 
 def module_context_block(header, cap=15):
@@ -303,7 +303,8 @@ class IndexPipeline:
                gateway,
                package,
                workspace,
-               max_workers=4,
+               max_workers=DEFAULT_MAX_WORKERS,
+               deferred_retry_rounds=DEFAULT_DEFERRED_RETRY_ROUNDS,
                source_lookup_paths=(),
                websearch_config=None,
                web_searcher=None,
@@ -317,6 +318,9 @@ class IndexPipeline:
     self._max_summary_chars = int(max_summary_chars)
     self._max_context_lines = max(1, int(max_context_lines))
     self._max_workers = max(1, int(max_workers))
+    #: Extra worker rounds over still-deferred items whose dependencies
+    #: completed during the run; heals transient LLM failures in-run.
+    self._deferred_retry_rounds = max(0, int(deferred_retry_rounds))
     self._source_lookup_paths = list(source_lookup_paths or ())
     self._websearch_config = websearch_config
     self._web_searcher = web_searcher
@@ -716,7 +720,7 @@ class IndexPipeline:
       # one healed item can unlock several; transient failures heal
       # here, permanent ones stay deferred for the next run.
       stuck = set()
-      for _round in range(DEFERRED_RETRY_ROUNDS):
+      for _round in range(self._deferred_retry_rounds):
         pending = [
             item for item in items
             if any(member in self._deferred_members() for member in item["members"]) and
