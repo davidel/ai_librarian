@@ -51,16 +51,41 @@ BROWSER_USER_AGENTS = (
 )
 
 
+class _RotatingUserAgents:
+  """Shuffled rotation over the UA pool.
+
+  Random order, but every User-Agent appears exactly once per cycle:
+  within len(pool) consecutive calls no UA repeats. This is strictly
+  stronger than `random.choice` for the anti-ban goal (one UA never
+  burns a whole workflow) and makes coverage deterministic enough for
+  tests to assert full-pool coverage.
+  """
+
+  def __init__(self, pool):
+    self._pool = tuple(pool)
+    self._remaining = []
+
+  def next(self):
+    if not self._remaining:
+      self._remaining = list(self._pool)
+      random.shuffle(self._remaining)
+    return self._remaining.pop()
+
+
+_rotate_user_agents = _RotatingUserAgents(BROWSER_USER_AGENTS)
+
+
 def browser_headers(accept="text/html,application/xhtml+xml,"
                     "application/xml;q=0.9,image/avif,image/webp,"
                     "image/apng,*/*;q=0.8"):
   """Headers for a direct key-less request that must look human.
 
-  The User-Agent varies per call. `accept` lets HTML/PDF/text fetchers
-  negotiate content types while keeping the same browser fingerprint.
+  The User-Agent rotates in shuffled order (see _RotatingUserAgents).
+  `accept` lets HTML/PDF/text fetchers negotiate content types while
+  keeping the same browser fingerprint.
   """
   return {
-      "User-Agent": random.choice(BROWSER_USER_AGENTS),
+      "User-Agent": _rotate_user_agents.next(),
       "Accept": accept,
       "Accept-Language": "en-US,en;q=0.9",
       "Connection": "keep-alive",
