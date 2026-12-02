@@ -521,3 +521,98 @@ def test_llm_round_budget_defaults_override_and_validation():
                 }})
   with pytest.raises(ConfigError):
     load_config(environ={}, overrides={"llm": {"indexer_llm": {"nope": 1,},}})
+
+
+def test_query_knobs_defaults_override_and_validation():
+  config = load_config(environ={})
+  assert config.query == {"recall_limit": 50, "rerank_pool": 20, "search_limit": 10}
+  # Partial YAML override keeps the unset siblings at their defaults.
+  config = load_config(environ={},
+                       overrides={"query": {
+                           "recall_limit": 100,
+                           "search_limit": 3,
+                       }})
+  assert config.query == {"recall_limit": 100, "rerank_pool": 20, "search_limit": 3}
+  # Env mapping follows the established AI_LIBRARIAN_ __ path scheme.
+  config = load_config(environ={"AI_LIBRARIAN_QUERY__RECALL_LIMIT": "128"})
+  assert config.query["recall_limit"] == 128
+  # Validation: positive integers only, unknown keys rejected.
+  with pytest.raises(ConfigError):
+    load_config(environ={}, overrides={"query": {"recall_limit": 0}})
+  with pytest.raises(ConfigError):
+    load_config(environ={}, overrides={"query": {"rerank_pool": "lots"}})
+  with pytest.raises(ConfigError):
+    load_config(environ={}, overrides={"query": {"unknown_knob": 1}})
+
+
+# ---------------------------------------------------------------------------
+# Import-time env-overridable defaults (DEFAULT_* / DEFAULT_WS_*)
+# ---------------------------------------------------------------------------
+
+
+def test_env_default_helpers_unset_set_and_malformed(monkeypatch):
+  from ai_librarian import config as config_module
+
+  # Unset (and empty string, treated as unset) fall back to defval.
+  assert config_module._env_int("DEFAULT_NOPE_INT", 7) == 7
+  monkeypatch.setenv("DEFAULT_NOPE_INT", "")
+  assert config_module._env_int("DEFAULT_NOPE_INT", 7) == 7
+  assert config_module._env_str("DEFAULT_NOPE_STR", "x") == "x"
+  assert config_module._env_float("DEFAULT_NOPE_FLOAT", 1.5) == 1.5
+  # A set value is coerced.
+  monkeypatch.setenv("DEFAULT_NOPE_INT", "42")
+  monkeypatch.setenv("DEFAULT_NOPE_STR", "hello")
+  monkeypatch.setenv("DEFAULT_NOPE_FLOAT", "2.5")
+  assert config_module._env_int("DEFAULT_NOPE_INT", 7) == 42
+  assert config_module._env_str("DEFAULT_NOPE_STR", "x") == "hello"
+  assert config_module._env_float("DEFAULT_NOPE_FLOAT", 1.5) == 2.5
+  # Malformed values fail loudly instead of being silently ignored.
+  monkeypatch.setenv("DEFAULT_NOPE_INT", "lots")
+  with pytest.raises(ConfigError, match="DEFAULT_NOPE_INT"):
+    config_module._env_int("DEFAULT_NOPE_INT", 7)
+  monkeypatch.setenv("DEFAULT_NOPE_FLOAT", "fast")
+  with pytest.raises(ConfigError, match="DEFAULT_NOPE_FLOAT"):
+    config_module._env_float("DEFAULT_NOPE_FLOAT", 1.5)
+
+
+def test_default_constants_read_environment_at_import():
+  """The DEFAULT_* layer is env-resolved at import time.
+
+  Proven in a subprocess on purpose: an in-process module reload would
+  re-create the config module's class objects and leave every other
+  test module holding stale pre-reload bindings (a classic reload
+  hazard). A child interpreter with a patched environment observes the
+  constants without touching this process.
+  """
+  import json
+  import os
+  import subprocess
+  import sys
+
+  env = dict(os.environ)
+  env.update({
+      "DEFAULT_RECALL_LIMIT": "128",
+      "DEFAULT_JSON_RETRY_ROUNDS": "2",
+      "DEFAULT_MODEL": "test:model",
+      "DEFAULT_FETCH_MAX_CHARS": "1234",
+  })
+  probe = ("import json; from ai_librarian import config;"
+           "print(json.dumps({"
+           "'recall': config.DEFAULT_RECALL_LIMIT,"
+           "'json_rounds': config.DEFAULT_JSON_RETRY_ROUNDS,"
+           "'model': config.DEFAULT_MODEL,"
+           "'fetch_max_chars': config.DEFAULTS['websearch']['fetch_max_chars'],"
+           "'query_recall': config.DEFAULTS['query']['recall_limit']}))")
+  proc = subprocess.run([sys.executable, "-c", probe],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=True)
+  observed = json.loads(proc.stdout)
+  assert observed["recall"] == 128
+  assert observed["json_rounds"] == 2
+  assert observed["model"] == "test:model"
+  assert observed["fetch_max_chars"] == 1234
+  # The query defaults table resolves from the same constants — no
+  # duplicated literals anywhere.
+  assert observed["query_recall"] == 128

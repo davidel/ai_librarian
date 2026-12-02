@@ -3,6 +3,11 @@
 Precedence: CLI Flags > Environment Variables (`AI_LIBRARIAN_*`) >
 TOML/YAML Config File > Built-in Defaults.
 
+The built-in defaults themselves (the `DEFAULT_*` constants) may be
+overridden at import time by same-named environment variables (e.g.
+`DEFAULT_RECALL_LIMIT=128`); they are the lowest-precedence layer, so
+a config file or `AI_LIBRARIAN_*` mapping value still wins when set.
+
 Environment variables map to config paths with `__` separators, e.g.
 `AI_LIBRARIAN_LLM__INDEXER_LLM__MODEL=openrouter:z-ai/glm-5.3-flash:floor`
 or `AI_LIBRARIAN_INDEX_STORE_URI=sqlite:///tmp/index.db`. Values are
@@ -28,13 +33,57 @@ __all__ = [
     "load_config",
 ]
 
-DEFAULT_BASE_URL = "http://localhost:11434/v1"
-DEFAULT_MODEL = "llama3.1:8b"
-DEFAULT_MAX_CONCURRENCY = 4
-DEFAULT_TIMEOUT_S = 120.0
-DEFAULT_EMBEDDING_DIMENSION = 768
-DEFAULT_JSON_RETRY_ROUNDS = 3
-DEFAULT_MAX_TOOL_ROUNDS = 4
+
+class ConfigError(ValueError):
+  """Raised for malformed configuration (file, env, or override)."""
+
+
+def _env_str(name, defval):
+  """Import-time default resolved from `os.environ`; '' means unset."""
+  value = os.getenv(name, "")
+  return defval if value == "" else value
+
+
+def _env_int(name, defval):
+  """Integer default resolved from `os.environ` at import time.
+
+  Malformed values fail loudly here: a silently ignored env var would
+  send a mis-tuned deployment down an invisible path.
+  """
+  raw = os.getenv(name, "")
+  if raw == "":
+    return defval
+  try:
+    return int(raw)
+  except ValueError:
+    raise ConfigError(f"Invalid integer for {name}: {raw!r}") from None
+
+
+def _env_float(name, defval):
+  """Float default resolved from `os.environ` at import time."""
+  raw = os.getenv(name, "")
+  if raw == "":
+    return defval
+  try:
+    return float(raw)
+  except ValueError:
+    raise ConfigError(f"Invalid float for {name}: {raw!r}") from None
+
+
+# Built-in defaults. Each may be overridden at import time by a
+# same-named environment variable (e.g. DEFAULT_RECALL_LIMIT=128) —
+# the lowest precedence layer, below the config file and the
+# `AI_LIBRARIAN_*` env mapping, so a config value still wins when set.
+DEFAULT_BASE_URL = _env_str("DEFAULT_BASE_URL", "http://localhost:11434/v1")
+DEFAULT_MODEL = _env_str("DEFAULT_MODEL", "llama3.1:8b")
+DEFAULT_MAX_CONCURRENCY = _env_int("DEFAULT_MAX_CONCURRENCY", 4)
+DEFAULT_TIMEOUT_S = _env_float("DEFAULT_TIMEOUT_S", 120.0)
+DEFAULT_EMBEDDING_DIMENSION = _env_int("DEFAULT_EMBEDDING_DIMENSION", 768)
+DEFAULT_JSON_RETRY_ROUNDS = _env_int("DEFAULT_JSON_RETRY_ROUNDS", 3)
+DEFAULT_MAX_TOOL_ROUNDS = _env_int("DEFAULT_MAX_TOOL_ROUNDS", 4)
+DEFAULT_RECALL_LIMIT = _env_int("DEFAULT_RECALL_LIMIT", 50)
+DEFAULT_RERANK_POOL = _env_int("DEFAULT_RERANK_POOL", 20)
+DEFAULT_SEARCH_LIMIT = _env_int("DEFAULT_SEARCH_LIMIT", 10)
 
 ENV_PREFIX = "AI_LIBRARIAN_"
 
@@ -65,6 +114,7 @@ TOP_LEVEL_FIELDS = (
     "auto_index_max_packages",
     "max_summary_chars",
     "max_context_lines",
+    "query",
     "websearch",
     "git_clone_hosts",
     "git_allow_file_targets",
@@ -101,6 +151,15 @@ DEFAULTS = {
     # Cap on module-context lines (imports/includes/using/globals) in
     # summary prompts: provenance without flooding the prompt.
     "max_context_lines": 15,
+    # Query serving knobs: recall width per channel before RRF fusion,
+    # how many fused candidates the rerank prompt sees, and the default
+    # result count of search_library (the CLI --limit default and the
+    # MCP tool schema default all share it).
+    "query": {
+        "recall_limit": DEFAULT_RECALL_LIMIT,
+        "rerank_pool": DEFAULT_RERANK_POOL,
+        "search_limit": DEFAULT_SEARCH_LIMIT,
+    },
     "websearch": {
         # "fallback": index locally when possible, else websearch the
         # actually-used APIs of unresolvable externals (policy lane);
@@ -116,19 +175,18 @@ DEFAULTS = {
         ],
         # SearXNG instance URL; required only when "searxng" is listed.
         "searxng_url": "",
-        "max_results": 5,
-        "fetch_max_chars": 24000,
-        "timeout_s": 10.0,
+        # Import-time env-overridable (see the DEFAULT_* block): the
+        # WS_ prefix avoids colliding with the LLM profile's
+        # DEFAULT_TIMEOUT_S.
+        "max_results": _env_int("DEFAULT_MAX_RESULTS", 5),
+        "fetch_max_chars": _env_int("DEFAULT_FETCH_MAX_CHARS", 24000),
+        "timeout_s": _env_float("DEFAULT_WS_TIMEOUT_S", 10.0),
         # Distinct used APIs of one unknown module above which the
         # package looks like a library in use and is queued for a full
         # reindex instead of API-level websearch.
-        "max_unknown_apis": 8,
+        "max_unknown_apis": _env_int("DEFAULT_MAX_UNKNOWN_APIS", 8),
     },
 }
-
-
-class ConfigError(ValueError):
-  """Raised for malformed configuration (file, env, or override)."""
 
 
 def _as_bool(value, name):
@@ -345,6 +403,7 @@ class Config:
     self.auto_index_max_packages = 5
     self.max_summary_chars = DEFAULTS["max_summary_chars"]
     self.max_context_lines = DEFAULTS["max_context_lines"]
+    self.query = dict(DEFAULTS["query"])
     self.websearch = {
         "policy": DEFAULTS["websearch"]["policy"],
         "backends": list(DEFAULTS["websearch"]["backends"]),
@@ -768,8 +827,27 @@ def _materialize(raw, environ):
       raw.get("max_context_lines", DEFAULTS["max_context_lines"]), "max_context_lines")
   if config.max_context_lines <= 0:
     raise ConfigError("The max_context_lines must be a positive integer")
+  _materialize_query(raw.get("query") or {}, config)
   _materialize_websearch(raw.get("websearch") or {}, config, environ)
   return config
+
+
+def _materialize_query(raw_query, config):
+  """Resolve the [query] table onto the Config instance.
+
+  Three positive-integer knobs; unknown keys are rejected with the
+  allowed set named, matching the websearch table's strictness.
+  """
+  allowed = frozenset(DEFAULTS["query"])
+  unknown = set(raw_query) - allowed
+  if unknown:
+    raise ConfigError(f"Unknown query fields: {sorted(unknown)!r} "
+                      f"(allowed: {sorted(allowed)!r})")
+  for key in sorted(allowed):
+    value = _as_int(raw_query.get(key, DEFAULTS["query"][key]), f"query.{key}")
+    if value <= 0:
+      raise ConfigError(f"The query.{key} must be a positive integer")
+    config.query[key] = value
 
 
 #: Websearch backends that authenticate through a named environment

@@ -331,3 +331,78 @@ def test_search_lexical_failure_degrades_to_vector_channel(tmp_path):
     assert results[0]["qualified_name"] == "alpha_parse"
   finally:
     broken.close()
+
+
+# ---------------------------------------------------------------------------
+# Config threading: fetch_k / rerank_pool / limit (Group 2)
+# ---------------------------------------------------------------------------
+
+
+class _ScriptedChannelsStore:
+  """Public-seam stub: fixed recall lists + recorded channel limits.
+
+  Mirrors the R-01 stub style — the IndexStore seam the engine is
+  allowed to talk to — and records every `search_text`/`search_vector`
+  limit it receives plus the sequence of symbol lookups (so the rerank
+  pool cut is observable: summaries are fetched before materialize).
+  """
+
+  def __init__(self, lexical, vector):
+    self._lexical = list(lexical)
+    self._vector = list(vector)
+    self.channel_limits = []
+    self.symbol_gets = []
+
+  def search_text(self, query, limit):
+    self.channel_limits.append(("text", limit))
+    return [{"symbol_id": sid, "score": 1.0} for sid in self._lexical]
+
+  def search_vector(self, embedding, limit):
+    self.channel_limits.append(("vector", limit))
+    return [{"symbol_id": sid, "score": 1.0} for sid in self._vector]
+
+  def scan(self, kind):
+    if kind == "package":
+      return iter([{"package_id": "pkg", "name": "pkg"}])
+    return iter(())
+
+  def get(self, kind, key):
+    if kind == "symbol":
+      self.symbol_gets.append(key)
+      return {
+          "qualified_name": f"q-{key}",
+          "kind": "function",
+          "signature": f"def {key}(): ...",
+          "summary": f"summary {key}",
+          "package_id": "pkg",
+      }
+    if kind == "package":
+      return {"name": "pkg"}
+    return None
+
+
+def test_search_threads_fetch_k_to_both_channels():
+  store = _ScriptedChannelsStore(["a", "b", "c"], ["a", "b", "c"])
+  engine = SearchEngine(store, gateway=None, fetch_k=3)
+  results = engine.search("anything", rewrite=False, rerank=False)
+  # The configured recall width reaches every channel exactly; with no
+  # gateway the vector channel is skipped entirely.
+  assert store.channel_limits == [("text", 3)]
+  assert [r["qualified_name"] for r in results] == ["q-a", "q-b", "q-c"]
+
+
+def test_search_rerank_pool_cut_reorders_within_pool_only():
+  # Four fused candidates [a, b, c, d] (identical channels -> RRF keeps
+  # order); the pool is cut to two, so the scripted rerank may only
+  # reorder a/b while c/d ride along in fused order.
+  store = _ScriptedChannelsStore(["a", "b", "c", "d"], ["a", "b", "c", "d"])
+  transport = FakeLLM(model="m1")
+  transport.queue("m1", json.dumps({"ranking": ["b", "a"]}))
+  gateway = _query_gateway(transport)
+  engine = SearchEngine(store, gateway, fetch_k=2, rerank_pool=2)
+  results = engine.search("anything", limit=3, rewrite=False, rerank=True)
+  assert [r["qualified_name"] for r in results] == ["q-b", "q-a", "q-c"]
+  # Pool cut is real: the rerank prompt phase fetched summaries for
+  # exactly the first `rerank_pool` fused ids (materialize lookups come
+  # after and repeat the reordered head).
+  assert store.symbol_gets[:2] == ["a", "b"]

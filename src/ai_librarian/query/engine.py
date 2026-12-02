@@ -11,6 +11,11 @@ down, which is why failures are logged as warnings instead of raised.
 import logging
 import sqlite3
 
+from ai_librarian.config import (
+    DEFAULT_RECALL_LIMIT,
+    DEFAULT_RERANK_POOL,
+    DEFAULT_SEARCH_LIMIT,
+)
 from ai_librarian.llm import prompts
 from ai_librarian.llm.gateway import GatewayError
 
@@ -24,12 +29,9 @@ _FUSION_K = 60
 
 # Recall width: candidates fetched per channel before fusion. Wide
 # enough that the reranker sees a competitive pool, narrow enough that
-# LLM prompt cost stays bounded.
-_RECALL_LIMIT = 50
-
-# Candidates sent to the rerank prompt; the rest keep fused order.
-_RERANK_POOL = 20
-
+# LLM prompt cost stays bounded. Configured via [query].recall_limit.
+# Candidates sent to the rerank prompt; the rest keep fused order —
+# configured via [query].rerank_pool.
 _REWRITE_SYSTEM = ("You rewrite code search queries for hybrid retrieval."
                    " STRICT raw JSON only.")
 
@@ -111,12 +113,17 @@ class SearchEngine:
   indexer (KV + FTS5 + vec0 seam).
   """
 
-  def __init__(self, store, gateway=None, fetch_k=_RECALL_LIMIT):
+  def __init__(self,
+               store,
+               gateway=None,
+               fetch_k=DEFAULT_RECALL_LIMIT,
+               rerank_pool=DEFAULT_RERANK_POOL):
     self._store = store
     self._gateway = gateway
     self._fetch_k = fetch_k
+    self._rerank_pool = rerank_pool
 
-  def search(self, query, limit=10, rewrite=True, rerank=True):
+  def search(self, query, limit=DEFAULT_SEARCH_LIMIT, rewrite=True, rerank=True):
     """Run the full search pipeline; returns ranked result dicts.
 
     Args:
@@ -190,7 +197,7 @@ class SearchEngine:
     """LLM rerank of the fused top pool, degrading to fused order."""
     if not enabled or self._gateway is None or len(fused) < 2:
       return [symbol_id for symbol_id, _ in fused]
-    pool = [symbol_id for symbol_id, _ in fused[:_RERANK_POOL]]
+    pool = [symbol_id for symbol_id, _ in fused[:self._rerank_pool]]
     summary_by_id = self._summaries_for(pool)
     missing = [sid for sid in pool if sid not in summary_by_id]
     if missing:

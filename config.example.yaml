@@ -56,6 +56,14 @@ llm:
     embedding:
       dimension: 768
 
+# Query serving: recall width per channel before fusion, rerank prompt
+# pool, and the default result count of search_library (CLI --limit and
+# the MCP tool schema default share it).
+query:
+  recall_limit: 50
+  rerank_pool: 20
+  search_limit: 10
+
 # Storage
 index_store_uri: "sqlite://~/.ai_librarian/index.db"
 

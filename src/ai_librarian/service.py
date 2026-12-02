@@ -83,7 +83,10 @@ def query_services(config, store, gateway):
   """
   from ai_librarian.query.engine import SearchEngine
   from ai_librarian.query.fetcher import SourceFetcher
-  engine = SearchEngine(store, gateway=gateway)
+  engine = SearchEngine(store,
+                        gateway=gateway,
+                        fetch_k=config.query["recall_limit"],
+                        rerank_pool=config.query["rerank_pool"])
   fetcher = SourceFetcher(
       store,
       source_roots=config.source_lookup_paths,

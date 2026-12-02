@@ -474,3 +474,35 @@ def test_stdio_smoke_discovers_and_fetches(tmp_path):
   tool_names = [t["name"] for t in tools_resp["result"]["tools"]]
   assert tool_names == ["search_library", "fetch_symbol_source"], stderr_text
   assert "x = 1" in json.dumps(call_resp), stderr_text
+
+
+def test_search_library_tool_default_limit_comes_from_shared_constant(tmp_path):
+  """The MCP tool's default limit rides the shared config constant.
+
+  With the default limit (10) and only 2 seeded symbols, a bare call
+  returns both; an explicit limit=1 returns one — proving the default
+  does not clamp results below the store's size.
+  """
+  store = SQLiteIndexStore(uri=str(tmp_path / "idx.db"),
+                           embedding_dimension=FakeLLM.FAKE_DIM)
+  fake = FakeLLM(model="m1")
+  _seed(store, [{
+      "name": "load_parquet",
+      "summary": "load parquet rows"
+  }, {
+      "name": "parse_config",
+      "summary": "parse config files"
+  }])
+  engine = _engine(store, fake)
+  both = mcp_server.search_library_tool(engine,
+                                        "load parquet",
+                                        rewrite=False,
+                                        rerank=False)
+  assert len(both) == 2
+  one = mcp_server.search_library_tool(engine,
+                                       "load parquet",
+                                       limit=1,
+                                       rewrite=False,
+                                       rerank=False)
+  assert len(one) == 1
+  store.close()

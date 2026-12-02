@@ -26,7 +26,7 @@ import os
 import sys
 
 from ai_librarian import service
-from ai_librarian.config import load_config, overrides_from_specs
+from ai_librarian.config import DEFAULT_SEARCH_LIMIT, load_config, overrides_from_specs
 from ai_librarian.indexer.install_spec import generate_install_spec
 from ai_librarian.indexer.pipeline import (
     IMPORT_EXTERNAL,
@@ -422,7 +422,10 @@ def _build_parsers():
   search = subparsers.add_parser("search",
                                  help="search_library: hybrid recall + LLM stages")
   search.add_argument("query", help="natural-language query for the indexed libraries")
-  search.add_argument("--limit", type=int, default=10, help="maximum results to return")
+  search.add_argument("--limit",
+                      type=int,
+                      default=DEFAULT_SEARCH_LIMIT,
+                      help="maximum results to return")
   search.add_argument("--no-rewrite",
                       action="store_true",
                       help="skip the LLM query-rewrite stage")
