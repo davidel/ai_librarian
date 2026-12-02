@@ -14,15 +14,15 @@ import pytest
 
 from ai_librarian.config import load_config
 from ai_librarian.indexer.pipeline import (
-  IMPORT_EXTERNAL,
-  IMPORT_EXTERNAL_UNRESOLVABLE,
-  IMPORT_INTERNAL,
-  IMPORT_KNOWN,
-  ImportGate,
-  IndexingError,
-  IndexPipeline,
-  MissingDependenciesError,
-  module_context_block,
+    IMPORT_EXTERNAL,
+    IMPORT_EXTERNAL_UNRESOLVABLE,
+    IMPORT_INTERNAL,
+    IMPORT_KNOWN,
+    ImportGate,
+    IndexingError,
+    IndexPipeline,
+    MissingDependenciesError,
+    module_context_block,
 )
 from ai_librarian.indexer.usage import parse_bindings, qualified_api
 from ai_librarian.llm.gateway import GatewayError, LLMGateway
@@ -177,12 +177,11 @@ def test_summary_prompt_budgets_cover_composed_blurb():
   assert summary_budget >= 1
   # Small caps still leave a usable summary budget.
   assert summary_budgets(50) == (1, 90)
-  prompt = SUMMARY_PROMPT.format(
-      qualified_name="pkg.fn",
-      signature="def fn(): ...",
-      source_context="code",
-      summary_budget=summary_budget,
-      returns_budget=returns_budget)
+  prompt = SUMMARY_PROMPT.format(qualified_name="pkg.fn",
+                                 signature="def fn(): ...",
+                                 source_context="code",
+                                 summary_budget=summary_budget,
+                                 returns_budget=returns_budget)
   assert f"<= {summary_budget} characters" in prompt
   assert f"<= {returns_budget} characters" in prompt
   assert "max_summary_chars" not in prompt

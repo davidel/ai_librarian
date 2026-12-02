@@ -1085,8 +1085,7 @@ class IndexPipeline:
     if extra:
       context += extra
     blocks = [self._symbol_source_block(member) for member in item["members"]]
-    summary_budget, returns_budget = prompts.summary_budgets(
-        self._max_summary_chars)
+    summary_budget, returns_budget = prompts.summary_budgets(self._max_summary_chars)
     if len(item["members"]) == 1:
       member = item["members"][0]
       symbol = self._graph_symbols[member]
