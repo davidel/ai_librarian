@@ -89,12 +89,55 @@ class _CppHeaderData:
     self.symbols = symbols
 
 
+#: First segments of bracket-include paths that name compiler-provided
+#: extension/implementation namespaces rather than installable packages.
+#: Moved verbatim from the indexer pipeline, which consumed these names
+#: before adapters owned this language's import grammar; the full
+#: rationale lives on :attr:`CppAdapter.BUILTIN_ROOTS`.
+#:
+#: Known wart: ``x86_64-linux-gnu`` is a Debian multiarch directory,
+#: so the set is architecture-specific (an aarch64 toolchain would
+#: need its own entry). Kept verbatim — fixing it is a behavior
+#: change, and gate input is written-form includes where the resolved
+#: multiarch segment never appears in practice.
+_TOOLCHAIN_INCLUDE_DIRS = frozenset(("ext", "bits", "sys", "gnu", "asm", "config",
+                                     "debug", "experimental", "x86_64-linux-gnu"))
+
+
 @register_adapter
 class CppAdapter(LanguageAdapter):
-  """tree-sitter-cpp extractor; see module docstring for semantics."""
+  """tree-sitter-cpp extractor; see module docstring for semantics.
+
+  The adapter also implements this language's import grammar for every
+  downstream stage (see ``base.LanguageAdapter`` for the hook
+  contract). C++ import strings are *include directives*, kept in
+  written form (``<ext/stdio_filebuf.h>``, ``"core.h"``):
+
+  * ``import_roots`` — for bracket includes, the first two path
+    segments (``<nlohmann/detail/...>`` may anchor at ``nlohmann`` or
+    ``nlohmann/detail``); for quoted includes, the whole body: they
+    resolve *first* against the including file's own directory, so
+    ``"detail/schema.hpp"`` is a sibling and a package-wide candidate
+    check on the leading segment would silently misclassify.
+  * ``BUILTIN_ROOTS`` — compiler-internal extension dirs (see
+    :data:`_TOOLCHAIN_INCLUDE_DIRS` for the full decision trail);
+    empty for quoted includes, which never name the toolchain.
+  * ``normalize_root`` — inherited from the base class (lowercase +
+    ``-``→``_``): matching is case-insensitive for every language in
+    today's behavior; see the base-class note on the collision wart.
+  * ``local_module_names`` — directory-prefix chains, so a quoted
+    include ``"detail/base.h"`` matches the ``detail`` anchor and
+    fmt's flat ``"core.h"`` matches the full path, INTERNAL before
+    any package-wide check.
+  * ``lane_key`` — the first non-empty root candidate, ``"cpp:"``-
+    prefixed for include strings, so the websearch lane searches a
+    *package* (the umbrella root) rather than one header file.
+  * ``search_query`` — ``"<root> C++ library <apis>"``.
+  """
 
   LANGUAGE_NAME = "cpp"
   EXTENSIONS = (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".h", ".hxx")
+  BUILTIN_ROOTS = _TOOLCHAIN_INCLUDE_DIRS
 
   def extract_file(self, file_path, content, package_root=None):
     """Extract symbols + includes from one C++ source file.
@@ -129,6 +172,89 @@ class CppAdapter(LanguageAdapter):
     if self._is_suspect(source_bytes, tree, structural.symbols):
       return "libclang"
     return "tree_sitter"
+
+  @staticmethod
+  def import_roots(raw_import):
+    """Root anchor tokens for one include directive.
+
+    Bracket includes resolve against system roots, where the first
+    path segment is the anchoring package (``fmt/...`` → ``fmt``) —
+    but several real trees (libstdc++, nlohmann) publish headers one
+    level deeper (``bits/...``, ``nlohmann/detail/...``), so the
+    second segment joins the candidate set, most specific first.
+    Quoted includes resolve against the *including file's directory*
+    first (``"detail/schema.hpp"`` is a sibling there), so only the
+    whole body is a sound anchor.
+
+    Returns:
+      tuple[str, ...]: Sanitized candidates, most specific first;
+      empty for a bracket include without a directory (``<vector>``),
+      which names the language's own runtime and is therefore KNOWN
+      without consulting any package index.
+    """
+    body = (raw_import[1:-1]
+            if raw_import.startswith("<") else raw_import.strip('"')).strip()
+    segments = [s for s in body.replace("\\", "/").split("/") if s and s != ".."]
+    if not segments:
+      return ()
+    if raw_import.startswith("<") and len(segments) == 1:
+      return ()
+    candidates = [segments[0]]
+    if raw_import.startswith("<") and len(segments) >= 2:
+      candidates.append(segments[1])
+    return tuple(candidates)
+
+  @staticmethod
+  def local_module_names(rel_path, package_root):
+    """Directory-prefix chains contributed by one file.
+
+    Quoted includes resolve against the including file's directory,
+    so every prefix chain of the workspace-relative path is an anchor:
+    ``"detail/base.h"`` matches the ``detail`` prefix, and fmt's flat
+    ``"core.h"`` matches the full path itself. (Header *stems* are not
+    anchors: the gate matches whole path segments only.)
+    """
+    del package_root
+    parts = rel_path.split("/")
+    return {"/".join(parts[:depth]) for depth in range(1, len(parts) + 1)}
+
+  @staticmethod
+  def is_builtin_import(raw_import, roots):
+    """Whether one include names compiler-provided internals.
+
+    The written form decides: *bracket* includes whose first segment
+    is a toolchain-internal directory (see
+    :data:`_TOOLCHAIN_INCLUDE_DIRS`) are compiler namespaces — quoted
+    includes never are, however similarly they name the same files.
+    """
+    return (raw_import.startswith("<") and roots and
+            roots[0] in _TOOLCHAIN_INCLUDE_DIRS)
+
+  @staticmethod
+  def lane_key(raw_import):
+    """First non-empty root candidate, prefixed for include strings.
+
+    Python verdict keys and lanes are bare dotted names; C++ lane keys
+    carry the ``"cpp:"`` prefix (see the ``python:``/``cpp:`` verdict-key
+    convention in the pipeline module docstring) so a single key space
+    never confuses a header include with a same-named Python package.
+    """
+    roots = CppAdapter.import_roots(raw_import)
+    for root in roots:
+      if root:
+        return f"cpp:{root}"
+    return f"cpp:{raw_import}"
+
+  @staticmethod
+  def search_query(root, apis):
+    """Websearch query for one unresolvable external dependency.
+
+    ``root`` is the lane key (see :meth:`lane_key`), so the ``"cpp:"``
+    prefix is stripped before the package name reaches the query —
+    websearching a package named ``cpp:eigen3`` would find nothing.
+    """
+    lane_root = root[4:] if root.startswith("cpp:") else root
+    return f"{lane_root} C++ library {' '.join(apis[:3])}".strip()
 
   def _extract_structural(self, file_path, content):
     """Structural (tree-sitter) extraction for one file.

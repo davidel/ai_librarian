@@ -21,6 +21,7 @@ the class→method containment edges.
 """
 
 import ast
+import sys
 
 from ai_librarian.models import (
     CallEdge,
@@ -54,10 +55,58 @@ class _ModuleHeaderData:
 
 @register_adapter
 class PythonAdapter(LanguageAdapter):
-  """tree-sitter-python extractor; see module docstring for semantics."""
+  """tree-sitter-python extractor; see module docstring for semantics.
+
+  The adapter also implements this language's import grammar for every
+  downstream stage (see ``base.LanguageAdapter`` for the hook
+  contract):
+
+  * ``import_roots`` — first dotted segment (``x.y`` matches ``x``).
+  * ``BUILTIN_ROOTS`` — :data:`sys.stdlib_module_names`, the authority
+    for the gate's KNOWN verdict.
+  * ``normalize_root`` — lowercase plus ``-``→``_``; dashes appear in
+    dist names but never inside import statements.
+  * ``local_module_names`` — the workspace-relative file path *is* the
+    import path: ``a/b/c.py`` is importable as ``a.b.c``.
+  * ``lane_key`` — the bare root; Python verdict keys and websearch
+    lanes carry no prefix.
+  * ``search_query`` — ``"<root> python library <apis>"``.
+  """
 
   LANGUAGE_NAME = "python"
   EXTENSIONS = (".py",)
+  BUILTIN_ROOTS = frozenset(sys.stdlib_module_names)
+
+  @staticmethod
+  def is_builtin_import(raw_import, roots):
+    """Whether one import names the standard library.
+
+    Consulted after every root failed the local/index/registry ladder,
+    so a package intentionally shadowing a stdlib name (a local
+    ``json/`` directory) resolves INTERNAL first — matching Python's
+    own sys.path semantics.
+    """
+    del raw_import
+    return bool(roots) and roots[0] in PythonAdapter.BUILTIN_ROOTS
+
+  @staticmethod
+  def local_module_names(rel_path, package_root):
+    """Dotted module paths one workspace-relative ``.py`` file creates.
+
+    ``a/b/c.py`` is importable as ``a.b.c`` (plus every enclosing
+    package prefix), and ``a/b/__init__.py`` collapses to ``a.b`` —
+    the package-marker convention that distinguishes Python module
+    paths from filesystem paths.
+
+    Args mirror :meth:`LanguageAdapter.local_module_names`; ``rel_path``
+    is always ``.py``-suffixed here because anchors are contributed
+    per routed adapter.
+    """
+    del package_root
+    parts = rel_path[:-3].split("/")
+    if parts[-1] == "__init__":
+      parts = parts[:-1]
+    return {"/".join(parts[:depth]) for depth in range(1, len(parts) + 1)}
 
   @staticmethod
   def _module_prefix(file_path):

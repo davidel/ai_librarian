@@ -17,10 +17,17 @@ Design choices recorded here for future archaeology:
 * *Why not use line/column positions in the hash?* They shift when
   unrelated lines are added above a symbol — a pure-move or a comment
   insertion would invalidate summaries for no semantic reason.
-* *Why are call edges separate from graph edges?* The indexer requires that a
+* *Why must normalization skip comments?* The indexer requires that a
   receiver call (``obj.method()``) without static resolution stays
   *evidence* — creating an edge for it would couple unrelated methods and
   poison SCC collapse (a false cycle makes two summarize-as-one units).
+
+* *Why do adapters carry the language's import grammar?* Downstream
+  stages never parse import strings themselves: the import gate only
+  sees the tokens an adapter chose to report, so every stage that
+  branches on language shape (gate ladders, websearch lane keys and
+  query templates, verdict-key prefixes) delegates to the adapter
+  instead of growing its own per-language conditionals.
 """
 
 import hashlib
@@ -29,7 +36,10 @@ __all__ = [
     "LanguageAdapter",
     "ParseError",
     "ParseResult",
+    "adapter_for_language",
     "get_adapter",
+    "languages",
+    "register_language",
 ]
 
 
@@ -48,9 +58,18 @@ class LanguageAdapter:
     LANGUAGE_NAME: Lowercase language tag, e.g. ``python``, ``cpp``.
     EXTENSIONS: File suffixes (with leading dot) routed to this adapter,
       e.g. ``(".py",)`` or ``(".cpp", ".cc", ".hpp", ".h")``.
+
+  Subclasses may also override the import-grammar hooks below. Every
+  hook is a pure function of its arguments so callers may cache per
+  raw-import string.
   """
 
   LANGUAGE_NAME = ""
+
+  #: Root tokens the language's own installation always provides:
+  #: stdlib module names for Python, compiler-internal include dirs for
+  #: C++. Consumed verbatim by the import gate's KNOWN verdict.
+  BUILTIN_ROOTS = frozenset()
   EXTENSIONS = ()
 
   def extract_file(self, file_path, content, package_root=None):
@@ -73,6 +92,85 @@ class LanguageAdapter:
       ParseError: If the grammar cannot parse or a walker is confused.
     """
     raise NotImplementedError
+
+  @staticmethod
+  def is_builtin_import(raw_import, roots):
+    """Whether one raw import names the language's own toolchain.
+
+    Only consulted after every root candidate failed the local/index/
+    registry ladder, so the default — no builtin claim — sends the
+    import to the external verdict, where research lanes live.
+    Args mirror :meth:`import_roots` so implementations can key on
+    the raw written form (C++ bracket vs quoted) as well as roots.
+    """
+    del raw_import, roots
+    return False
+
+  @staticmethod
+  def import_roots(raw_import):
+    """Root tokens an import string is matched against.
+
+    Args:
+      raw_import: Import string exactly as the adapter recorded it.
+
+    Returns:
+      tuple[str, ...]: Match candidates, most specific first; empty
+      when the string names the language's own runtime (C++ bracket
+      include without a directory, ``<vector>``) and is therefore
+      KNOWN without consulting any package index.
+    """
+    return (raw_import.split(".")[0],)
+
+  @staticmethod
+  def normalize_root(root):
+    """Canonical form of a root token for index/local matching.
+
+    Deliberately language-agnostic: the implementation lowercases —
+    that keeps Python (case-insensitive by project convention) correct
+    *and* preserves today's behavior for every language until a
+    language-specific matcher is warranted. (Noted wart: lowercasing
+    collides case-distinguished C++ names; fixing that is a behavior
+    change and out of scope for this refactor.)
+    """
+    return root.lower().replace("-", "_")
+
+  @staticmethod
+  def local_module_names(rel_path, package_root):
+    """Importable names one *inside* file contributes to a package.
+
+    Args:
+      rel_path: File path relative to the workspace root, POSIX
+        separators.
+      package_root: Package manifest name (never a path).
+
+    Returns:
+      Iterable[str]: Names importable from sibling files — path
+      anchors (never module files themselves) in the language's
+      own anchor syntax; the adapter documentation describes the
+      concrete shape.
+    """
+    del package_root
+    return (rel_path,)
+
+  @staticmethod
+  def lane_key(raw_import):
+    """Verdict-key and websearch-lane identifier for one raw import.
+
+    Returns the lane key for a single unresolvable import. Python
+    keeps the bare root (``requests``) so its verdict keys and lane
+    keys stay dotted names.
+    """
+    return raw_import.split(".")[0]
+
+  @staticmethod
+  def search_query(root, apis):
+    """Websearch query for one unresolvable external dependency.
+
+    Args:
+      root: Lane key (from :meth:`lane_key`).
+      apis: First few API names the dependent package touches.
+    """
+    return f"{root} python library {' '.join(apis[:3])}".strip()
 
   def resolve_backend(self, file_path, content):
     """Report which extraction backend this file will route to.
@@ -212,7 +310,56 @@ def register_adapter(adapter_cls):
     if extension in _ADAPTERS:
       raise ValueError(f"Extension {extension} already bound")
     _ADAPTERS[extension] = adapter_cls
+  return register_language(adapter_cls)
+
+
+#: Registered adapters, keyed by language *name* (``"python"``). Unlike
+#: :data:`_ADAPTERS` — extension-keyed, because extraction dispatch must
+#: pick one adapter per file — this map is consulted by the import gate
+#: and websearch lanes, whose only input is a language name taken from
+#: a parse result or manifest. Extensions sharing one adapter collapse
+#: to one entry here.
+_LANGUAGE_ADAPTERS = {}
+
+#: Registered language names, in registration order; exposed for
+#: diagnostics and registry-vs-manifest cross-checks.
+_LANGUAGES = []
+
+
+def register_language(adapter_cls):
+  """Add ``adapter_cls`` to the language-keyed adapter registry.
+
+  Invoked automatically by :func:`register_adapter`; explicit use is
+  only needed for adapter classes with no extension binding.
+  """
+  name = adapter_cls.LANGUAGE_NAME
+  if name not in _LANGUAGE_ADAPTERS:
+    _LANGUAGE_ADAPTERS[name] = adapter_cls
+    _LANGUAGES.append(name)
   return adapter_cls
+
+
+def adapter_for_language(language_name):
+  """Return the adapter class bound to a language *name*.
+
+  :func:`get_adapter` answers "which adapter for this *file*"; this
+  hook answers "which adapter owns this *language tag*" — the question
+  the gate and websearch lanes actually ask.
+
+  Args:
+    language_name: Language tag as stored on parse results and package
+      manifests (``"python"``).
+
+  Returns:
+    type[LanguageAdapter] | None: The registered adapter class, or
+    None when the name is unregistered.
+  """
+  return _LANGUAGE_ADAPTERS.get(language_name)
+
+
+def languages():
+  """Registered language names, in registration order."""
+  return tuple(_LANGUAGES)
 
 
 def get_adapter(file_path):

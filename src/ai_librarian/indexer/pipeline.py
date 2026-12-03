@@ -56,7 +56,6 @@ import concurrent.futures
 import hashlib
 import logging
 import os
-import sys
 import threading
 
 from ai_librarian.config import (
@@ -81,7 +80,7 @@ from ai_librarian.parsing import (
     cpp_adapter,  # noqa: F401
     python_adapter,  # noqa: F401
 )
-from ai_librarian.parsing.base import get_adapter
+from ai_librarian.parsing.base import adapter_for_language, get_adapter
 from ai_librarian.parsing.registry import (
     EcosystemClassification,
     KnownEcosystemRegistry,
@@ -179,7 +178,15 @@ class MissingDependenciesError(IndexingError):
 
 
 def _normalized(name):
-  """Python import-name normalization: lowercase, ``-``≡``_``."""
+  """Canonical package/import-root name for index and local matching.
+
+  Lowercase with dashes mapped to underscores: dashes appear in dist
+  names (``requests-toolbelt``) but never in import statements. Kept
+  as a package-level helper because the gate's *index map* and the
+  package-root anchor are language-independent, while per-root
+  normalization during matching is adapter-owned (see
+  ``ImportGate._match``).
+  """
   return name.lower().replace("-", "_")
 
 
@@ -226,14 +233,13 @@ def _file_stamp(full_path):
   return {"size": stat.st_size, "mtime": stat.st_mtime_ns}
 
 
-# First segments of bracket-include paths that name compiler-provided
-# extension/implementation namespaces rather than installable packages.
-_TOOLCHAIN_INCLUDE_DIRS = frozenset(("ext", "bits", "sys", "gnu", "asm", "config",
-                                     "debug", "experimental", "x86_64-linux-gnu"))
-
-
 class ImportGate:
   """Resolve raw imports to INTERNAL / KNOWN / EXTERNAL verdicts.
+
+  Language-specific import grammar (root extraction, builtin-root set,
+  matching normalization) lives on the per-language adapter; this
+  class only wires the shared verdict ladder (local → indexed →
+  registry → builtin → external) into it.
 
   The mapping is built once per run (never persisted — module
   docstring explains why) and returned in the run stats.
@@ -241,70 +247,57 @@ class ImportGate:
 
   def __init__(self, indexed_names):
     self._index = {_normalized(name): name for name in indexed_names}
-    self._stdlib = frozenset(sys.stdlib_module_names)
+    self._adapter_for = {}
     self.mapping = {}
+
+  def _adapter(self, language):
+    """Resolve (and cache) the adapter owning one language tag."""
+    adapter = self._adapter_for.get(language)
+    if adapter is None:
+      adapter = adapter_for_language(language)
+      if adapter is None:
+        raise ValueError(f"No adapter registered for language {language!r}")
+      self._adapter_for[language] = adapter
+    return adapter
 
   def classify(self, raw_import, language, local_modules):
     """Classify one raw import string; verdicts cached per run."""
     cache_key = f"{language}:{raw_import}"
     if cache_key not in self.mapping:
-      self.mapping[cache_key] = self._resolve(raw_import, language, local_modules)
+      adapter = self._adapter(language)
+      self.mapping[cache_key] = self._resolve(adapter, raw_import, local_modules)
     return self.mapping[cache_key]
 
-  def _resolve(self, raw_import, language, local_modules):
-    if language == "cpp":
-      roots = self._cpp_roots(raw_import)
-      if not roots:
-        # Extension-less bracket includes with no path are language
-        # headers (``<vector>``): KNOWN by definition.
-        return (IMPORT_KNOWN, None)
-      for root in roots:
-        verdict, target = self._match(root, local_modules, raw_import)
-        if verdict != IMPORT_EXTERNAL:
-          return verdict, target
-      if raw_import.startswith("<") and roots[0] in _TOOLCHAIN_INCLUDE_DIRS:
-        # Compiler-extension namespaces (``ext/``, ``bits/``, ``sys/``
-        # ...) are toolchain-provided, never anchorable research
-        # targets; only reach here when no local/indexed/registry
-        # entry claimed them.
-        return (IMPORT_KNOWN, None)
-      return (IMPORT_EXTERNAL, raw_import)
-    root = _normalized(raw_import.split(".")[0])
-    if root in self._stdlib:
+  def _resolve(self, adapter, raw_import, local_modules):
+    """Shared ladder over adapter-declared root candidates."""
+    roots = adapter.import_roots(raw_import)
+    if not roots:
+      # Extension-less bracket includes with no path are language
+      # headers (``<vector>``): KNOWN by definition.
       return (IMPORT_KNOWN, None)
-    return self._match(root, local_modules, raw_import)
+    for root in roots:
+      verdict, target = self._match(adapter, root, local_modules, raw_import)
+      if verdict != IMPORT_EXTERNAL:
+        return verdict, target
+    if adapter.is_builtin_import(raw_import, roots):
+      # Compiler-provided roots (``ext/``, ``bits/``, ``sys/`` ...) are
+      # toolchain namespaces, never anchorable research targets; they
+      # only reach here when no local/indexed/registry entry claimed
+      # them.
+      return (IMPORT_KNOWN, None)
+    return (IMPORT_EXTERNAL, raw_import)
 
-  def _match(self, root, local_modules, raw_import):
-    """Ladder shared by both languages: local, indexed, registry."""
-    if root in local_modules or _normalized(root) in local_modules:
+  def _match(self, adapter, root, local_modules, raw_import):
+    """Ladder shared by all languages: local, indexed, registry."""
+    normalized = adapter.normalize_root(root)
+    if root in local_modules or normalized in local_modules:
       return (IMPORT_INTERNAL, None)
-    indexed = self._index.get(_normalized(root))
+    indexed = self._index.get(normalized)
     if indexed is not None:
       return (IMPORT_INTERNAL, f"package:{indexed}")
     if KnownEcosystemRegistry.classify(root) is EcosystemClassification.KNOWN:
       return (IMPORT_KNOWN, None)
     return (IMPORT_EXTERNAL, raw_import)
-
-  @staticmethod
-  def _cpp_roots(raw_import):
-    """Candidate include roots, most specific first.
-
-    ``<eigen3/Eigen/Dense>`` installs under a system prefix, so the
-    *second* path segment (``Eigen``) is the real ecosystem root; both
-    segments are candidates. ``..`` steps in quoted includes are
-    dropped before the first segment is read.
-    """
-    body = (raw_import[1:-1]
-            if raw_import.startswith("<") else raw_import.strip('"')).strip()
-    segments = [s for s in body.replace("\\", "/").split("/") if s and s != ".."]
-    if not segments:
-      return []
-    if raw_import.startswith("<") and len(segments) == 1:
-      return []  # language header, no anchor to check
-    candidates = [segments[0]]
-    if raw_import.startswith("<") and len(segments) >= 2:
-      candidates.append(segments[1])
-    return candidates
 
 
 class IndexPipeline:
@@ -466,6 +459,7 @@ class IndexPipeline:
     self._usage = aggregate_usage(parse_results)
     externals = []
     unresolvables = []
+    cpp_adapter_cls = adapter_for_language("cpp")
     for rel, result in sorted(parse_results.items()):
       imports = result.module_imports
       for raw in imports.python:
@@ -487,11 +481,9 @@ class IndexPipeline:
       for raw in imports.cpp_system + imports.cpp_local:
         if gate.classify(raw, "cpp", local_modules)[0] != IMPORT_EXTERNAL:
           continue
-        resolved = False
-        for root in ImportGate._cpp_roots(raw):
-          if _resolve_external_source(root, self._source_lookup_paths):
-            resolved = True
-            break
+        resolved = any(
+            _resolve_external_source(root, self._source_lookup_paths)
+            for root in cpp_adapter_cls.import_roots(raw))
         if not resolved:
           gate.mapping[f"cpp:{raw}"] = (
               IMPORT_EXTERNAL_UNRESOLVABLE,
@@ -529,8 +521,8 @@ class IndexPipeline:
       # websearch those APIs; heavy usage -> queued for a full reindex
       # when its source becomes locatable.
       lanes = {}
-      for rel, raw in unresolvables:
-        root = self._lane_root(raw, parse_results[rel].module_imports)
+      for _rel, raw in unresolvables:
+        root = self._lane_root(raw, package.language)
         lanes[root] = self._lane_for_root(root)
       self._websearch_lanes = lanes
     return gate
@@ -554,10 +546,11 @@ class IndexPipeline:
         _LOG.info("websearch lane: reusing cached findings for %s", root)
         continue
       apis = self._usage.get(root, {}).get("apis", [])
-      if root.startswith("cpp:"):
-        query = f"{root[4:]} C++ library {' '.join(apis[:3])}".strip()
-      else:
-        query = f"{root} python library {' '.join(apis[:3])}".strip()
+      # The lane key's language prefix routes the query template to the
+      # owning adapter (bare root for Python, "cpp:"-prefixed include
+      # root for C++).
+      adapter = adapter_for_language("cpp" if root.startswith("cpp:") else "python")
+      query = adapter.search_query(root, apis)
       digest = self._web_search_call(root, query, apis)
       if digest is None:
         continue
@@ -615,23 +608,17 @@ class IndexPipeline:
     return self._websearch_config["policy"]
 
   @staticmethod
-  def _lane_root(raw_import, module_imports):
+  def _lane_root(raw_import, language):
     """Language-tagged lane key for one unresolvable raw import.
 
-    Python keeps the bare root (``requests``); C++ includes — bracketed
-    or quoted — get the ``cpp:`` prefix, the same convention as the
-    gate's verdict map, over the gate's sanitized root candidates
-    (``<...>`` stripped, ``..`` dropped, most-specific first). Never
-    empty for an unresolvable include: single-segment bracket forms
-    carry no resolution anchor, so the gate cannot mark them
+    Delegates to the language's ``lane_key`` hook (bare dotted root
+    for Python, ``"cpp:"-prefixed include root for C++); never empty
+    for an unresolvable import: single-segment bracket includes carry
+    no resolution anchor, so the gate cannot mark them
     EXTERNAL_UNRESOLVABLE in the first place.
     """
-    if not (raw_import.startswith("<") or raw_import.startswith('"')):
-      return raw_import.split(".")[0]
-    for root in ImportGate._cpp_roots(raw_import):
-      if root:
-        return f"cpp:{root}"
-    raise AssertionError(f"unresolvable include without a root: {raw_import!r}")
+    adapter = adapter_for_language(language)
+    return adapter.lane_key(raw_import)
 
   def _lane_for_root(self, root):
     """Reindex vs websearch lane for one unresolvable import root.
@@ -664,22 +651,16 @@ class IndexPipeline:
     flat root layouts (``mod.py`` with ``import mod``) resolve.
     """
     modules = set()
+    adapter_by_language = {}
     for rel in parse_results:
-      if rel.endswith(".py"):
-        parts = rel[:-3].split("/")
-        if parts[-1] == "__init__":
-          parts = parts[:-1]
-        for depth in range(1, len(parts) + 1):
-          modules.add("/".join(parts[:depth]))
-      else:
-        # C++/other source files: directories and header/source file
-        # names are the anchors quoted includes resolve against
-        # (``"detail/base.h"`` matches the dir prefix chain; flat
-        # sibling includes like fmt's ``"core.h"`` match the file
-        # name). Python layouts are unaffected.
-        parts = rel.split("/")
-        for depth in range(1, len(parts) + 1):
-          modules.add("/".join(parts[:depth]))
+      adapter_cls = get_adapter(rel)
+      if adapter_cls is None:
+        continue  # non-source extensions never contribute anchors
+      language_hook = adapter_by_language.get(adapter_cls.LANGUAGE_NAME)
+      if language_hook is None:
+        language_hook = adapter_cls.local_module_names
+        adapter_by_language[adapter_cls.LANGUAGE_NAME] = language_hook
+      modules.update(language_hook(rel, package.name))
     # The package's own root name is importable from within it (a
     # sibling module may import ``<name>.other_module`` from a *flat*
     # layout where the workspace root IS the package).
