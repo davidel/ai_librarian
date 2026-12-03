@@ -80,7 +80,11 @@ from ai_librarian.parsing import (
     cpp_adapter,  # noqa: F401
     python_adapter,  # noqa: F401
 )
-from ai_librarian.parsing.base import adapter_for_language, get_adapter
+from ai_librarian.parsing.base import (
+    adapter_for_language,
+    get_adapter,
+    languages,
+)
 from ai_librarian.parsing.registry import (
     EcosystemClassification,
     KnownEcosystemRegistry,
@@ -459,39 +463,34 @@ class IndexPipeline:
     self._usage = aggregate_usage(parse_results)
     externals = []
     unresolvables = []
-    cpp_adapter_cls = adapter_for_language("cpp")
+    adapters = {language: adapter_for_language(language) for language in languages()}
     for rel, result in sorted(parse_results.items()):
       imports = result.module_imports
-      for raw in imports.python:
-        if gate.classify(raw, "python", local_modules)[0] != IMPORT_EXTERNAL:
+      # Iterate the emitting adapter's declared groups, not per-language
+      # field names: a new language plugs in by declaring its groups and
+      # hooks — this stage never learns a new field name.
+      for language, adapter_cls in adapters.items():
+        if language != package.language:
           continue
-        if _resolve_external_source(raw.split(".")[0],
-                                    self._source_lookup_paths) is None:
-          # No local source anywhere under the lookup paths: a distinct
-          # verdict so the CLI's discovery pass (EXTERNAL-only) skips
-          # it. The lane decision (reindex vs websearch vs fail) is the
-          # gate stage's job, driven by policy — never a guess.
-          gate.mapping[f"python:{raw}"] = (
-              IMPORT_EXTERNAL_UNRESOLVABLE,
-              raw,
-          )
-          unresolvables.append((rel, raw))
-        else:
-          externals.append((rel, raw))
-      for raw in imports.cpp_system + imports.cpp_local:
-        if gate.classify(raw, "cpp", local_modules)[0] != IMPORT_EXTERNAL:
-          continue
-        resolved = any(
-            _resolve_external_source(root, self._source_lookup_paths)
-            for root in cpp_adapter_cls.import_roots(raw))
-        if not resolved:
-          gate.mapping[f"cpp:{raw}"] = (
-              IMPORT_EXTERNAL_UNRESOLVABLE,
-              raw,
-          )
-          unresolvables.append((rel, raw))
-        else:
-          externals.append((rel, raw))
+        for group in adapter_cls.IMPORT_GROUPS:
+          for raw in imports.imports.get(group, ()):
+            if gate.classify(raw, language, local_modules)[0] != IMPORT_EXTERNAL:
+              continue
+            if any(
+                _resolve_external_source(root, self._source_lookup_paths) is None
+                for root in adapter_cls.import_roots(raw)):
+              # No local source anywhere under the lookup paths: a
+              # distinct verdict so the CLI's discovery pass
+              # (EXTERNAL-only) skips it. The lane decision (reindex vs
+              # websearch vs fail) is the gate stage's job, driven by
+              # policy — never a guess.
+              gate.mapping[f"{language}:{raw}"] = (
+                  IMPORT_EXTERNAL_UNRESOLVABLE,
+                  raw,
+              )
+              unresolvables.append((rel, raw))
+            else:
+              externals.append((rel, raw))
     if externals or unresolvables:
       # Verdicts are persisted even on the failure path: the CLI's
       # auto-index reads them to discover which providers to index
@@ -548,8 +547,8 @@ class IndexPipeline:
       apis = self._usage.get(root, {}).get("apis", [])
       # The lane key's language prefix routes the query template to the
       # owning adapter (bare root for Python, "cpp:"-prefixed include
-      # root for C++).
-      adapter = adapter_for_language("cpp" if root.startswith("cpp:") else "python")
+      # root for C++)
+      adapter = adapter_for_language(self._lane_language(root))
       query = adapter.search_query(root, apis)
       digest = self._web_search_call(root, query, apis)
       if digest is None:
@@ -619,6 +618,20 @@ class IndexPipeline:
     """
     adapter = adapter_for_language(language)
     return adapter.lane_key(raw_import)
+
+  @staticmethod
+  def _lane_language(root):
+    """Inverse of `_lane_root`: the language tag encoded in a lane key.
+
+    The only lane-key *decoder* in the codebase: matches the ``"cpp:"``
+    lane-key prefix convention declared by the C++ adapter's
+    ``lane_key`` hook. Adding a language with a distinct lane-key
+    prefix means extending this one mapping — every lane consumer
+    (search, web context) keeps asking this hook.
+    """
+    if root.startswith("cpp:"):
+      return "cpp"
+    return "python"
 
   def _lane_for_root(self, root):
     """Reindex vs websearch lane for one unresolvable import root.
@@ -1120,6 +1133,7 @@ class IndexPipeline:
        so summaries describe the unknown API instead of hallucinating.
     Empty when the item touches neither.
     """
+    package = self._package
     members = set(item["members"])
     known_roots = sorted(
         root for root in self._usage if root not in self._websearch_lanes and
@@ -1127,7 +1141,7 @@ class IndexPipeline:
         members.intersection(self._usage[root]["symbols"]))
     web_roots = sorted(
         root for root in self._websearch_findings
-        if (root.startswith("cpp:") or
+        if (self._lane_language(root) != package.language or
             members.intersection(self._usage.get(root, {}).get("symbols", ()))))
     lines = []
     if known_roots:

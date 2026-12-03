@@ -162,11 +162,29 @@ class InstallSpec(InstallSpecBase):
     return cls(**raw)
 
 
+def _language_tags():
+  """Adapter-declared language tags, imported lazily.
+
+  ``models`` is imported by nearly everything; ``parsing`` (tree-sitter,
+  libclang) must stay off its import path — the registry is read only
+  when a `PackageRecord` is constructed or validated.
+  """
+  from ai_librarian.parsing.base import languages
+
+  return languages()
+
+
 class PackageRecord(PackageRecordBase):
   """Package identity, origin, and portable path anchors."""
 
   ORIGIN_TYPES = ("local", "github", "git_url")
   LANGUAGES = ("python", "cpp")
+
+  def _check_language(self, language):
+    tags = _language_tags()
+    if tags and language not in tags:
+      raise ValueError(f"PackageRecord.language must be one of {tags!r}; "
+                       f"got {language!r}")
 
   def __new__(
       cls,
@@ -182,6 +200,7 @@ class PackageRecord(PackageRecordBase):
   ):
     if origin_type not in cls.ORIGIN_TYPES:
       raise ValueError(f"PackageRecord.origin_type must be one of {cls.ORIGIN_TYPES!r}")
+    cls._check_language(cls, language)
     self = super().__new__(
         cls,
         package_id=package_id,
@@ -424,65 +443,77 @@ class DynamicCall(DynamicCallBase):
 ModuleImportsBase = namedtuple(
     "ModuleImportsBase",
     [
-        "python",
-        "cpp_system",
-        "cpp_local",
+        "imports",
         "bindings",
     ],
 )
-ModuleImportsBase.__new__.__defaults__ = ((), (), (), ())
+ModuleImportsBase.__new__.__defaults__ = ((), ())
 
 
 class ModuleImports(ModuleImportsBase):
   """All imports/includes of exactly one source file.
 
   Import data is file-level, not symbol-level: a C++ header/impl merge
-  produces one symbol from two files, so per-symbol imports would be
-  ambiguous. ``ParseResult.module_imports`` keys this record by the
-  package-root-relative file path.
-
-  Attributes:
-    python: Sorted ``import`` / ``from x import y`` roots (``x.y`` form
-      normalized to the dotted root, aliases dropped).
-    cpp_system: Sorted ``#include <...>`` headers (bracket form kept
-      verbatim, e.g. ``<vector>``).
-    cpp_local: Sorted ``#include "..."`` headers (quote form kept verbatim).
-    bindings: Sorted ``binding=dotted.path`` strings — the in-file name a
-      call site references (``pd.read_csv``) mapped to the module it was
-      imported from (``pd=pandas``). Deliberately redundant with
-      ``python`` (the same dotted root appears in both): the Python
-      adapter emits aliases *and* roots, the C++ adapter cannot emit
-      bindings at all, and the usage-surface aggregator joins
-      ``CallEdge.receiver`` against this map.
+  produces one symbol from two files.
+  ``imports`` is language-shaped: keys are the emitting adapter's
+  declared import groups (Python emits ``python``, C++ emits
+  ``cpp_system``/``cpp_local`` — see the adapters' ``IMPORT_GROUPS``
+  declaration), values are the verbatim written-form strings of that
+  group. Downstream stages (the import gate, the websearch lane)
+  never hard-code this shape: they iterate the adapter's declared
+  groups, so adding a language does not touch this record.
+  ``bindings`` is deliberately language-neutral: the alias map a call
+  site references (``pd.read_csv``) mapped to the module it was
+  imported from (``pd=pandas``). Deliberately redundant with the
+  module-carrying import group (the same dotted root appears in
+  both): the Python adapter emits aliases *and* roots, and the
+  usage-surface aggregator joins ``CallEdge.receiver`` against this
+  map.
   """
 
-  def __new__(cls, python=(), cpp_system=(), cpp_local=(), bindings=()):
+  def __new__(cls, imports=None, bindings=()):
     return super().__new__(
         cls,
-        python=tuple(_validate_string_list("python", list(python))),
-        cpp_system=tuple(_validate_string_list("cpp_system", list(cpp_system))),
-        cpp_local=tuple(_validate_string_list("cpp_local", list(cpp_local))),
+        imports={
+            group: tuple(_validate_string_list(group, list(strings)))
+            for group, strings in dict(imports or {}).items()
+        },
         bindings=tuple(_validate_string_list("bindings", list(bindings))),
     )
 
   @classmethod
-  def build(cls, python=(), cpp_system=(), cpp_local=(), bindings=()):
-    """Deduplicate and sort; call this instead of the raw constructor."""
+  def build(cls, imports=None, bindings=()):
+    """Deduplicate and sort; call this instead of the raw constructor.
+
+    Args:
+      imports: Mapping of declared import-group name -> verbatim
+        written-form strings (``{"python": [...], "bindings": []}`` /
+        ``{"cpp_system": [...], "cpp_local": [...]}``). Order is
+        normalized: groups sort by name, strings dedupe and sort
+        within a group, so identical import sets hash identically.
+      bindings: ``name=dotted.path`` alias strings.
+    """
     return cls(
-        python=sorted(set(python)),
-        cpp_system=sorted(set(cpp_system)),
-        cpp_local=sorted(set(cpp_local)),
+        imports={
+            group: sorted(set(strings))
+            for group, strings in sorted((imports or {}).items())
+        },
         bindings=sorted(set(bindings)),
     )
 
   def to_dict(self):
-    return {key: list(value) for key, value in self._asdict().items()}
+    return {
+        "imports": {
+            group: list(strings) for group, strings in self.imports.items()
+        },
+        "bindings": list(self.bindings),
+    }
 
   @classmethod
   def from_dict(cls, raw):
     if not isinstance(raw, dict):
       raise TypeError("ModuleImports.from_dict expects a dict")
-    return cls(**raw)
+    return cls(imports=raw.get("imports", {}), bindings=raw.get("bindings", ()))
 
 
 ExtractedSymbolBase = namedtuple(

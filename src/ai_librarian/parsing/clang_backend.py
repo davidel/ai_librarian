@@ -345,7 +345,7 @@ def _scan_imports(content):
       system.append(spelling)
     else:
       local.append(spelling[1:-1])
-  return ModuleImports.build(cpp_system=system, cpp_local=local)
+  return ModuleImports.build(imports={"cpp_system": system, "cpp_local": local})
 
 
 def _make_result(symbols, imports):

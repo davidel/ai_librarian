@@ -122,9 +122,9 @@ def test_include_split_system_vs_local():
       path="pkg/mod.hpp",
   )
   imports = result.module_imports.to_dict()
-  assert imports["cpp_system"] == ["<boost/optional.hpp>", "<vector>"]
-  assert imports["cpp_local"] == ["geometry/point.hpp", "util.hpp"]
-  assert imports["python"] == []
+  assert imports["imports"]["cpp_system"] == ["<boost/optional.hpp>", "<vector>"]
+  assert imports["imports"]["cpp_local"] == ["geometry/point.hpp", "util.hpp"]
+  assert imports["bindings"] == []
 
 
 def test_call_classification_attribute_namespace_plain():

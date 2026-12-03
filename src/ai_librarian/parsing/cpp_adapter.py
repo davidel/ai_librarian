@@ -133,10 +133,18 @@ class CppAdapter(LanguageAdapter):
     prefixed for include strings, so the websearch lane searches a
     *package* (the umbrella root) rather than one header file.
   * ``search_query`` — ``"<root> C++ library <apis>"``.
+  * ``IMPORT_GROUPS`` — the ``cpp_system``/``cpp_local`` split:
+    angle-bracket includes vs quoted includes. The grouping matters
+    because the registry matches ecosystem headers like
+    ``<boost/optional.hpp>`` while ``"geometry/shape.hpp"`` is
+    package wiring — and the gate's ordering (local before registry)
+    falls out of the *groups*, not the strings.
   """
 
   LANGUAGE_NAME = "cpp"
   EXTENSIONS = (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".h", ".hxx")
+  IMPORT_GROUPS = ("cpp_local", "cpp_system")
+  MANIFEST_KINDS = ("cmake", "conanfile", "vcpkg")
   BUILTIN_ROOTS = _TOOLCHAIN_INCLUDE_DIRS
 
   def extract_file(self, file_path, content, package_root=None):
@@ -558,7 +566,7 @@ class CppAdapter(LanguageAdapter):
         # Strip the quotes but keep the path verbatim.
         path = path.strip('"')
         local.append(path)
-    return ModuleImports.build(cpp_system=system, cpp_local=local)
+    return ModuleImports.build(imports={"cpp_system": system, "cpp_local": local})
 
   # -- symbol extraction ----------------------------------------------------
 

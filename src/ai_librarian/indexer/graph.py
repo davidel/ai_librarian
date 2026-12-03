@@ -50,6 +50,7 @@ Design choices recorded for future archaeology:
 """
 
 from ai_librarian.models import ExtractedSymbol, content_digest
+from ai_librarian.parsing.base import get_adapter
 
 __all__ = ["SymbolGraph"]
 
@@ -204,9 +205,12 @@ class SymbolGraph:
     #   1. enclosing class scope (C++ unqualified member/static call)
     #   2. caller's namespace scope (C++ free function in same ns)
     #   3. caller's module scope (Python: the module of the *file*,
-    #     mirroring PythonAdapter._module_prefix — this is what makes
-    #     ``return g(x)`` inside mod.py resolve to ``mod.g``)
-    #   4. the bare name as written (last resort; matches only when a
+    #     via the language adapter's ``module_prefix`` hook — this is
+    #     what makes ``return g(x)`` inside mod.py resolve to ``mod.g``;
+    #     C++ adapters return the empty prefix and this candidate is
+    #     skipped)
+    #   4. global scope (Python top-level function in a bare file)
+    #   5. the bare name as written (last resort; matches only when a
     #     symbol exists at exactly that qualified name)
     # All candidates together must hit exactly one symbol or the edge
     # is dropped — Python name lookup crosses files only via imports,
@@ -228,20 +232,21 @@ class SymbolGraph:
       return self._by_name(hits.pop()).symbol_id
     return None
 
-  @staticmethod
-  def _module_of(symbol):
-    """Dotted module of the symbol's file (Python only; None otherwise).
+  def _module_of(self, symbol):
+    """Dotted module prefix of the symbol's file, or None.
 
-    Mirrors PythonAdapter._module_prefix so call resolution and symbol
-    naming share one module-path convention.
+    Delegates to the file's language adapter ``module_prefix`` hook —
+    the same convention the adapter used when *naming* these symbols,
+    so call resolution and symbol naming cannot drift. Adapters whose
+    qualified names carry no file-derived module component (C++) return
+    the empty string, which this method surfaces as None: the plain-call
+    candidate list then simply skips the module-scope candidate.
     """
-    if not symbol.relative_path.endswith(".py"):
+    adapter = get_adapter(symbol.relative_path)
+    if adapter is None:
       return None
-    base = symbol.relative_path[:-3]
-    parts = [p for p in base.split("/") if p]
-    if parts and parts[-1] == "__init__":
-      parts = parts[:-1]
-    return ".".join(parts)
+    module = adapter.module_prefix(symbol.relative_path)
+    return module or None
 
   def _member_id(self, class_qualified_name, method_name):
     """symbol_id of ``{Class}.{method}`` (adapters' member separator)."""

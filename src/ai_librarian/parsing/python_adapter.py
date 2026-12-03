@@ -71,10 +71,17 @@ class PythonAdapter(LanguageAdapter):
   * ``lane_key`` — the bare root; Python verdict keys and websearch
     lanes carry no prefix.
   * ``search_query`` — ``"<root> python library <apis>"``.
+  * ``IMPORT_GROUPS`` — the single ``python`` group: every import
+    statement contributes one root string.
+  * ``module_prefix`` — the dotted module path of a file (``pkg.mod``
+    for ``pkg/mod.py``); the call graph's module-scope candidate
+    enumeration reuses this so resolution and naming agree.
   """
 
   LANGUAGE_NAME = "python"
   EXTENSIONS = (".py",)
+  IMPORT_GROUPS = ("python",)
+  MANIFEST_KINDS = ("pyproject", "setup_py")
   BUILTIN_ROOTS = frozenset(sys.stdlib_module_names)
 
   @staticmethod
@@ -109,7 +116,7 @@ class PythonAdapter(LanguageAdapter):
     return {"/".join(parts[:depth]) for depth in range(1, len(parts) + 1)}
 
   @staticmethod
-  def _module_prefix(file_path):
+  def module_prefix(file_path):
     """Dotted module path from a package-root-relative ``.py`` path.
 
     ``pkg/mod.py`` → ``pkg.mod``; ``pkg/__init__.py`` → ``pkg``. Python
@@ -159,7 +166,7 @@ class PythonAdapter(LanguageAdapter):
         inner = node
       else:
         continue
-      module_prefix = self._module_prefix(file_path)
+      module_prefix = self.module_prefix(file_path)
       if inner.type == "function_definition":
         symbols.append(
             self._extract_function(
@@ -235,7 +242,7 @@ class PythonAdapter(LanguageAdapter):
     name = _node_text(left, source).strip()
     if name == "__all__":
       return None, None
-    module_prefix = self._module_prefix(file_path)
+    module_prefix = self.module_prefix(file_path)
     qualified = f"{module_prefix}.{name}" if module_prefix else name
     signature = _node_text(node, source).strip()
     if len(signature) > 120:
@@ -315,7 +322,7 @@ class PythonAdapter(LanguageAdapter):
         module_text = _node_text(module, source).strip()
         imports.append(module_text)
         bindings.extend(self._bindings_from_import_node(node, source))
-    return ModuleImports.build(python=imports, bindings=bindings)
+    return ModuleImports.build(imports={"python": imports}, bindings=bindings)
 
   def _bindings_from_import_node(self, node, source):
     """Alias-binding strings (``pd=pandas``) for one import node.
@@ -401,7 +408,7 @@ class PythonAdapter(LanguageAdapter):
     """Build the class ExtractedSymbol followed by its methods.
 
     Args:
-      module_prefix: Dotted module path (see `_module_prefix`); the
+      module_prefix: Dotted module path (see `module_prefix`); the
         class qualified name becomes ``mod.Name`` so symbol ids are
         unique across modules (``mod.fn`` naming).
     """

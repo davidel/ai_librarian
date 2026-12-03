@@ -239,10 +239,12 @@ def test_libclang_imports_match_structural_spelling(tmp_path):
   structural = CppAdapter().extract_file("reader.h", source, package_root=root)
   got = clang.module_imports.to_dict()
   want = structural.module_imports.to_dict()
-  assert got["cpp_system"] == ["<boost/optional.hpp>", "<cstdio>"]
-  assert want["cpp_system"] == got["cpp_system"]
-  assert got["cpp_local"] == ["detail/impl.h"]
-  assert want["cpp_local"] == got["cpp_local"]
+  got_imports = got["imports"]
+  want_imports = want["imports"]
+  assert got_imports["cpp_system"] == ["<boost/optional.hpp>", "<cstdio>"]
+  assert want_imports["cpp_system"] == got_imports["cpp_system"]
+  assert got_imports["cpp_local"] == ["detail/impl.h"]
+  assert want_imports["cpp_local"] == got_imports["cpp_local"]
 
 
 def test_libclang_system_include_leakage_guard(tmp_path):

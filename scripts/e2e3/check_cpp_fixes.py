@@ -188,10 +188,10 @@ def _check_cascade():
     imports = result.module_imports
     if imports is None:
       continue
-    for spelling in imports.cpp_system:
+    for spelling in imports.imports["cpp_system"]:
       if not (spelling.startswith("<") and spelling.endswith(">")):
         bad_sys.append(spelling)
-    for spelling in imports.cpp_local:
+    for spelling in imports.imports["cpp_local"]:
       if "<" in spelling or '"' in spelling or spelling.endswith(".so"):
         bad_local.append(spelling)
     calls_total += sum(len(s.calls) for s in result.symbols)

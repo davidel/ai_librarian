@@ -135,7 +135,7 @@ from pandas import DataFrame as DF
 from . import sibling
 from .relative import thing
 """)
-  assert result.module_imports.to_dict()["python"] == [
+  assert result.module_imports.to_dict()["imports"]["python"] == [
       "numpy.linalg",
       "os",
       "pandas",
@@ -161,6 +161,12 @@ from numpy import linalg
 from . import sibling
 from .relative import thing
 """)
+  assert result.module_imports.to_dict()["imports"]["python"] == [
+      "numpy",
+      "numpy.linalg",
+      "os",
+      "pandas",
+  ]
   assert result.module_imports.to_dict()["bindings"] == [
       "DF=pandas.DataFrame",
       "la=numpy.linalg",

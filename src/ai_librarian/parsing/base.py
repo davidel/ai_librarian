@@ -58,6 +58,12 @@ class LanguageAdapter:
     LANGUAGE_NAME: Lowercase language tag, e.g. ``python``, ``cpp``.
     EXTENSIONS: File suffixes (with leading dot) routed to this adapter,
       e.g. ``(".py",)`` or ``(".cpp", ".cc", ".hpp", ".h")``.
+    IMPORT_GROUPS: Ordered names of the import groups the adapter emits
+      into `ModuleImports.imports`, most-local first (Python emits
+      ``("python",)``, C++ emits ``("cpp_local", "cpp_system")``).
+      Downstream stages (the import gate, the websearch lane) iterate
+      this declaration instead of hard-coding per-language field
+      names, so adding a language never touches those stages.
 
   Subclasses may also override the import-grammar hooks below. Every
   hook is a pure function of its arguments so callers may cache per
@@ -71,6 +77,7 @@ class LanguageAdapter:
   #: C++. Consumed verbatim by the import gate's KNOWN verdict.
   BUILTIN_ROOTS = frozenset()
   EXTENSIONS = ()
+  IMPORT_GROUPS = ()
 
   def extract_file(self, file_path, content, package_root=None):
     """Extract symbols + module imports from one file.
@@ -92,6 +99,20 @@ class LanguageAdapter:
       ParseError: If the grammar cannot parse or a walker is confused.
     """
     raise NotImplementedError
+
+  @staticmethod
+  def module_prefix(file_path):
+    """Dotted module prefix for one file's qualified names, or ``""``.
+
+    Python names symbols ``mod.fn``/``mod.Class.method``; C++ names
+    them ``ns::Class::method`` (no file-derived prefix). The call
+    graph's scope-candidate enumeration (module-scope candidates) and
+    the adapters' symbol naming share this one convention, so a
+    language whose qualified names carry no module component returns
+    the empty string and the graph falls back to namespace scope.
+    """
+    del file_path
+    return ""
 
   @staticmethod
   def is_builtin_import(raw_import, roots):
@@ -306,6 +327,9 @@ def register_adapter(adapter_cls):
     raise ValueError(f"{adapter_cls.__name__} must set LANGUAGE_NAME")
   if not adapter_cls.EXTENSIONS:
     raise ValueError(f"{adapter_cls.__name__} must set EXTENSIONS")
+  if not adapter_cls.IMPORT_GROUPS:
+    raise ValueError(f"{adapter_cls.__name__} must declare at least one IMPORT_GROUPS "
+                     "entry (the names it emits into ModuleImports.imports)")
   for extension in adapter_cls.EXTENSIONS:
     if extension in _ADAPTERS:
       raise ValueError(f"Extension {extension} already bound")

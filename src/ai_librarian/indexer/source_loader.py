@@ -52,6 +52,12 @@ from collections import namedtuple
 from urllib.parse import urlparse
 
 from ai_librarian.models import PackageRecord
+from ai_librarian.parsing.base import (
+    adapter_for_language,
+    languages,
+)
+from ai_librarian.parsing.cpp_adapter import CppAdapter
+from ai_librarian.parsing.python_adapter import PythonAdapter
 
 __all__ = [
     "ManifestInfo",
@@ -163,8 +169,15 @@ def is_ignored_dir(name, gitignore):
 
 _IGNORED_SUFFIXES = (".pyc", ".pyo")
 
-_PYTHON_MANIFEST_KINDS = ("pyproject", "setup_py")
-_CPP_MANIFEST_KINDS = ("cmake", "conanfile", "vcpkg")
+#: Which parsed manifest kinds signal which language.
+#:
+#: MOVED to the adapters (Phase 5 language-seam refactor): each
+#: adapter's ``MANIFEST_KINDS`` is the single source of truth; this
+#: map only folds those declarations into the loader's view.
+_MANIFEST_KINDS_BY_LANGUAGE = {
+    adapter_cls.LANGUAGE_NAME: adapter_cls.MANIFEST_KINDS
+    for adapter_cls in (PythonAdapter, CppAdapter)
+}
 
 #: Longest manifest filename wins per kind; checked at the package root.
 _MANIFEST_FILES = (
@@ -701,7 +714,6 @@ _MANIFEST_READERS = {
     "makefile": _read_unparsed,
     "readme": _read_unparsed,
 }
-_CPP_EXTENSIONS = (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".h", ".hxx")
 
 
 def _detect_language(package_root, manifests):
@@ -713,23 +725,27 @@ def _detect_language(package_root, manifests):
   so the tiebreak matters. Census keeps manifest-less trees indexable.
   """
   kinds = {manifest.kind for manifest in manifests}
-  if kinds & set(_PYTHON_MANIFEST_KINDS):
-    return "python"
-  if kinds & set(_CPP_MANIFEST_KINDS):
-    return "cpp"
-  python_files = cpp_files = 0
+  # Decisive manifest first, in the adapters' registration order (the
+  # Python-beats-C++ tiebreak is the adapters' own registry order).
+  for language, kinds_of_language in _MANIFEST_KINDS_BY_LANGUAGE.items():
+    if kinds & set(kinds_of_language):
+      return language
+  # File-extension census fallback: one vote per source file, the
+  # adapter's own extension list is the single source of truth.
+  census = {language: 0 for language in languages()}
+  extensions_by_language = {
+      adapter_for_language(language).EXTENSIONS: language for language in languages()
+  }
   gitignore = gitignore_dirs(package_root)
   for _current, dirs, files in os.walk(package_root):
     dirs[:] = [d for d in dirs if not is_ignored_dir(d, gitignore)]
     for filename in files:
-      if filename.endswith(".py"):
-        python_files += 1
-      elif filename.endswith(_CPP_EXTENSIONS):
-        cpp_files += 1
-  if python_files >= cpp_files and python_files > 0:
-    return "python"
-  if cpp_files > 0:
-    return "cpp"
+      for extensions, language in extensions_by_language.items():
+        if filename.endswith(extensions):
+          census[language] += 1
+  scored = sorted(census.items(), key=lambda item: -item[1])
+  if scored and scored[0][1] > 0:
+    return scored[0][0]
   raise SourceLoadError(
       f"Cannot determine the language of {package_root!r}: no Python or "
       "C++ manifests and no .py/.cpp/.hpp sources")
