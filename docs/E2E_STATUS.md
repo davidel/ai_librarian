@@ -1,7 +1,8 @@
 # E2E Status
 
-Last updated: 2026-12-02 (end of session). Next session continues with
-the remaining fixture onboarding (see Roadmap).
+Last updated: 2026-12-03 (end of session). Next session continues with
+the remaining fixture onboarding and test gaps (see Roadmap).
+Blessed run baselines live in `scripts/e2e3/README.md`.
 
 ## Rigs
 
@@ -18,18 +19,31 @@ schemas, sha256-hash embeddings) and `websearch_config=None`. A socket
 spy counts every connect attempt made while the pipeline runs; a
 nonzero count fails the run, so "no network" is enforced, not assumed.
 
-## Verified results (2026-12-02)
+## Verified results (2026-12-03, post-cascade)
 
 | Fixture | Commit | Checks | Symbols | Edges | Cold run | Warm run |
 |---------|--------|--------|---------|-------|----------|----------|
-| attrs   | `cfc9a33b` | 47/47 | 250 | 100 | 12.8s | 5.5s |
-| fmt     | `50ba042c` | 36/36 | 891 | 457 | 161.9s | ~162s |
+| attrs   | `cfc9a33b` | 47/47 | 250 | 100 | 7.8s | ~1.6s |
+| fmt     | `50ba042c` | 40/40 | 2111 | 122 | 66.8s | ~15.0s |
 
 - Zero socket connects in every run; zero deferred symbols; zero parse
   errors beyond the documented known-limits files.
-- `dep_tree_hash` stable across cold/warm runs (determinism anchor).
-- Warm reruns confirm stamp-based idempotency (212 fresh skips when
-  store is warm).
+- fmt triples the structural symbol baseline (891 → 2111) because the
+  libclang-ng cascade rescues the macro-namespace headers (see below);
+  the check count moved 36 → 40 for the same reason: `fmt.yaml` was
+  re-curated against the cascade baseline (prefixed headline ids,
+  anchor edges, import verdicts keyed by importing file) rather than
+  the structural-only era.
+- Edge counts are not comparable across routes: the clang path pins
+  380 call-site evidence over 122 unique edges; the old structural run
+  counted 457 edges from its own (different) extraction.
+- `dep_tree_hash` is bit-identical across the cold and warm fmt runs
+  (determinism anchor).
+- Warm reruns confirm stamp-based idempotency (2099 of 2111 fmt
+  symbols skipped as fresh when the store is warm).
+- fmt cold dropped 161.9s → 66.8s despite tripling symbols: call-edge
+  resolution now uses a qualified-name index instead of a linear scan
+  (5.3x on the e2e3 workload).
 
 ## Assertion families (per fixture, curated only — no snapshot diffs)
 
@@ -81,17 +95,34 @@ were visible through the synthetic demo repos:
 
 ## Known parser limits (documented, not silently ignored)
 
-- `fmt` files driven by macro-openers (`FMT_BEGIN_NAMESPACE`,
-  `extern "C"` under preproc conditionals) still collapse into
-  tree-sitter ERROR nodes or yield no discovery targets:
-  `args.h`, `color.h`, `fmt-c.h`, `format.h`. Parse health flags them
-  every run; ground truth whitelists them explicitly.
-- Namespace prefixes opened by macros (`FMT_BEGIN_NAMESPACE`) are
-  absent from qualified names (`::format_to` instead of
-  `::fmt::format_to`).
+- RESOLVED (was roadmap item 5): macro-opened namespaces
+  (`FMT_BEGIN_NAMESPACE`) collapsed tree-sitter into ERROR nodes with
+  unqualified names. The pipeline now cascades: the structural parse
+  runs first, and when its result is suspect (total symbol loss or
+  bogus namespace-level functions) the file is re-extracted with
+  libclang-ng, which yields correctly qualified names
+  (`::fmt::format_to`) behind a std-leak guard. Availability is
+  conditional: `libclang-ng` is deliberately not a declared dependency
+  (commented out in `pyproject.toml`), and without it the pipeline
+  degrades to the structural baseline — that degraded route is pinned
+  by `check_cpp_fixes.py --scenario blocked` (9/9), the cascade route
+  by `--scenario cascade` (9/9).
+- Cascade-only behavior worth knowing: clang-path imports are raw
+  spellings (`<cstdio>` bracket-verbatim), so bracket includes under
+  toolchain directories (`ext/`, `bits/`, `sys/`, ...) fall back to
+  KNOWN only after the full local/indexed/registry ladder fails;
+  `<mystery/lib.h>` is still EXTERNAL.
+- Structural-route blind spot (unfixed, low impact): includes nested
+  inside preproc conditionals are invisible to the top-level-only
+  include walk; fmt's `ostream.h` pulls `<ext/stdio_filebuf.h>` this
+  way. The clang route sees them, which is what motivated the
+  toolchain-directory gate rule.
+- Cascade stragglers (accepted): 15 unprefixed extern-"C"/file-scope
+  globals declared in `fmt-c.h` — `::fmt::` prefix coverage is 99%.
 - Zero-symbol shims are legitimate: `fmt/include/fmt/base.h` (pure
-  include shim), `attrs` re-export modules (`validators.py`,
-  `converters.py`, `filters.py`, `setters.py`, `exceptions.py`).
+  include shim, zero symbols on BOTH routes — not a rescue target),
+  `attrs` re-export modules (`validators.py`, `converters.py`,
+  `filters.py`, `setters.py`, `exceptions.py`).
 
 ## Repo status / hygiene
 
@@ -104,11 +135,11 @@ were visible through the synthetic demo repos:
 ## Roadmap (next session)
 
 1. Onboard `requests` (expect urllib3/charset_normalizer KNOWN verdicts)
-   and `nlohmann-json` (template-heavy; exercises fix #3 hard).
+   and `nlohmann-json` (template-heavy; exercises the cascade via
+   `NLOHMANN_JSON_NAMESPACE_BEGIN` — same macro trick as fmt).
 2. Unit tests for the six library fixes (public `run()` seam only).
 3. Ground-truth schema unit test (`tests/python/test_e2e3_ground_truth.py`).
-4. Two full blessed runs (both fixtures, `--fresh`), baselines into
-   `scripts/e2e3/README.md`.
-5. Revisit the macro-namespace gap (`FMT_BEGIN_NAMESPACE`) if qualified
-   names matter for retrieval quality; otherwise document as accepted
-   limit.
+
+Done this session: blessed `--fresh` baselines for both fixtures into
+`scripts/e2e3/README.md`; macro-namespace gap resolved by the
+libclang-ng semantic fallback cascade.
