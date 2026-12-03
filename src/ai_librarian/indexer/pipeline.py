@@ -60,8 +60,8 @@ import sys
 import threading
 
 from ai_librarian.config import (
-    DEFAULT_DEFERRED_RETRY_ROUNDS,
-    DEFAULT_MAX_WORKERS,
+    INDEXER_DEFERRED_RETRY_ROUNDS,
+    INDEXER_MAX_WORKERS,
 )
 from ai_librarian.indexer.graph import SymbolGraph
 from ai_librarian.indexer.source_loader import gitignore_dirs, is_ignored_dir
@@ -303,8 +303,8 @@ class IndexPipeline:
                gateway,
                package,
                workspace,
-               max_workers=DEFAULT_MAX_WORKERS,
-               deferred_retry_rounds=DEFAULT_DEFERRED_RETRY_ROUNDS,
+               max_workers=INDEXER_MAX_WORKERS,
+               deferred_retry_rounds=INDEXER_DEFERRED_RETRY_ROUNDS,
                source_lookup_paths=(),
                websearch_config=None,
                web_searcher=None,

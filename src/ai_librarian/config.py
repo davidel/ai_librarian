@@ -3,9 +3,10 @@
 Precedence: CLI Flags > Environment Variables (`AI_LIBRARIAN_*`) >
 TOML/YAML Config File > Built-in Defaults.
 
-The built-in defaults themselves (the `DEFAULT_*` constants) may be
+The built-in defaults themselves (the domain-prefixed constants —
+`LLM_*`, `QUERY_*`, `INDEXER_*`, `EMBEDDING_*`, and `WS_*`) may be
 overridden at import time by same-named environment variables (e.g.
-`DEFAULT_RECALL_LIMIT=128`); they are the lowest-precedence layer, so
+`QUERY_RECALL_LIMIT=128`); they are the lowest-precedence layer, so
 a config file or `AI_LIBRARIAN_*` mapping value still wins when set.
 
 Environment variables map to config paths with `__` separators, e.g.
@@ -71,21 +72,21 @@ def _env_float(name, defval):
 
 
 # Built-in defaults. Each may be overridden at import time by a
-# same-named environment variable (e.g. DEFAULT_RECALL_LIMIT=128) —
+# same-named environment variable (e.g. QUERY_RECALL_LIMIT=128) —
 # the lowest precedence layer, below the config file and the
 # `AI_LIBRARIAN_*` env mapping, so a config value still wins when set.
-DEFAULT_BASE_URL = _env_str("DEFAULT_BASE_URL", "http://localhost:11434/v1")
-DEFAULT_MODEL = _env_str("DEFAULT_MODEL", "llama3.1:8b")
-DEFAULT_MAX_CONCURRENCY = _env_int("DEFAULT_MAX_CONCURRENCY", 4)
-DEFAULT_TIMEOUT_S = _env_float("DEFAULT_TIMEOUT_S", 120.0)
-DEFAULT_EMBEDDING_DIMENSION = _env_int("DEFAULT_EMBEDDING_DIMENSION", 768)
-DEFAULT_JSON_RETRY_ROUNDS = _env_int("DEFAULT_JSON_RETRY_ROUNDS", 3)
-DEFAULT_MAX_TOOL_ROUNDS = _env_int("DEFAULT_MAX_TOOL_ROUNDS", 4)
-DEFAULT_RECALL_LIMIT = _env_int("DEFAULT_RECALL_LIMIT", 50)
-DEFAULT_RERANK_POOL = _env_int("DEFAULT_RERANK_POOL", 20)
-DEFAULT_SEARCH_LIMIT = _env_int("DEFAULT_SEARCH_LIMIT", 10)
-DEFAULT_DEFERRED_RETRY_ROUNDS = _env_int("DEFAULT_DEFERRED_RETRY_ROUNDS", 2)
-DEFAULT_MAX_WORKERS = _env_int("DEFAULT_MAX_WORKERS", 4)
+LLM_BASE_URL = _env_str("LLM_BASE_URL", "http://localhost:11434/v1")
+LLM_MODEL = _env_str("LLM_MODEL", "llama3.1:8b")
+LLM_MAX_CONCURRENCY = _env_int("LLM_MAX_CONCURRENCY", 4)
+LLM_TIMEOUT_S = _env_float("LLM_TIMEOUT_S", 120.0)
+EMBEDDING_DIMENSION = _env_int("EMBEDDING_DIMENSION", 768)
+LLM_JSON_RETRY_ROUNDS = _env_int("LLM_JSON_RETRY_ROUNDS", 3)
+LLM_MAX_TOOL_ROUNDS = _env_int("LLM_MAX_TOOL_ROUNDS", 4)
+QUERY_RECALL_LIMIT = _env_int("QUERY_RECALL_LIMIT", 50)
+QUERY_RERANK_POOL = _env_int("QUERY_RERANK_POOL", 20)
+QUERY_SEARCH_LIMIT = _env_int("QUERY_SEARCH_LIMIT", 10)
+INDEXER_DEFERRED_RETRY_ROUNDS = _env_int("INDEXER_DEFERRED_RETRY_ROUNDS", 2)
+INDEXER_MAX_WORKERS = _env_int("INDEXER_MAX_WORKERS", 4)
 
 ENV_PREFIX = "AI_LIBRARIAN_"
 
@@ -127,12 +128,12 @@ DEFAULTS = {
     "providers": {},
     "llm": {
         "indexer_llm": {
-            "model": DEFAULT_MODEL,
-            "base_url": DEFAULT_BASE_URL,
+            "model": LLM_MODEL,
+            "base_url": LLM_BASE_URL,
         },
         "query_llm": {
-            "model": DEFAULT_MODEL,
-            "base_url": DEFAULT_BASE_URL,
+            "model": LLM_MODEL,
+            "base_url": LLM_BASE_URL,
         },
     },
     "index_store_uri": "sqlite://~/.ai_librarian/index.db",
@@ -159,17 +160,17 @@ DEFAULTS = {
     # result count of search_library (the CLI --limit default and the
     # MCP tool schema default all share it).
     "query": {
-        "recall_limit": DEFAULT_RECALL_LIMIT,
-        "rerank_pool": DEFAULT_RERANK_POOL,
-        "search_limit": DEFAULT_SEARCH_LIMIT,
+        "recall_limit": QUERY_RECALL_LIMIT,
+        "rerank_pool": QUERY_RERANK_POOL,
+        "search_limit": QUERY_SEARCH_LIMIT,
     },
     # Indexer knobs: how many extra worker rounds heal still-deferred
     # items whose dependencies completed during the run (0 disables
     # in-run repair; the ledger still defers them for the next run),
     # and the summary thread-pool width.
     "indexer": {
-        "deferred_retry_rounds": DEFAULT_DEFERRED_RETRY_ROUNDS,
-        "max_workers": DEFAULT_MAX_WORKERS,
+        "deferred_retry_rounds": INDEXER_DEFERRED_RETRY_ROUNDS,
+        "max_workers": INDEXER_MAX_WORKERS,
     },
     "websearch": {
         # "fallback": index locally when possible, else websearch the
@@ -186,16 +187,14 @@ DEFAULTS = {
         ],
         # SearXNG instance URL; required only when "searxng" is listed.
         "searxng_url": "",
-        # Import-time env-overridable (see the DEFAULT_* block): the
-        # WS_ prefix avoids colliding with the LLM profile's
-        # DEFAULT_TIMEOUT_S.
-        "max_results": _env_int("DEFAULT_MAX_RESULTS", 5),
-        "fetch_max_chars": _env_int("DEFAULT_FETCH_MAX_CHARS", 24000),
-        "timeout_s": _env_float("DEFAULT_WS_TIMEOUT_S", 10.0),
+        # Import-time env-overridable (see the constants block above).
+        "max_results": _env_int("WS_MAX_RESULTS", 5),
+        "fetch_max_chars": _env_int("WS_FETCH_MAX_CHARS", 24000),
+        "timeout_s": _env_float("WS_TIMEOUT_S", 10.0),
         # Distinct used APIs of one unknown module above which the
         # package looks like a library in use and is queued for a full
         # reindex instead of API-level websearch.
-        "max_unknown_apis": _env_int("DEFAULT_MAX_UNKNOWN_APIS", 8),
+        "max_unknown_apis": _env_int("WS_MAX_UNKNOWN_APIS", 8),
     },
 }
 
@@ -269,7 +268,7 @@ class LlmProfile:
                name,
                model,
                stack,
-               base_url=DEFAULT_BASE_URL,
+               base_url=LLM_BASE_URL,
                api_key=None,
                temperature=None,
                max_tokens=None,
@@ -293,14 +292,14 @@ class LlmProfile:
     # names a rate explicitly.
     self.requests_per_minute = (None if requests_per_minute is None else _as_float(
         requests_per_minute, "requests_per_minute"))
-    self.max_concurrency = (DEFAULT_MAX_CONCURRENCY if max_concurrency is None else
-                            _as_int(max_concurrency, "max_concurrency"))
-    self.timeout_s = (DEFAULT_TIMEOUT_S if timeout_s is None else _as_float(
+    self.max_concurrency = (LLM_MAX_CONCURRENCY if max_concurrency is None else _as_int(
+        max_concurrency, "max_concurrency"))
+    self.timeout_s = (LLM_TIMEOUT_S if timeout_s is None else _as_float(
         timeout_s, "timeout_s"))
-    self.json_retry_rounds = (DEFAULT_JSON_RETRY_ROUNDS
+    self.json_retry_rounds = (LLM_JSON_RETRY_ROUNDS
                               if json_retry_rounds is None else self._positive_int(
                                   json_retry_rounds, "json_retry_rounds"))
-    self.max_tool_rounds = (DEFAULT_MAX_TOOL_ROUNDS if max_tool_rounds is None else
+    self.max_tool_rounds = (LLM_MAX_TOOL_ROUNDS if max_tool_rounds is None else
                             self._positive_int(max_tool_rounds, "max_tool_rounds"))
     self.embedding = dict(embedding or {})
     self.embedding_stack = list(embedding_stack or [])
@@ -320,7 +319,7 @@ class LlmProfile:
 
   @property
   def embedding_dimension(self):
-    raw = self.embedding.get("dimension", DEFAULT_EMBEDDING_DIMENSION)
+    raw = self.embedding.get("dimension", EMBEDDING_DIMENSION)
     return _as_int(raw, "embedding.dimension")
 
   def to_dict(self):
@@ -558,7 +557,7 @@ def _resolve_embedding_lane(profile_raw, name, providers, profile_rpm, profile_t
     if provider is None:
       # Bare model: lane value, then profile value, then global default.
       meta["base_url"] = (lane_base_url if lane_base_url is not None else
-                          profile_raw.get("base_url", DEFAULT_BASE_URL))
+                          profile_raw.get("base_url", LLM_BASE_URL))
       meta["api_key"] = (lane_api_key
                          if lane_api_key is not None else profile_raw.get("api_key"))
       meta["requests_per_minute"] = lane_rpm
@@ -720,7 +719,7 @@ def _materialize_profile(name, raw, providers, environ):
                                        f"llm.{name}.json_retry_rounds"))
   profile_max_tool_rounds = (None if raw.get("max_tool_rounds") is None else _as_int(
       raw["max_tool_rounds"], f"llm.{name}.max_tool_rounds"))
-  profile_timeout = (DEFAULT_TIMEOUT_S if raw.get("timeout_s") is None else _as_float(
+  profile_timeout = (LLM_TIMEOUT_S if raw.get("timeout_s") is None else _as_float(
       raw["timeout_s"], f"llm.{name}.timeout_s"))
   stack = []
   for meta in entries_meta:
@@ -750,7 +749,7 @@ def _materialize_profile(name, raw, providers, environ):
               raw=meta["raw"],
               provider=None,
               model=meta["model"],
-              base_url=raw.get("base_url", DEFAULT_BASE_URL),
+              base_url=raw.get("base_url", LLM_BASE_URL),
               api_key=raw.get("api_key"),
               requests_per_minute=profile_rpm,
               timeout_s=profile_timeout,
@@ -768,9 +767,8 @@ def _materialize_profile(name, raw, providers, environ):
       json_retry_rounds=profile_json_retry_rounds,
       max_tool_rounds=profile_max_tool_rounds,
       requests_per_minute=profile_rpm,
-      max_concurrency=(DEFAULT_MAX_CONCURRENCY
-                       if raw.get("max_concurrency") is None else _as_int(
-                           raw["max_concurrency"], f"llm.{name}.max_concurrency")),
+      max_concurrency=(LLM_MAX_CONCURRENCY if raw.get("max_concurrency") is None else
+                       _as_int(raw["max_concurrency"], f"llm.{name}.max_concurrency")),
       timeout_s=profile_timeout,
       embedding=raw.get("embedding") or {},
       embedding_stack=[

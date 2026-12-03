@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from ai_librarian.config import DEFAULT_BASE_URL, ConfigError, load_config
+from ai_librarian.config import LLM_BASE_URL, ConfigError, load_config
 from ai_librarian.llm import gateway as gateway_module
 from ai_librarian.llm.gateway import GatewayError, LLMGateway
 from ai_librarian.llm.transport import (
@@ -184,7 +184,7 @@ def test_lane_stack_replicas_same_model_two_endpoints():
   assert primary.base_url == "http://super:1/v1"
   assert fallback.model == "embed-replica"
   assert fallback.provider is None
-  assert fallback.base_url == DEFAULT_BASE_URL
+  assert fallback.base_url == LLM_BASE_URL
 
   # The reverse: bare primary, registry-owned fallback endpoint.
   profile = _profile({

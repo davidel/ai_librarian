@@ -561,7 +561,7 @@ def test_query_knobs_defaults_override_and_validation():
 
 
 # ---------------------------------------------------------------------------
-# Import-time env-overridable defaults (DEFAULT_* / DEFAULT_WS_*)
+# Import-time env-overridable defaults (LLM_*/QUERY_*/INDEXER_*/EMBEDDING_*/WS_*)
 # ---------------------------------------------------------------------------
 
 
@@ -591,7 +591,7 @@ def test_env_default_helpers_unset_set_and_malformed(monkeypatch):
 
 
 def test_default_constants_read_environment_at_import():
-  """The DEFAULT_* layer is env-resolved at import time.
+  """The domain-prefixed default constants are env-resolved at import time.
 
   Proven in a subprocess on purpose: an in-process module reload would
   re-create the config module's class objects and leave every other
@@ -606,18 +606,18 @@ def test_default_constants_read_environment_at_import():
 
   env = dict(os.environ)
   env.update({
-      "DEFAULT_RECALL_LIMIT": "128",
-      "DEFAULT_JSON_RETRY_ROUNDS": "2",
-      "DEFAULT_MODEL": "test:model",
-      "DEFAULT_FETCH_MAX_CHARS": "1234",
-      "DEFAULT_MAX_WORKERS": "9",
-      "DEFAULT_DEFERRED_RETRY_ROUNDS": "7",
+      "QUERY_RECALL_LIMIT": "128",
+      "LLM_JSON_RETRY_ROUNDS": "2",
+      "LLM_MODEL": "test:model",
+      "WS_FETCH_MAX_CHARS": "1234",
+      "INDEXER_MAX_WORKERS": "9",
+      "INDEXER_DEFERRED_RETRY_ROUNDS": "7",
   })
   probe = ("import json; from ai_librarian import config;"
            "print(json.dumps({"
-           "'recall': config.DEFAULT_RECALL_LIMIT,"
-           "'json_rounds': config.DEFAULT_JSON_RETRY_ROUNDS,"
-           "'model': config.DEFAULT_MODEL,"
+           "'recall': config.QUERY_RECALL_LIMIT,"
+           "'json_rounds': config.LLM_JSON_RETRY_ROUNDS,"
+           "'model': config.LLM_MODEL,"
            "'fetch_max_chars': config.DEFAULTS['websearch']['fetch_max_chars'],"
            "'query_recall': config.DEFAULTS['query']['recall_limit'],"
            "'indexer_workers': config.DEFAULTS['indexer']['max_workers'],"

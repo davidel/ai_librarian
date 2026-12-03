@@ -12,9 +12,9 @@ import logging
 import sqlite3
 
 from ai_librarian.config import (
-    DEFAULT_RECALL_LIMIT,
-    DEFAULT_RERANK_POOL,
-    DEFAULT_SEARCH_LIMIT,
+    QUERY_RECALL_LIMIT,
+    QUERY_RERANK_POOL,
+    QUERY_SEARCH_LIMIT,
 )
 from ai_librarian.llm import prompts
 from ai_librarian.llm.gateway import GatewayError
@@ -116,14 +116,14 @@ class SearchEngine:
   def __init__(self,
                store,
                gateway=None,
-               fetch_k=DEFAULT_RECALL_LIMIT,
-               rerank_pool=DEFAULT_RERANK_POOL):
+               fetch_k=QUERY_RECALL_LIMIT,
+               rerank_pool=QUERY_RERANK_POOL):
     self._store = store
     self._gateway = gateway
     self._fetch_k = fetch_k
     self._rerank_pool = rerank_pool
 
-  def search(self, query, limit=DEFAULT_SEARCH_LIMIT, rewrite=True, rerank=True):
+  def search(self, query, limit=QUERY_SEARCH_LIMIT, rewrite=True, rerank=True):
     """Run the full search pipeline; returns ranked result dicts.
 
     Args:

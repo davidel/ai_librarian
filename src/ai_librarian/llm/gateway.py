@@ -15,7 +15,7 @@ import time
 
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
-from ai_librarian.config import DEFAULT_JSON_RETRY_ROUNDS, DEFAULT_MAX_TOOL_ROUNDS
+from ai_librarian.config import LLM_JSON_RETRY_ROUNDS, LLM_MAX_TOOL_ROUNDS
 from ai_librarian.llm.transport import (
     AzureOpenAITransport,
     OpenAITransport,
@@ -132,9 +132,9 @@ class LLMGateway:
                max_tool_rounds=None):
     self._profile = profile
     self._cool_off_s = COOL_OFF_S if cool_off_s is None else cool_off_s
-    self._json_retry_rounds = (DEFAULT_JSON_RETRY_ROUNDS
+    self._json_retry_rounds = (LLM_JSON_RETRY_ROUNDS
                                if json_retry_rounds is None else json_retry_rounds)
-    self._max_tool_rounds = (DEFAULT_MAX_TOOL_ROUNDS
+    self._max_tool_rounds = (LLM_MAX_TOOL_ROUNDS
                              if max_tool_rounds is None else max_tool_rounds)
     self._retry_min_wait_s = (RETRY_MIN_WAIT_S
                               if retry_min_wait_s is None else retry_min_wait_s)
