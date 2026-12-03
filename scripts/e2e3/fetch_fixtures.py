@@ -32,6 +32,16 @@ FIXTURES = {
         "sha": "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03",
         "workspace": "include",
     },
+    # Headers-only C++ fixture: same include-root shape as fmt (the
+    # workspace "include/pybind11" resolves its include root one level
+    # up, so <pybind11/pybind11.h> self-includes map to workspace
+    # files). Depends only on Python.h + the STL, so it needs no
+    # provider packages.
+    "pybind11": {
+        "url": "https://github.com/pybind/pybind11",
+        "sha": "a2e59f0e7065404b44dfe92a28aca47ba1378dc4",
+        "workspace": "include/pybind11",
+    },
     # Providing packages for the requests fixture: the deps-first
     # invariant requires urllib3/certifi/idna to be indexed BEFORE
     # requests (resolvable EXTERNAL verdicts point their providers at

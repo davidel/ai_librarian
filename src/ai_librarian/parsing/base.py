@@ -174,6 +174,31 @@ class LanguageAdapter:
     return (rel_path,)
 
   @staticmethod
+  def resolve_file_relative(raw_import, including_rel):
+    """File-relative resolution for one import, or ``None``.
+
+    Some languages spell intra-package wiring relative to the
+    *including file's* directory (C++ quoted includes resolve
+    against it first, per the C preprocessor's quote form). When the
+    gate's workspace-root anchor ladder finds nothing, it consults
+    this hook so ``"peer.h"`` spelled from ``sub/x.h`` resolves to
+    ``sub/peer.h`` instead of misclassifying as EXTERNAL.
+
+    Args:
+      raw_import: Import string exactly as the adapter recorded it.
+      including_rel: Workspace-relative path of the file containing
+        the import, POSIX separators.
+
+    Returns:
+      str | None: Resolved workspace-relative path (POSIX
+      separators), or ``None`` when the language has no
+      file-relative grammar (the default) or the raw import is not
+      spelled file-relative.
+    """
+    del raw_import, including_rel
+    return None
+
+  @staticmethod
   def lane_key(raw_import):
     """Verdict-key and websearch-lane identifier for one raw import.
 

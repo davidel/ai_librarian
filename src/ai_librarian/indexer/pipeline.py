@@ -474,7 +474,27 @@ class IndexPipeline:
           continue
         for group in adapter_cls.IMPORT_GROUPS:
           for raw in imports.imports.get(group, ()):
-            if gate.classify(raw, language, local_modules)[0] != IMPORT_EXTERNAL:
+            verdict = gate.classify(raw, language, local_modules)
+            if verdict[0] != IMPORT_EXTERNAL:
+              continue
+            # File-relative import grammars (C++ quoted includes
+            # resolve against the including file's directory first)
+            # are invisible to the workspace-root anchor ladder: the
+            # same spelling can resolve from one directory and not
+            # another. Resolution is per including file, so it must
+            # bypass the classify cache; a hit re-keys the verdict
+            # under the resolved path's anchor. First resolution
+            # wins for a spelling included from several directories.
+            resolved = adapter_cls.resolve_file_relative(raw, rel)
+            # File-relative resolution only counts when the resolved
+            # path is actually a parsed file in this package — a bare
+            # spelling of a truly missing header must still surface
+            # as EXTERNAL.
+            if resolved is not None and resolved in parse_results:
+              gate.mapping[f"{language}:{raw}"] = (
+                  IMPORT_INTERNAL,
+                  None,
+              )
               continue
             if any(
                 _resolve_external_source(root, self._source_lookup_paths) is None

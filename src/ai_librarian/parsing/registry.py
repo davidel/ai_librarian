@@ -112,6 +112,7 @@ _CPP_ECOSYSTEM = frozenset({
     "CTRE",
     "catch2",
     "gtest",
+    "gmock",
     "protobuf",
     "grpc",
     "opencv2",

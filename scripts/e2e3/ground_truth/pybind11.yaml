@@ -1,0 +1,77 @@
+# Fixture: pybind11
+sha: a2e59f0e7065404b44dfe92a28aca47ba1378dc4
+language: cpp
+workspace: include/pybind11
+
+# Headers-only C++ fixture (the fmt shape, third macro-namespace
+# family): PYBIND11_NAMESPACE_BEGIN(pybind11) macro-opens the pybind11
+# namespace across 33 of 36 headers, exercising the libclang rescue on
+# the same cascade verified for fmt and nlohmann-json.
+#
+# Verified on the fresh parse at the pinned SHA (1795 symbols, 37
+# edges):
+#  - common.h (120-byte forwarding stub) and eigen.h (316-byte
+#    re-export stub) extract zero symbols on both backends; they are
+#    the fmt base.h analogues. detail/common.h is a real 54KB header
+#    (no relation).
+#  - Quoted self-includes resolve per C preprocessor semantics: the
+#    gate resolves bare single-segment spellings (e.g.
+#    "exception_translation.h" inside detail/class.h) against the
+#    including file's directory via the adapter's file-relative hook
+#    (see tests/python/test_file_relative_imports.py). Multi-segment
+#    quoted spellings ("detail/common.h") match the detail anchor
+#    chain; <pybind11/...> bracket forms also anchor, since the
+#    package's own root name is always importable from within it.
+#  - <Python.h> resolves against the toolchain dir and classifies
+#    KNOWN via the toolchain-dir gate rule (pybind11 is also curated
+#    in the registry's _CPP_ECOSYSTEM, but nothing reaches that arm).
+import_verdicts:
+  cpp:pybind11.h: INTERNAL
+  cpp:pytypes.h: INTERNAL
+  cpp:exception_translation.h: INTERNAL
+  cpp:<Python.h>: KNOWN
+  cpp:<assert.h>: KNOWN
+
+headline_symbols:
+  - ::pybind11::module_::def
+  - ::pybind11::module_::def_submodule
+  - ::pybind11::gil_scoped_acquire
+  - ::pybind11::attribute_error::set_error
+  - ::pybind11::detail::keep_alive_impl
+  - ::pybind11::call_guard::type
+  - ::pybind11::detail::object_api::attr
+  - ::pybind11::gil_scoped_release
+  - '::pybind11::operator""_a'
+  - ::pybind11::arg
+  - ::eval
+  - ::exec
+
+anchor_edges:
+  - ['::pybind11::operator""_a', "::pybind11::arg"]
+  - ["::options.enable_function_signatures", "::options.global_state"]
+  - ["::exec", "::eval"]
+
+parse_error_threshold: 2
+allowed_zero_symbols:
+  - common.h
+  - eigen.h
+
+expected_files_present:
+  - pybind11.h
+  - pytypes.h
+  - cast.h
+  - attr.h
+  - stl.h
+  - stl/filesystem.h
+  - detail/common.h
+  - detail/type_caster_base.h
+  - detail/class.h
+  - detail/exception_translation.h
+  - eigen/tensor.h
+
+store:
+  symbols_min: 1500
+  edges_min: 30
+
+# --- store round-trip ---
+dep_tree_hash_stable: true

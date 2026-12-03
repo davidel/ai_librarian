@@ -54,6 +54,9 @@ timings are indicative and hardware-dependent.
 | fmt           | 40/40  | 2111    | 122   | 66.8s               | ~14.7s   | 50ba042c2 |
 | nlohmann-json | 28/28  | 984     | 9     | 47.1s               | ~22.5s   | 9cca280a4 |
 | requests      | 35/35  | 1000    | 304   | 11.6s               | ~3.0s    | 021dc729f |
+| httpx         | 36/36  | 412     | 26    | 30.6s               | ~14.3s   | 26d48e067 |
+| pydantic      | 41/41  | 1622    | 118   | ~93s                | ~54.5s   | 63bb6f491 |
+| pybind11      | 37/37  | 1795    | 37    | 76.8s               | ~30.9s   | a2e59f0e7 |
 
 Notes:
 
@@ -82,7 +85,15 @@ Notes:
 - Shim files (zero symbols by design) are whitelisted per fixture:
   fmt `base.h`; attrs' five re-export modules; nlohmann-json's
   `macro_unscope.hpp` + vendored hedley headers; requests'
-  `certs.py`/`packages.py` plus the providers' test shims.
+  `certs.py`/`packages.py` plus the providers' test shims;
+  pybind11's `common.h`/`eigen.h` forwarding stubs (and NOT
+  `detail/common.h`, an unrelated real 54KB header).
+- pybind11 is the first fixture exercising file-relative quoted
+  includes (`"exception_translation.h"` inside `detail/class.h`): the
+  gate resolves those against the including file's directory via
+  `resolve_file_relative` (bare spellings only; multi-segment quoted
+  spellings and bracket includes match workspace-root anchors as
+  before). <Python.h> resolves against the toolchain dir.
 - `check_cpp_fixes.py` (both scenarios green as of this commit):
   9/9 structural (`blocked`) + 9/9 cascade. The blocked scenario runs
   a subprocess with a fake `clang` module in `sys.modules`, so it pins

@@ -100,8 +100,30 @@ class _CppHeaderData:
 #: need its own entry). Kept verbatim — fixing it is a behavior
 #: change, and gate input is written-form includes where the resolved
 #: multiarch segment never appears in practice.
-_TOOLCHAIN_INCLUDE_DIRS = frozenset(("ext", "bits", "sys", "gnu", "asm", "config",
-                                     "debug", "experimental", "x86_64-linux-gnu"))
+_TOOLCHAIN_INCLUDE_DIRS = frozenset((
+    "ext",
+    "bits",
+    "sys",
+    "gnu",
+    "asm",
+    "config",
+    "debug",
+    "experimental",
+    "x86_64-linux-gnu",
+    # OS / SDK-provided roots observed in platform-conditional source
+    # (``#if defined(...)`` walls): provided by the platform toolchain
+    # or SDK, never a resolvable research target. Same semantics as
+    # the compiler dirs above.
+    "sanitizer",  # sanitizers (gcc/clang -fsanitize)
+    "linux",
+    "android",
+    "nacl",
+    "zircon",  # kernel / OS sysroots
+    "fuchsia",
+    "lib",  # Fuchsia SDK idioms
+    "CoreFoundation",  # Apple SDK framework dirs (path-quoted first seg)
+    "emscripten",  # wasm sysroot
+))
 
 
 @register_adapter
@@ -225,6 +247,31 @@ class CppAdapter(LanguageAdapter):
     del package_root
     parts = rel_path.split("/")
     return {"/".join(parts[:depth]) for depth in range(1, len(parts) + 1)}
+
+  @staticmethod
+  def resolve_file_relative(raw_import, including_rel):
+    """Resolve a bare include spelling against the including directory.
+
+    The C preprocessor's quote form searches the including file's
+    directory *first*, then the include path. The adapter records
+    quoted includes stripped to their bare path, so a single-segment
+    spelling (``exception_translation.h`` inside ``detail/class.h``)
+    is file-relative and resolves to ``detail/exception_translation.h``
+    — a path the gate's workspace-root anchor ladder can never match
+    (its anchors are whole segments of workspace-relative paths).
+    Bracket includes keep their ``<...>`` form and multi-segment
+    quoted spellings (``detail/common.h``) are workspace-root wiring;
+    neither is file-relative and both return ``None``.
+    """
+    if raw_import.startswith("<"):
+      return None
+    body = raw_import.replace("\\", "/")
+    if not body or ".." in body.split("/") or "/" in body:
+      return None
+    directory = including_rel.rsplit("/", 1)[0] if "/" in including_rel else ""
+    if not directory:
+      return None
+    return f"{directory}/{body}"
 
   @staticmethod
   def is_builtin_import(raw_import, roots):
@@ -584,7 +631,15 @@ class CppAdapter(LanguageAdapter):
     """
     for child in node.named_children:
       if child.type == "namespace_definition":
-        name = _node_text(child.child_by_field_name("name"), source)
+        # Anonymous namespaces (``namespace { ... }``) have no name
+        # field; they contribute no namespace prefix. Named ones read
+        # the identifier and push it onto the qualified prefix.
+        name_node = child.child_by_field_name("name")
+        if name_node is None:
+          self._walk(child.child_by_field_name("body"), source, file_path, namespace,
+                     out)
+          continue
+        name = _node_text(name_node, source)
         self._walk(child.child_by_field_name("body"), source, file_path,
                    f"{namespace}{name}::", out)
       elif child.type == "function_definition":
