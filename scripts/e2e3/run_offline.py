@@ -51,6 +51,51 @@ PROVIDERS = {
         "workspace": ".",
         "language": "python",
     },
+    # httpx chain providers. httpcore: flat layout (httpcore/) and
+    # depends on h11/certifi (unconditional) + anyio (import-guarded);
+    # _async/http2.py + _sync/http2.py import the optional h2 extra,
+    # _async/socks_proxy.py + _sync/socks_proxy.py the optional
+    # socksio extra, and _backends/trio.py the optional trio backend —
+    # all optional-extras files with no offline source, pruned like
+    # urllib3's contrib/.
+    # anyio: src-layout (src/anyio); the gate only sees TOP-LEVEL
+    # imports. Most unlisted roots (sniffio/typing_extensions/
+    # exceptiongroup) are imported from guarded or function scopes —
+    # but _backends/_trio.py is an unconditional `import outcome` +
+    # `trio.*` file and pytest_plugin.py imports the pytest
+    # integration surface — both pruned (optional extras with no
+    # offline source). h11: flat layout (h11/),
+    # stdlib-only imports. httpx consumes the chain; _main.py is the
+    # CLI (click + rich + pygments), pruned like urllib3's extras —
+    # the library itself imports only stdlib + the chain.
+    # `prune` entries are BASENAMES (shutil.ignore_patterns matches
+    # names, not paths) — unique enough that no other file in the
+    # workspace collides.
+    "httpcore": {
+        "workspace": "httpcore",
+        "language": "python",
+        "prune": ["http2.py", "socks_proxy.py", "trio.py"],
+    },
+    "anyio": {
+        "workspace": "src/anyio",
+        "language": "python",
+        "prune": ["_trio.py", "pytest_plugin.py"],
+    },
+    "h11": {
+        "workspace": "h11",
+        "language": "python",
+    },
+    # httpx consumes the chain; _main.py is the CLI (click + rich +
+    # pygments), pruned like urllib3's extras — the library itself
+    # imports only stdlib + the chain.
+    "httpx": {
+        "workspace": "httpx",
+        "language": "python",
+        "prune": ["_main.py"],
+    },
+    # Fixture 2: pydantic (both the v2 implementation and the v1 compat
+    # shim tree, no deps) is a PRIMARY fixture — its `prune` lives in
+    # the YAML, not here; the pin is verified in fetch_fixtures.py.
 }
 
 
@@ -86,6 +131,21 @@ def _source_files(ws):
 def _dep_workspaces(gt):
   """Materialized workspaces for the ground truth's `deps` list."""
   return [(dep, _materialize(dep)) for dep in gt.get("deps", [])]
+
+
+def _fixture_workspace(gt):
+  """Workspace for the fixture itself: a pruned BUILD copy when the
+  YAML specifies `prune`, else the pristine cache directory."""
+  spec = gt.get("prune")
+  if not spec:
+    return os.path.join(CACHE, gt["name"], gt["workspace"])
+  dest = os.path.join(BUILD, gt["name"])
+  shutil.rmtree(dest, ignore_errors=True)
+  os.makedirs(os.path.dirname(dest), exist_ok=True)
+  shutil.copytree(os.path.join(CACHE, gt["name"], gt["workspace"]),
+                  dest,
+                  ignore=shutil.ignore_patterns(*spec))
+  return dest
 
 
 def _score(gt, stats, snap):
@@ -204,7 +264,7 @@ def _run_pipeline(gt, db_path):
       spec = PROVIDERS[dep]
       dep_ws = _materialize(dep)
       _, _ = _index_package(store, dep, dep_ws, spec["language"], connects)
-    ws = os.path.join(CACHE, gt["name"], gt["workspace"])
+    ws = _fixture_workspace(gt)
     stats, elapsed = _index_package(store, gt["name"], ws, gt["language"], connects)
   finally:
     store.close()

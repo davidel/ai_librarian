@@ -36,6 +36,36 @@ FIXTURES = {
     # invariant requires urllib3/certifi/idna to be indexed BEFORE
     # requests (resolvable EXTERNAL verdicts point their providers at
     # these same-source trees).
+    "httpcore": {
+        "url": "https://github.com/encode/httpcore",
+        "sha": "1851ac30900a38a9cef4e56975f40267352c6012",
+        "workspace": ".",
+    },
+    "anyio": {
+        "url": "https://github.com/agronholm/anyio",
+        "sha": "afbe93ca9d0c447adf26e9c1715ac20870622bf2",
+        "workspace": ".",
+    },
+    "h11": {
+        "url": "https://github.com/python-hyper/h11",
+        "sha": "1c5b07581f058886c8bdd87adababd7d959dc7ca",
+        "workspace": ".",
+    },
+    # Providing packages for the httpx fixture: a nested deps-first
+    # chain (httpx -> httpcore -> h11/certifi/idna; httpx -> anyio ->
+    # idna) exercises transitive provider resolution and dep-tree
+    # depth beyond the flat requests chain. Same pinned SHAs as the
+    # httpx fixture consumer below.
+    "httpx": {
+        "url": "https://github.com/encode/httpx",
+        "sha": "26d48e0634e6ee9cdc0533996db289ce4b430177",
+        "workspace": "httpx",
+    },
+    "pydantic": {
+        "url": "https://github.com/pydantic/pydantic",
+        "sha": "63bb6f491de4de90d1caee8a6bc58294c7f6fbef",
+        "workspace": "pydantic",
+    },
     # urllib3-core scope: contrib/ and http2/ are optional extras whose
     # imports (js, pyodide.ffi, OpenSSL, cryptography, h2) have no
     # Python source anywhere offline; requests imports none of them.

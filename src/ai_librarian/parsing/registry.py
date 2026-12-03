@@ -56,6 +56,9 @@ _PYTHON_ECOSYSTEM = frozenset({
     # web / serialization
     "requests",
     "httpx",
+    "httpcore",
+    "h11",
+    "anyio",
     "aiohttp",
     "flask",
     "fastapi",
@@ -66,6 +69,10 @@ _PYTHON_ECOSYSTEM = frozenset({
     "yaml",
     "toml",
     "tomlkit",
+    # typing / compat shims imported at module level by ecosystem
+    # libraries (pydantic v1 pins the dataclass_transform/Annotated
+    # API there): KNOWN keeps the gate from demanding a provider.
+    "typing_extensions",
     # infra / tooling
     "click",
     "typer",

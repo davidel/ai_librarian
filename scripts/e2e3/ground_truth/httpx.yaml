@@ -1,0 +1,111 @@
+Fixture: httpx
+sha: 26d48e0634e6ee9cdc0533996db289ce4b430177
+language: python
+workspace: httpx
+# Prune entries are BASENAMES (shutil.ignore_patterns matches names):
+# _main.py is the CLI (click + rich + pygments), an optional extra
+# with no offline source — the library itself imports only stdlib +
+# the chain.
+prune:
+  - _main.py
+# Nested deps-first chain (depth 2): the first fixture whose provider
+# graph is transitive (httpx -> httpcore -> h11/certifi; httpx -> anyio
+# -> certifi). Providers are indexed into the same store BEFORE the
+# consumer; _main.py (the CLI: click/rich/pygments) is pruned via
+# `prune` on the PROVIDERS entry, as are httpcore's optional h2/
+# socksio/trio extras and anyio's trio backend.
+deps:
+  # Index order IS topological order: h11/certifi/idna first, then
+  # anyio, then httpcore (its gate requires all of them indexed),
+  # then the consumer.
+  - h11
+  - certifi
+  - idna
+  - anyio
+  - httpcore
+
+# Verified on the nested chain at the pinned SHAs.
+#  - httpx 0.28 lazy-imports its transport stack: `import httpcore` sits
+#    inside `HTTPTransport.__init__` etc., so the consumer's own gate sees
+#    NO httpcore/anyio/h11/certifi roots — the nested chain is exercised
+#    on the PROVIDER side (httpcore's gate requires h11/certifi/anyio
+#    indexed first; anyio's requires nothing beyond idna's absence of
+#    claims). The verdicts below pin exactly what the consumer gate sees.
+#  - The parser records only TOP-LEVEL imports: anyio's guarded
+#    sniffio/typing_extensions/exceptiongroup imports never reach any
+#    gate (verified on 4.13.0); no whitelist needed.
+import_verdicts:
+  python:idna: INTERNAL
+  # Anyio's guarded sniffio import is invisible to the gate: the parser
+  # records only TOP-LEVEL imports, so these roots never appear in the
+  # consumer's mapping (verified on 4.13.0).
+
+parse_error_threshold: 20
+allowed_zero_symbols:
+  - _async/__init__.py
+  - _backends/__init__.py
+  - _sync/__init__.py
+  - _transports/__init__.py
+  - _core/__init__.py
+  - streams/__init__.py
+  - abc/__init__.py
+  - _backends/__init__.py
+  - _core/__init__.py
+  - _interfaces/__init__.py
+  - tests/__init__.py
+  - certifi/tests/__init__.py
+  - idna/__init__.py
+  - tests/__init__.py
+expected_files_present:
+  - __init__.py
+  - _client.py
+  - _models.py
+  - _api.py
+  - __version__.py
+  - _core/_eventloop.py
+  - _transports/default.py
+  - _connection.py
+  - idna/core.py
+  - certifi/core.py
+
+headline_symbols:
+  - ::_client.Client
+  - ::_client.Client.request
+  - ::_client.Client.send
+  - ::_client.Client.stream
+  - ::_client.Client._send_single_request
+  - ::_client.Client._send_handling_redirects
+  - ::_client.Client._transport_for_url
+  - ::_client.BaseClient.build_request
+  - ::_content.encode_content
+  - ::_models.Request
+  - ::_models.Response
+  - ::_models.URL
+  - ::_status_codes.codes
+
+# httpx's only top-level provider import is idna (URL host encoding):
+# exact call-site count pins the pure-AST usage join across the package
+# boundary.
+usage_surface:
+  idna:
+    apis:
+      - idna.decode
+      - idna.encode
+    call_sites: 3
+    symbols:
+      - ::_urlparse.encode_host
+      - ::_urls.URL.host
+
+anchor_edges:
+  - ["::_client.Client._send_single_request", "::_client.Client._transport_for_url"]
+  - ["::_client.Client.send", "::_client.Client._send_handling_auth"]
+  - ["::_client.Client.stream", "::_client.Client.send"]
+
+# --- store ---
+store:
+  symbols_min: 700
+  edges_min: 300
+  completion_markers: true
+
+# --- store round-trip ---
+dep_tree_hash_stable: true

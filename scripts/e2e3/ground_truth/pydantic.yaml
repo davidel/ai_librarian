@@ -1,0 +1,99 @@
+Fixture: pydantic
+sha: 63bb6f491de4de90d1caee8a6bc58294c7f6fbef
+language: python
+workspace: pydantic
+# Python syntax breadth beyond attrs/requests: decorator stacks
+# (@validator/@classmethod chains), __future__ annotations, subscript
+# generics, cached_property, the schema DSL — plus a deep subpackage
+# tree (pydantic.utils/fields/types/...) exercising module_prefix.
+# Deps: none — typing_extensions is curated KNOWN in the registry
+# (real ecosystem package whose pinned API pydantic imports at module
+# level in 8 core files); everything else is stdlib or self-internal.
+
+# Verified on the fresh parse at the pinned SHA:
+#  - The repo carries BOTH the v2 implementation (pydantic/*.py) and the
+#    v1 compatibility tree (pydantic/v1/*.py: one re-export shim per
+#    module, `from pydantic.<x> import *`) — zero-symbol by construction,
+#    all whitelisted below.
+#  - No other parse health outliers.
+import_verdicts:
+  python:typing_extensions: KNOWN
+  python:pydantic: INTERNAL
+  # pydantic ships its own `json.py` compat shim: the local module
+  # shadows the stdlib name — matching Python's sys.path semantics.
+  python:json: INTERNAL
+
+headline_symbols:
+  - ::main.BaseModel.parse_obj
+  - ::main.BaseModel.json
+  - ::main.BaseModel.copy
+  - ::main.BaseModel.construct
+  - ::main.BaseModel.schema
+  - ::main.BaseModel.update_forward_refs
+  - ::main.ModelMetaclass
+  - ::main.validate_model
+  - ::fields.ModelField.validate
+  - ::types.ConstrainedStr
+  - ::networks.AnyUrl
+  - ::utils.lenient_issubclass
+  - ::error_wrappers.ValidationError
+  - ::generics.GenericModel
+  - ::datetime_parse.parse_datetime
+  - ::schema.get_model_name_map
+  - ::typing.resolve_annotations
+  - ::validators.str_validator
+
+anchor_edges:
+  - ["::main.BaseModel.parse_obj", "::main.BaseModel.dict"]
+  - ["::main.BaseModel.construct", "::main.object_setattr"]
+  - ["::fields.ModelField.validate", "::fields.ModelField._apply_validators"]
+
+parse_error_threshold: 26
+allowed_zero_symbols:
+  - v1/__init__.py
+  - v1/_hypothesis_plugin.py
+  - v1/annotated_types.py
+  - v1/class_validators.py
+  - v1/color.py
+  - v1/config.py
+  - v1/dataclasses.py
+  - v1/datetime_parse.py
+  - v1/decorator.py
+  - v1/env_settings.py
+  - v1/error_wrappers.py
+  - v1/errors.py
+  - v1/fields.py
+  - v1/generics.py
+  - v1/json.py
+  - v1/main.py
+  - v1/mypy.py
+  - v1/networks.py
+  - v1/parse.py
+  - v1/schema.py
+  - v1/tools.py
+  - v1/types.py
+  - v1/typing.py
+  - v1/utils.py
+  - v1/validators.py
+  - v1/version.py
+
+expected_files_present:
+  - __init__.py
+  - main.py
+  - fields.py
+  - types.py
+  - networks.py
+  - utils.py
+  - validators.py
+  - error_wrappers.py
+  - schema.py
+  - generics.py
+  - datetime_parse.py
+
+store:
+  symbols_min: 400
+  edges_min: 120
+  completion_markers: true
+
+# --- store round-trip ---
+dep_tree_hash_stable: true
