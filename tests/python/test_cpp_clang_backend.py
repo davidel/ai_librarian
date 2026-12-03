@@ -202,6 +202,49 @@ def test_libclang_ast_hash_is_usr_based(tmp_path):
   assert len(set(hashes.values())) == len(hashes)
 
 
+def test_libclang_imports_match_structural_spelling(tmp_path):
+  """Clang-path imports must carry raw spellings, not resolved files.
+
+  The import gate (Phase 3) classifies from the *written* form:
+  ``<cstdio>`` is a language header with no filesystem anchor to check,
+  while a bare ``stdio.h`` (what a resolved basename looks like) falls
+  into the quoted-candidate path and fails the gate with
+  'file not found'. The structural adapter already emits bracket
+  verbatim / quote-stripped forms, so the clang backend must match it
+  exactly on the same file.
+  """
+  source = ('#include <cstdio>\n'
+            '#include <boost/optional.hpp>\n'
+            '#include "detail/impl.h"\n'
+            '\n'
+            'namespace lib {\n'
+            'int read_byte();\n'
+            '}  // namespace lib\n')
+  root = str(tmp_path)
+  os.makedirs(os.path.join(root, "detail"), exist_ok=True)
+  with open(os.path.join(root, "impl.h"), "w", encoding="utf-8") as fh:
+    fh.write("#pragma once\n")
+  _write_header(root, "reader.h", source)
+  macro_probe = ('#include <cstdio>\n'
+                 '#include <boost/optional.hpp>\n'
+                 '#include "detail/impl.h"\n'
+                 '\n'
+                 'WIDGET_BEGIN_NAMESPACE\n'
+                 'int visible = 0;\n'
+                 'WIDGET_END_NAMESPACE\n')
+  with open(os.path.join(root, "suspect.h"), "w", encoding="utf-8") as fh:
+    fh.write(macro_probe)
+
+  clang = CppAdapter().extract_file("suspect.h", macro_probe, package_root=root)
+  structural = CppAdapter().extract_file("reader.h", source, package_root=root)
+  got = clang.module_imports.to_dict()
+  want = structural.module_imports.to_dict()
+  assert got["cpp_system"] == ["<boost/optional.hpp>", "<cstdio>"]
+  assert want["cpp_system"] == got["cpp_system"]
+  assert got["cpp_local"] == ["detail/impl.h"]
+  assert want["cpp_local"] == got["cpp_local"]
+
+
 def test_libclang_system_include_leakage_guard(tmp_path):
   """Nested std members must not leak into the file's own symbols."""
   root = str(tmp_path)

@@ -26,6 +26,7 @@ Design notes:
 """
 
 import os
+import re
 import threading
 
 __all__ = ["ClangUnavailable", "extract_with_clang"]
@@ -200,6 +201,9 @@ def _walk(cursor, out, file_path, source_bytes, package_root):
     symbol_id = ExtractedSymbol.make_symbol_id("", qname)
     seen_ids[(kind, str(c.get_usr()))] = symbol_id
     is_callable = ckind in ("function", "method")
+    body_calls = ()
+    if is_callable and c.is_definition():
+      body_calls = _collect_calls(c)
     out.append(
         ExtractedSymbol(
             symbol_id=symbol_id,
@@ -215,12 +219,41 @@ def _walk(cursor, out, file_path, source_bytes, package_root):
             ast_hash=_usr_hash(c),
             docstring="",
             keywords=(),
+            calls=body_calls,
             parent_symbol_id=parent_id,
             # Model contract: has_body=False is only meaningful for
             # callables (header decls later defined out of line).
             has_body=(bool(c.is_definition()) if is_callable else True),
         ))
   del source_bytes, package_root  # reserved for future span refinement
+
+
+def _collect_calls(cursor):
+  """Call sites inside one callable's body, read off the clang AST.
+
+  One CallEdge per call expression (the CALL_EXPR family) with the
+  referenced declaration's spelling as the callee name; dependent
+  calls (``referenced`` is None, uninstantiated templates) fall back
+  to the expression spelling. All sites are kept as evidence —
+  resolution and package filtering happen in the graph stage, matching
+  the structural backend's contract.
+  """
+  from clang import cindex
+
+  from ai_librarian.models import CallEdge
+
+  # libclang reports member/operator/constructor calls as CALL_EXPR.
+  kinds = {cindex.CursorKind.CALL_EXPR}
+  edges = []
+  for child in cursor.walk_preorder():
+    if child.kind not in kinds:
+      continue
+    ref = child.referenced
+    name = ref.spelling if ref is not None and ref.spelling else child.spelling
+    if not name:
+      continue
+    edges.append(CallEdge(callee_name=name, call_kind="plain"))
+  return tuple(edges)
 
 
 def _usr_hash(cursor):
@@ -261,7 +294,7 @@ def extract_with_clang(file_path, content, package_root=None):
       tu = _parse(real, _wrapper_name(real), content)
       symbols = []
       _walk(tu.cursor, symbols, real, source_bytes, root)
-      imports = _imports(tu, real)
+      imports = _scan_imports(content)
     finally:
       _PACKAGE_ROOT = prev
   return _make_result(symbols, imports)
@@ -274,22 +307,38 @@ def _wrapper_name(real_path):
   return f"__ai_librarian_wrapper_{digest}.cpp"
 
 
-def _imports(tu, real_path):
-  """Map include directives whose target resolved inside the package."""
+def _scan_imports(content):
+  """Extract raw ``#include`` spellings with the same split the
+  structural adapter uses: ``<...>`` kept verbatim as system includes,
+  ``"..."`` stripped to a bare relative path as local wiring.
+
+  A text scan rather than TU references: clang's include records need a
+  detailed preprocessing record flag to exist at all, and their
+  resolved target basenames can differ from the written spelling
+  (``<cstdio>`` resolves to ``stdio.h`` on glibc) — the import gate
+  requires the *written* form.
+  """
   from ai_librarian.models import ModuleImports
 
   system, local = [], []
-  for inc in tu.get_includes():
-    if inc.source is None or inc.include is None:
+  for line in content.splitlines():
+    stripped = line.strip()
+    if not stripped.startswith("#"):
       continue
-    if os.path.realpath(inc.source.name) != os.path.realpath(real_path):
-      continue  # only the wrapper/direct includes of this file
-    name = os.path.basename(inc.include.name)
-    if os.path.realpath(inc.include.name).startswith(
-        os.path.realpath(os.path.dirname(real_path))):
-      local.append(name)
+    body = stripped[1:].lstrip()
+    if not body.startswith("include"):
+      continue
+    rest = body[len("include"):]
+    # Directive argument may carry a trailing comment
+    # (``#include <fstream>  // std::filebuf``).
+    match = re.match(r'(<[^>]+>|"[^"\n]+")', rest.strip())
+    if match is None:
+      continue
+    spelling = match.group(1)
+    if spelling.startswith("<"):
+      system.append(spelling)
     else:
-      system.append(name)
+      local.append(spelling[1:-1])
   return ModuleImports.build(cpp_system=system, cpp_local=local)
 
 

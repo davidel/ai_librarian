@@ -226,6 +226,12 @@ def _file_stamp(full_path):
   return {"size": stat.st_size, "mtime": stat.st_mtime_ns}
 
 
+# First segments of bracket-include paths that name compiler-provided
+# extension/implementation namespaces rather than installable packages.
+_TOOLCHAIN_INCLUDE_DIRS = frozenset(
+    ("ext", "bits", "sys", "gnu", "asm", "config", "debug", "x86_64-linux-gnu"))
+
+
 class ImportGate:
   """Resolve raw imports to INTERNAL / KNOWN / EXTERNAL verdicts.
 
@@ -256,6 +262,12 @@ class ImportGate:
         verdict, target = self._match(root, local_modules, raw_import)
         if verdict != IMPORT_EXTERNAL:
           return verdict, target
+      if raw_import.startswith("<") and roots[0] in _TOOLCHAIN_INCLUDE_DIRS:
+        # Compiler-extension namespaces (``ext/``, ``bits/``, ``sys/``
+        # ...) are toolchain-provided, never anchorable research
+        # targets; only reach here when no local/indexed/registry
+        # entry claimed them.
+        return (IMPORT_KNOWN, None)
       return (IMPORT_EXTERNAL, raw_import)
     root = _normalized(raw_import.split(".")[0])
     if root in self._stdlib:
