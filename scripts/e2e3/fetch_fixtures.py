@@ -19,7 +19,7 @@ FIXTURES = {
     },
     "requests": {
         "url": "https://github.com/psf/requests",
-        "sha": "PLACEHOLDER_REQUESTS_SHA",
+        "sha": "021dc729f0b71a3030cefdbec7fb57a0e80a6cfd",
         "workspace": ".",
     },
     "fmt": {
@@ -29,8 +29,34 @@ FIXTURES = {
     },
     "nlohmann-json": {
         "url": "https://github.com/nlohmann/json",
-        "sha": "PLACEHOLDER_JSON_SHA",
+        "sha": "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03",
         "workspace": "include",
+    },
+    # Providing packages for the requests fixture: the deps-first
+    # invariant requires urllib3/certifi/idna to be indexed BEFORE
+    # requests (resolvable EXTERNAL verdicts point their providers at
+    # these same-source trees).
+    # urllib3-core scope: contrib/ and http2/ are optional extras whose
+    # imports (js, pyodide.ffi, OpenSSL, cryptography, h2) have no
+    # Python source anywhere offline; requests imports none of them.
+    # The pruning is materialized by run_offline.py (fixture caches
+    # stay pristine); this is a curated requests-consumer surface, NOT
+    # a claim that a full urllib3 checkout indexes clean.
+    "urllib3": {
+        "url": "https://github.com/urllib3/urllib3",
+        "sha": "2458bfcd3dacdf6c196e98d077fc6bb02a5fc1df",
+        "workspace": "src/urllib3",
+        "prune": ["contrib", "http2"],
+    },
+    "certifi": {
+        "url": "https://github.com/certifi/python-certifi",
+        "sha": "325c2fde4f8eec10d682b09f3b0414dc05e69a81",
+        "workspace": ".",
+    },
+    "idna": {
+        "url": "https://github.com/kjd/idna",
+        "sha": "729225d8b0c58bc66bb38d1d0faf281a757ece59",
+        "workspace": ".",
     },
 }
 
@@ -65,9 +91,7 @@ def main():
     os.makedirs(args.cache_root, exist_ok=True)
     print(f"{name}: cloning {spec['url']} at {spec['sha'][:12]}")
     _run(["git", "clone", "--no-checkout", spec["url"], dest])
-    _run([
-        "git", "-C", dest, "fetch", "--depth", "1", "origin", spec["sha"]
-    ])
+    _run(["git", "-C", dest, "fetch", "--depth", "1", "origin", spec["sha"]])
     _run(["git", "-C", dest, "checkout", "FETCH_HEAD"])
   return 0
 

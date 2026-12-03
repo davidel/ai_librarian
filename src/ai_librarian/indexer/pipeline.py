@@ -228,8 +228,8 @@ def _file_stamp(full_path):
 
 # First segments of bracket-include paths that name compiler-provided
 # extension/implementation namespaces rather than installable packages.
-_TOOLCHAIN_INCLUDE_DIRS = frozenset(
-    ("ext", "bits", "sys", "gnu", "asm", "config", "debug", "x86_64-linux-gnu"))
+_TOOLCHAIN_INCLUDE_DIRS = frozenset(("ext", "bits", "sys", "gnu", "asm", "config",
+                                     "debug", "experimental", "x86_64-linux-gnu"))
 
 
 class ImportGate:

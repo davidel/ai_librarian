@@ -21,13 +21,26 @@ nonzero count fails the run, so "no network" is enforced, not assumed.
 
 ## Verified results (2026-12-03, post-cascade)
 
-| Fixture | Commit | Checks | Symbols | Edges | Cold run | Warm run |
-|---------|--------|--------|---------|-------|----------|----------|
-| attrs   | `cfc9a33b` | 47/47 | 250 | 100 | 7.8s | ~1.6s |
-| fmt     | `50ba042c` | 40/40 | 2111 | 122 | 66.8s | ~15.0s |
+| Fixture       | Commit | Checks | Symbols | Edges | Cold run | Warm run |
+|---------------|--------|--------|---------|-------|----------|----------|
+| attrs         | `cfc9a33b` | 47/47 | 250 | 100 | 7.8s | ~1.6s |
+| fmt           | `50ba042c` | 40/40 | 2111 | 122 | 66.8s | ~15.0s |
+| nlohmann-json | `9cca280a` | 28/28 | 984 | 9 | 47.1s | ~22.5s |
+| requests      | `021dc729` | 35/35 | 1000 | 304 | 11.6s | ~3.0s |
 
 - Zero socket connects in every run; zero deferred symbols; zero parse
   errors beyond the documented known-limits files.
+- nlohmann-json is the second macro-namespace corpus
+  (`NLOHMANN_JSON_NAMESPACE_BEGIN`): 99.4% `::nlohmann` prefix once
+  the clang include-root fix (wrapper TU needs `-I` against the
+  package root) landed. Its structural parse does not total-loss,
+  so the rescue quality depends entirely on that fix.
+- requests exercises the deps-first lane end to end (`deps:` in its
+  ground truth): urllib3/certifi/idna index first into the same
+  store; the consumer's verdicts read `INTERNAL package:<provider>`
+  (the resolvable-EXTERNAL contract, not the ecosystem-KNOWN lane
+  the original roadmap predicted). The urllib3 provider is a curated
+  requests-consumer surface with contrib/ + http2/ pruned.
 - fmt triples the structural symbol baseline (891 → 2111) because the
   libclang-ng cascade rescues the macro-namespace headers (see below);
   the check count moved 36 → 40 for the same reason: `fmt.yaml` was
@@ -66,8 +79,8 @@ were caught by the claim-by-claim verification pass and replaced).
 
 ## Library fixes landed from e2e3 findings
 
-All five came from running the pipeline over real `fmt` headers — none
-were visible through the synthetic demo repos:
+All seven came from running the pipeline over real corpora (fmt, then
+nlohmann-json) — none were visible through the synthetic demo repos:
 
 1. `_local_modules` (pipeline): C++ files now contribute directory and
    file-name anchors, so quoted sibling includes (`"core.h"`) resolve
@@ -92,6 +105,19 @@ were visible through the synthetic demo repos:
    `stats["parse_errors"]` (and logged) instead of silently conflated
    with clean parses. A 200KB file devolving into a single tree-sitter
    ERROR node used to vanish with no signal.
+7. `cpp_adapter._function_symbol`: friend definitions with long
+   class-name return types (`friend json_pointer operator/(...)`)
+   parse as a qualified_identifier holding the return type + name
+   with NO `::` — the out-of-line member split crashed with
+   IndexError; reference-returning member operators
+   (`tp& operator/=(...)`) were silently DROPPED (the
+   `reference_declarator` wrapper hid the `function_declarator`).
+   Found by nlohmann-json's `json_pointer.hpp`.
+8. `clang_backend._parse`: the wrapper TU needs `-I` against the
+   package root, not just the file's own directory — angle-bracket
+   includes (`<nlohmann/detail/...>`) resolve from the include root,
+   and the macro chain that opens the namespaces lives there.
+   Without it every nlohmann symbol loses its namespace prefix.
 
 ## Known parser limits (documented, not silently ignored)
 
@@ -109,9 +135,12 @@ were visible through the synthetic demo repos:
   by `--scenario cascade` (9/9).
 - Cascade-only behavior worth knowing: clang-path imports are raw
   spellings (`<cstdio>` bracket-verbatim), so bracket includes under
-  toolchain directories (`ext/`, `bits/`, `sys/`, ...) fall back to
-  KNOWN only after the full local/indexed/registry ladder fails;
-  `<mystery/lib.h>` is still EXTERNAL.
+  toolchain directories (`ext/`, `bits/`, `sys/`, `experimental/`,
+  ...) fall back to KNOWN only after the full
+  local/indexed/registry ladder fails; `<mystery/lib.h>` is still
+  EXTERNAL. The `experimental/` entry was added onboarding
+  nlohmann-json (`std_fs.hpp` pulls `<experimental/filesystem>`, a
+  compiler polyfill, not package source).
 - Structural-route blind spot (unfixed, low impact): includes nested
   inside preproc conditionals are invisible to the top-level-only
   include walk; fmt's `ostream.h` pulls `<ext/stdio_filebuf.h>` this
@@ -126,20 +155,25 @@ were visible through the synthetic demo repos:
 
 ## Repo status / hygiene
 
-- `requests` and `nlohmann-json` fixtures: declared in
-  `fetch_fixtures.py` with placeholder SHAs, not yet cloned/run.
+- All four fixtures are pinned, cloned, and verified: attrs, fmt,
+  nlohmann-json (`9cca280a`, v3.11.3), and requests (`021dc729`,
+  v2.32.4) whose ground truth carries `deps: [urllib3, certifi,
+  idna]` (provider SHAs pinned in `fetch_fixtures.py`).
 - Scratch artifacts (repo clones, dbs, exports, run logs) live under
   `.chatty/scratch/e2e3/` (gitignored); `scripts/e2e3/` contains only
   test files and configs.
 
 ## Roadmap (next session)
 
-1. Onboard `requests` (expect urllib3/charset_normalizer KNOWN verdicts)
-   and `nlohmann-json` (template-heavy; exercises the cascade via
-   `NLOHMANN_JSON_NAMESPACE_BEGIN` — same macro trick as fmt).
-2. Unit tests for the six library fixes (public `run()` seam only).
-3. Ground-truth schema unit test (`tests/python/test_e2e3_ground_truth.py`).
+Nothing pending from the original five-item list: fixture onboarding
+(item 1) is complete with two new corpora, the fix unit tests
+(item 2, now eight fixes) live in
+`tests/python/test_e2e3_fixes.py`, and the ground-truth schema test
+(item 3) lives in `tests/python/test_e2e3_ground_truth.py`.
 
-Done this session: blessed `--fresh` baselines for both fixtures into
+Done this session: blessed `--fresh` baselines for all fixtures into
 `scripts/e2e3/README.md`; macro-namespace gap resolved by the
-libclang-ng semantic fallback cascade.
+libclang-ng semantic fallback cascade; nlohmann-json + requests
+onboarded (deps-first lane, curated urllib3 provider surface);
+friend-declaration and include-root parsing fixes landed with
+public-seam regression tests.

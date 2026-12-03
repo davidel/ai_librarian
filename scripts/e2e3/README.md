@@ -42,15 +42,18 @@ deliberately NOT declared in `pyproject.toml`:
 Everything else (pyyaml, pytest, the editable install) is already part
 of the environment used to develop the project.
 
-## Blessed baselines (2026-12-03, local main @ 550e5da)
+## Blessed baselines (2026-12-03, local main)
 
-Numbers below are frozen from verified `--fresh` (cold) runs on this
-commit; warm-run timings are indicative and hardware-dependent.
+Numbers below are frozen from verified `--fresh` (cold) runs on the
+commits that landed the corresponding parsing changes; warm-run
+timings are indicative and hardware-dependent.
 
-| Fixture                    | Checks | Symbols | Edges | Cold run (`--fresh`) | Warm run | sha       |
-|----------------------------|--------|---------|-------|---------------------|----------|-----------|
-| attrs                      | 47/47  | —       | 100   | 7.8s                | ~1.6s    | cfc9a33b8 |
-| fmt                        | 40/40  | 2111    | 122   | 66.8s               | ~14.7s   | 50ba042c2 |
+| Fixture       | Checks | Symbols | Edges | Cold run (`--fresh`) | Warm run | sha       |
+|---------------|--------|---------|-------|---------------------|----------|-----------|
+| attrs         | 47/47  | —       | 100   | 7.8s                | ~1.6s    | cfc9a33b8 |
+| fmt           | 40/40  | 2111    | 122   | 66.8s               | ~14.7s   | 50ba042c2 |
+| nlohmann-json | 28/28  | 984     | 9     | 47.1s               | ~22.5s   | 9cca280a4 |
+| requests      | 35/35  | 1000    | 304   | 11.6s               | ~3.0s    | 021dc729f |
 
 Notes:
 
@@ -62,12 +65,24 @@ Notes:
   store-level `dep_tree_hash` is bit-identical across the runs
   (34132626…94019fe), so the pipeline is deterministic and idempotent.
   On the warm run 2099 of 2111 symbols were skipped as fresh.
-- `stats["parse_errors"]` on fmt always reports `base.h` ("parsed but
-  produced no symbols"): it is a pure include shim, not a parse
-  failure, and `fmt.yaml` whitelists it in `allowed_zero_symbols`.
-- attrs reports the same class of note for its five re-export modules
-  (`converters.py`, `exceptions.py`, `filters.py`, `setters.py`,
-  `validators.py`) — also whitelisted.
+- nlohmann-json exercises the cascade on a second macro-namespace
+  shape (`NLOHMANN_JSON_NAMESPACE_BEGIN` = namespace + inline version
+  namespace). Its structural parse does not total-loss, so rescue
+  quality depends on the include-root fix in the clang backend: the
+  wrapper TU needs `-I` against the package root to resolve the
+  `<nlohmann/detail/...>` chain that defines the namespace macros.
+  99.4% of qualified names carry the `::nlohmann` prefix.
+- requests is the deps-first fixture: `deps: [urllib3, certifi, idna]`
+  in its ground truth makes the runner index the providers first (the
+  urllib3 provider is a curated consumer surface — contrib/ and http2/
+  are pruned because their imports have no offline source). Its import
+  verdicts resolve as `INTERNAL package:<provider>`, which is the
+  resolvable-EXTERNAL contract of the deps-first lane, NOT the
+  ecosystem-KNOWN lane.
+- Shim files (zero symbols by design) are whitelisted per fixture:
+  fmt `base.h`; attrs' five re-export modules; nlohmann-json's
+  `macro_unscope.hpp` + vendored hedley headers; requests'
+  `certs.py`/`packages.py` plus the providers' test shims.
 - `check_cpp_fixes.py` (both scenarios green as of this commit):
   9/9 structural (`blocked`) + 9/9 cascade. The blocked scenario runs
   a subprocess with a fake `clang` module in `sys.modules`, so it pins

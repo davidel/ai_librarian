@@ -1,0 +1,98 @@
+Fixture: requests
+sha: 021dc729f0b71a3030cefdbec7fb57a0e80a6cfd
+language: python
+workspace: src
+# Providers indexed first (same store): the deps-first invariant.
+deps:
+  - urllib3
+  - certifi
+  - idna
+
+# Verified on the deps-first chain (urllib3-core + certifi + idna
+# indexed into the same store BEFORE requests) on the pinned SHAs.
+#  - The `deps` mechanism exercises the deps-first invariant: requests'
+#    urllib3/certifi/idna imports resolve as resolvable EXTERNAL
+#    verdicts ("package:<provider>") instead of failing the gate under
+#    policy=never.
+#  - urllib3's provider fixture is a curated requests-consumer surface:
+#    contrib/ and http2/ are pruned by the runner (their imports — js,
+#    pyodide.ffi, OpenSSL, cryptography, h2 — have no Python source
+#    anywhere offline, and requests imports none of them).
+#  - certifi/tests/ and idna's root __init__.py (pure re-export shim)
+#    parse to zero symbols by design; requests/certs.py and
+#    requests/packages.py are re-export shims too. parse health flags
+#    all five; the whitelist below covers them.
+#  - 1000 symbols, 304 unique edges; ids use package-relative paths
+#    (the urllib3 tree is indexed from its pruned flat root, so ids
+#    carry `util.` / `poolmanager.` rather than `urllib3.util.`).
+store:
+  symbols_min: 900
+  edges_min: 200
+  completion_markers: true
+  rerun_reparsed: 0
+
+# --- parse health ---
+parse_error_threshold: 4
+allowed_zero_symbols:
+  - requests/certs.py
+  - requests/packages.py
+  - certifi/tests/__init__.py
+  - idna/__init__.py
+  - certifi/__init__.py
+
+# --- walk ---
+expected_files_present:
+  - requests/__init__.py
+  - requests/api.py
+  - requests/sessions.py
+  - requests/models.py
+  - requests/adapters.py
+  - requests/utils.py
+  - __init__.py
+  - poolmanager.py
+  - idna/core.py
+  - certifi/core.py
+
+# --- headline symbols (exact store ids) ---
+headline_symbols:
+  - ::requests.api.request
+  - ::requests.sessions.Session
+  - ::requests.models.Response
+  - ::requests.adapters.HTTPAdapter
+  - ::requests.utils.default_headers
+  - ::poolmanager.PoolManager
+  - ::util.retry.Retry
+  - ::idna.core.encode
+  - ::certifi.core.exit_cacert_ctx
+  - ::idna.codec.Codec
+
+# --- gate verdicts (sample) ---
+# The provider roots resolve as INTERNAL (indexed packages in the same
+# store) — the deps-first invariant in action.
+import_verdicts:
+  python:urllib3: INTERNAL
+  python:certifi: INTERNAL
+  python:idna: INTERNAL
+
+# --- usage surface (anchors hand-verified) ---
+# call_sites is exact on the blessed corpus (12 HTTPAdapter-
+# initiated urllib3 call sites); symbols is a sample.
+usage_surface:
+  urllib3:
+    apis:
+      - urllib3.poolmanager.PoolManager
+      - urllib3.util.retry.Retry
+      - urllib3.fields.RequestField
+    call_sites: 12
+    symbols:
+      - ::requests.adapters.HTTPAdapter.send
+      - ::requests.models.PreparedRequest.prepare_url
+      - ::requests.utils.prepend_scheme_if_needed
+
+anchor_edges:
+  - ["::requests.adapters.HTTPAdapter.send", "::requests.adapters.HTTPAdapter.cert_verify"]
+  - ["::requests.adapters.HTTPAdapter.send", "::requests.adapters.HTTPAdapter.build_response"]
+  - ["::requests.sessions.Session.request", "::requests.sessions.Session.prepare_request"]
+
+# --- store round-trip ---
+dep_tree_hash_stable: true

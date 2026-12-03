@@ -10,6 +10,7 @@ truth. Exit code 0 iff every assertion passes.
 import argparse
 import json
 import os
+import shutil
 import socket
 import sys
 import time
@@ -28,6 +29,45 @@ from ai_librarian.storage.sqlite_store import SQLiteIndexStore
 CACHE = ".chatty/scratch/e2e3/repos"
 EXPORTS = ".chatty/scratch/e2e3/exports"
 GT_DIR = "scripts/e2e3/ground_truth"
+BUILD = ".chatty/scratch/e2e3/build"
+
+# Provider fixtures for `deps`: same pinned SHAs as fetch_fixtures.py
+# (the pin itself is verified there). urllib3 is a CURATED requests-
+# consumer surface: contrib/ + http2/ are optional extras whose imports
+# (js, pyodide.ffi, OpenSSL, cryptography, h2) have no offline source;
+# the pruning is materialized under BUILD, the fixture cache stays
+# pristine.
+PROVIDERS = {
+    "urllib3": {
+        "workspace": "src/urllib3",
+        "language": "python",
+        "prune": ["contrib", "http2"],
+    },
+    "certifi": {
+        "workspace": ".",
+        "language": "python",
+    },
+    "idna": {
+        "workspace": ".",
+        "language": "python",
+    },
+}
+
+
+def _materialize(dep):
+  """Materialize a provider's workspace under BUILD (pruned copy).
+
+  The fixture cache is pristine; pruning is applied only to the copy
+  the pipeline walks. Returns the absolute workspace path.
+  """
+  spec = PROVIDERS[dep]
+  src = os.path.join(CACHE, dep, spec["workspace"])
+  if not spec.get("prune"):
+    return src  # unpruned providers index straight from the cache
+  dest = os.path.join(BUILD, dep)
+  shutil.rmtree(dest, ignore_errors=True)
+  shutil.copytree(src, dest, ignore=shutil.ignore_patterns(*spec["prune"]))
+  return dest
 
 
 def _source_files(ws):
@@ -43,6 +83,11 @@ def _source_files(ws):
   return out
 
 
+def _dep_workspaces(gt):
+  """Materialized workspaces for the ground truth's `deps` list."""
+  return [(dep, _materialize(dep)) for dep in gt.get("deps", [])]
+
+
 def _score(gt, stats, snap):
   checks = []
 
@@ -50,6 +95,11 @@ def _score(gt, stats, snap):
     checks.append((ok, label, detail))
 
   present = _source_files(os.path.join(CACHE, gt["name"], gt["workspace"]))
+  # Dep providers are walked from their materialized workspaces: their
+  # files share the package namespace the consumer's imports resolve
+  # against.
+  for _, dep_ws in _dep_workspaces(gt):
+    present |= _source_files(dep_ws)
   for f in gt["expected_files_present"]:
     ck(f in present, "walk " + f)
   # --- parse health from the pipeline's own stats ---
@@ -78,7 +128,23 @@ def _score_more(gt, stats, snap, checks):
   us = stats["usage_surface"]
   for root, want in gt.get("usage_surface", {}).items():
     got = sorted(us.get(root, {}).get("apis", []))
-    checks.append((got == sorted(want), "usage " + root, f"got {got}"))
+    if isinstance(want, dict):
+      # `apis` may be a subset (sample) of the real surface; call_sites
+      # and symbols are asserted exactly.
+      got_want = want.get("apis")
+      ok_apis = got_want is not None and set(got_want) <= set(got)
+      checks.append((ok_apis, "usage " + root, f"got {got}"))
+      want_sites = want.get("call_sites")
+      got_sites = us.get(root, {}).get("call_sites", 0)
+      checks.append(
+          (want_sites is None or
+           got_sites == want_sites, "usage_call_sites " + root, f"got {got_sites}"))
+      want_syms = want.get("symbols")
+      got_syms = set(us.get(root, {}).get("symbols", []))
+      checks.append((want_syms is None or set(want_syms) <= got_syms,
+                     "usage_symbols " + root, f"missing {set(want_syms) - got_syms}"))
+    else:
+      checks.append((got == sorted(want), "usage " + root, f"got {got}"))
   edge_set = {(a, b) for a, b in snap["edges"]}
   for a, b in gt["anchor_edges"]:
     checks.append(((a, b) in edge_set, "edge " + a, ""))
@@ -92,9 +158,12 @@ def _score_more(gt, stats, snap, checks):
   checks.append((wc == 0, "websearch_calls_zero", f"{wc}"))
 
 
-def _run_pipeline(gt, db_path):
-  store = SQLiteIndexStore(db_path, embedding_dimension=FakeLLM.FAKE_DIM)
-  connects = []
+def _index_package(store, name, workspace, language, connects):
+  """Run the pipeline for one package, spying socket connects.
+
+  Returns (stats, elapsed). The deps-first invariant requires providers
+  to land in the SAME store before their consumers.
+  """
   orig = socket.socket.connect
 
   def spy(self, address):
@@ -103,25 +172,42 @@ def _run_pipeline(gt, db_path):
 
   socket.socket.connect = spy
   try:
-    ws = os.path.join(CACHE, gt["name"], gt["workspace"])
-    package = PackageRecord(package_id="local:" + gt["name"],
-                            name=gt["name"],
+    package = PackageRecord(package_id="local:" + name,
+                            name=name,
                             version="v1",
-                            language=gt["language"],
+                            language=language,
                             origin_type="local",
-                            root_folder_name=gt["name"])
+                            root_folder_name=name)
     pipeline = IndexPipeline(store=store,
                              gateway=offline_gateway(),
                              package=package,
-                             workspace=ws,
-                             source_lookup_paths=[CACHE + "/" + gt["name"]],
+                             workspace=workspace,
+                             source_lookup_paths=[CACHE],
                              websearch_config=None)
     t0 = time.time()
     stats = pipeline.run()
     elapsed = time.time() - t0
   finally:
     socket.socket.connect = orig
-  store.close()
+  return stats, elapsed
+
+
+def _run_pipeline(gt, db_path):
+  store = SQLiteIndexStore(db_path, embedding_dimension=FakeLLM.FAKE_DIM)
+  connects = []
+  try:
+    # Providers first (deps-first invariant): a dep's sources live
+    # under the shared CACHE (or a pruned BUILD copy), so the
+    # consumer's externals resolve to resolvable-EXTERNAL verdicts
+    # instead of failing the gate.
+    for dep in gt.get("deps", []):
+      spec = PROVIDERS[dep]
+      dep_ws = _materialize(dep)
+      _, _ = _index_package(store, dep, dep_ws, spec["language"], connects)
+    ws = os.path.join(CACHE, gt["name"], gt["workspace"])
+    stats, elapsed = _index_package(store, gt["name"], ws, gt["language"], connects)
+  finally:
+    store.close()
   return stats, elapsed, connects
 
 

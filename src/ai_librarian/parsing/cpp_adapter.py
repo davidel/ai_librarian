@@ -492,16 +492,38 @@ class CppAdapter(LanguageAdapter):
   def _function_symbol(self, node, source, file_path, namespace):
     """Build one ExtractedSymbol for a function_definition node."""
     declarator = node.child_by_field_name("declarator")
+    # Reference-returning functions (``tp& operator/=(...)``) wrap the
+    # function_declarator in a reference/pointer declarator; unwrap so
+    # operator overloads are not dropped by the type check below.
+    while declarator.type in ("reference_declarator", "pointer_declarator"):
+      declarator = next(
+          (c for c in declarator.children if c.type == "function_declarator"),
+          declarator)
+      if declarator.type != "function_declarator":
+        break
     if declarator.type == "function_declarator":
       name_node = declarator.child_by_field_name("declarator")
       if name_node is None:
         # Function pointers/arrays: no simple name; skip discovery.
         return None
+      class_member = False
       if name_node.type == "qualified_identifier":
         # Out-of-line member definition: ``Shape::helper``. The symbol
         # belongs to the class, not the file's namespace scope; the
         # qualified name keeps the class prefix.
         name = _node_text(name_node, source)
+        if "::" not in name:
+          # Friend declaration whose class-name return type parses as
+          # part of the qualified identifier (tree-sitter ambiguity
+          # when the return type is long): ``friend json_pointer
+          # operator/(...)``. The class prefix is a type name, not a
+          # scope: the real function name is the trailing
+          # ``operator/``-style token, and the symbol stays a free
+          # function in the file's namespace.
+          name = self._qualified_name(namespace, name.rsplit(maxsplit=1)[-1])
+        else:
+          class_member = True
+          class_prefix, method_name = name.rsplit("::", 1)
       else:
         name = self._qualified_name(namespace, _node_text(name_node, source))
     else:
@@ -516,9 +538,7 @@ class CppAdapter(LanguageAdapter):
     # qualified_identifier is ``Class::method`` (member), a plain
     # identifier carrying a namespace prefix is a free function. This
     # is why _walk passes the name node type through, not just text.
-    if name_node.type == "qualified_identifier":
-      class_prefix = name.rsplit("::", 1)[0]
-      method_name = name.rsplit("::", 1)[1]
+    if class_member:
       qualified = f"{class_prefix}.{method_name}"
       kind = "method"
       parent_id = ExtractedSymbol.make_symbol_id(package_id="",
@@ -575,8 +595,27 @@ class CppAdapter(LanguageAdapter):
     if body is None:
       return
     for child in body.named_children:
-      if child.type == "function_definition":
-        method = self._function_symbol(child, source, file_path, "")
+      if child.type in ("function_definition", "friend_declaration"):
+        # A friend definition (``friend tp operator/(...)``) nests its
+        # function_definition one level down; the declared symbol is a
+        # free function of the enclosing namespace, not a class member.
+        fn = child
+        is_friend = child.type == "friend_declaration"
+        if is_friend:
+          fn = next(
+              (c for c in child.named_children if c.type == "function_definition"),
+              None)
+          if fn is None:
+            continue  # friend declaration without a definition
+        # Member definitions carry no namespace prefix (the class name
+        # supplies it); friend definitions are free functions of the
+        # enclosing namespace, so they get the real prefix.
+        method = self._function_symbol(fn, source, file_path,
+                                       namespace if is_friend else "")
+        if is_friend:
+          if method is not None:
+            out.append(method)
+          continue
         if method is not None:
           # In-class definitions: nest under the class and mark
           # ``inline``; spans coincide (decl == def).

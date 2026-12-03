@@ -79,7 +79,7 @@ def _library_path():
 # -- TU parse and cursor walk ------------------------------------------------
 
 
-def _parse(tu_path, wrapper_name, content):
+def _parse(tu_path, wrapper_name, content, include_root=None):
   """Build a wrapper-TU for one header; returns the clang TranslationUnit."""
   from clang import cindex
 
@@ -90,6 +90,12 @@ def _parse(tu_path, wrapper_name, content):
         args=[
             "-std=c++17",
             f"-I{os.path.dirname(tu_path) or '.'}",
+            # Angle-bracket includes (`<nlohmann/detail/...>`) resolve
+            # against the package root, not the file's own directory;
+            # without this the wrapper TU misses the include chain
+            # that carries the macro definitions opening the
+            # namespaces, and every symbol loses its prefix.
+            f"-I{include_root or os.path.dirname(tu_path) or '.'}",
         ],
         unsaved_files=[(wrapper_name, wrapper), (tu_path, content)],
         # KEEP_GOING: fmt-style headers have recoverable diags; a hard
@@ -291,7 +297,7 @@ def extract_with_clang(file_path, content, package_root=None):
     _PACKAGE_ROOT = root
     try:
       source_bytes = content.encode("utf-8")
-      tu = _parse(real, _wrapper_name(real), content)
+      tu = _parse(real, _wrapper_name(real), content, include_root=root)
       symbols = []
       _walk(tu.cursor, symbols, real, source_bytes, root)
       imports = _scan_imports(content)

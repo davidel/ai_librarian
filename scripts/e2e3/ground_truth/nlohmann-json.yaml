@@ -1,0 +1,76 @@
+Fixture: nlohmann-json
+sha: 9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03
+language: cpp
+workspace: include
+
+# Verified on the full cascade (structural parser + libclang rescue for
+# macro-opened namespaces) on nlohmann-json @ 9cca280a.
+#  - The NLOHMANN_JSON_NAMESPACE_BEGIN macro (namespace nlohmann +
+#    inline version-concat namespace) exercises the same rescue as fmt,
+#    with a subtler shape: the structural parse of json.hpp does NOT
+#    total-loss (the class bodies extract as qualified template
+#    declarations), so the bogus-namespace-function mark misses. 984
+#    symbols, 99.4% of qualified C++ names carry the `::nlohmann`
+#    prefix once the clang include-root fix lands (-I against the
+#    package root resolves `<nlohmann/detail/...>` headers, which is
+#    where the macro chain lives — without it every symbol loses its
+#    namespace prefix in the wrapper TU).
+#  - macro_unscope.hpp is a pure preprocessor-undef shim (zero symbols
+#    by design); hedley.hpp + hedley_undef.hpp are the vendored
+#    thirdparty macro library (macro-only, no symbols). These three are
+#    the only allowed zero-symbol files.
+#  - Edges: the clang path emits every call site as plain evidence;
+#    the resolver binds 9 unique pairs on the blessed corpus (this
+#    codebase is template-heavy with call sites inside templates, so
+#    most call evidence does not bind).
+store:
+  symbols_min: 900
+  edges_min: 5
+  completion_markers: true
+
+# --- parse health ---
+parse_error_threshold: 3
+allowed_zero_symbols:
+  - nlohmann/detail/macro_unscope.hpp
+  - nlohmann/thirdparty/hedley/hedley.hpp
+  - nlohmann/thirdparty/hedley/hedley_undef.hpp
+
+# --- walk ---
+expected_files_present:
+  - nlohmann/json.hpp
+  - nlohmann/json_fwd.hpp
+  - nlohmann/adl_serializer.hpp
+  - nlohmann/byte_container_with_subtype.hpp
+  - nlohmann/ordered_map.hpp
+  - nlohmann/detail/macro_scope.hpp
+
+# --- headline symbols (exact store ids) ---
+headline_symbols:
+  - ::nlohmann::basic_json
+  - ::nlohmann::json_pointer
+  - ::nlohmann::detail::json_sax_dom_parser
+  - ::nlohmann::detail::external_constructor
+  - ::nlohmann::detail::parser
+  - ::nlohmann::detail::iter_impl
+  - ::nlohmann::detail::binary_writer
+  - ::nlohmann::detail::binary_reader
+  - ::nlohmann::detail::serializer
+  - ::nlohmann::ordered_map
+  - ::nlohmann::adl_serializer
+  - ::nlohmann::byte_container_with_subtype
+
+# --- import gate ---
+# Verdict keys are keyed by the importing FILE; all local includes
+# under nlohmann/ are INTERNAL, std headers are KNOWN, and the
+# experimental/filesystem polyfill hits the toolchain-dir gate rule.
+import_verdicts:
+  cpp:<nlohmann/detail/macro_scope.hpp>: INTERNAL
+  cpp:<algorithm>: KNOWN
+
+# --- graph ---
+anchor_edges:
+  - ["::nlohmann::basic_json::is_primitive", "::nlohmann::basic_json::is_number"]
+  - ["::nlohmann::basic_json::is_structured", "::nlohmann::basic_json::is_array"]
+
+# --- store round-trip ---
+dep_tree_hash_stable: true
