@@ -75,8 +75,13 @@ class PythonAdapter(LanguageAdapter):
       parts = parts[:-1]
     return ".".join(parts)
 
-  def extract_file(self, file_path, content):
-    """Extract top-level defs/classes with their methods."""
+  def extract_file(self, file_path, content, package_root=None):
+    """Extract top-level defs/classes with their methods.
+
+    Purely structural: ``package_root`` is accepted for interface
+    parity with the other adapters and ignored — no on-disk includes
+    to resolve.
+    """
     # tree-sitter imports are deferred: the C-extension import costs
     # ~10ms and parsing/ is imported by tools that never parse.
     from tree_sitter import Language, Parser

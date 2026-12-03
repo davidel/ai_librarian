@@ -410,7 +410,8 @@ class IndexPipeline:
         with open(full, "rb") as handle:
           source_bytes = handle.read()
         source_text = source_bytes.decode("utf-8", errors="replace")
-        result = adapter_cls().extract_file(rel, source_text)
+        result = adapter_cls().extract_file(
+            rel, source_text, package_root=self._workspace)
       except Exception as error:  # parse failure never kills the run
         parse_errors[rel] = str(error)
         _LOG.warning("parse failed for %s: %s", rel, error)

@@ -53,13 +53,16 @@ class LanguageAdapter:
   LANGUAGE_NAME = ""
   EXTENSIONS = ()
 
-  def extract_file(self, file_path, content):
+  def extract_file(self, file_path, content, package_root=None):
     """Extract symbols + module imports from one file.
 
     Args:
       file_path: Package-root-relative path, used for `ExtractedSymbol`
         ``relative_path``. The adapter never touches the filesystem;
         Phase 3 feeds bytes via ``content``.
+      package_root: Absolute workspace root, for adapters whose
+        backends must resolve on-disk includes (the semantic C++
+        backend; purely structural adapters ignore it).
       content: Source text (str; adapters encode to bytes for tree-sitter).
 
     Returns:
@@ -70,6 +73,25 @@ class LanguageAdapter:
       ParseError: If the grammar cannot parse or a walker is confused.
     """
     raise NotImplementedError
+
+  def resolve_backend(self, file_path, content):
+    """Report which extraction backend this file will route to.
+
+    Adapters may internally host several extraction backends (e.g. a
+    fast structural parser plus a semantic fallback). The choice is a
+    pure function of ``(file_path, content)`` so runs stay
+    deterministic and file stamps remain meaningful. The default routes
+    everything to the structural parser.
+
+    Args:
+      file_path: Package-root-relative path.
+      content: Source text (str).
+
+    Returns:
+      str: Backend tag; purely informational for logging/stats. Upper
+      layers call `extract_file` either way and must not branch on this.
+    """
+    return "tree_sitter"
 
   # -- helpers shared by all adapters -----------------------------------
 
@@ -157,14 +179,24 @@ class ModuleHeader:
 
 
 class ParseResult:
-  """What one adapter call produces: symbols + this file's imports."""
+  """What one adapter call produces: symbols + this file's imports.
 
-  __slots__ = ("symbols", "module_imports", "module_header")
+  ``backend`` is informational only (e.g. ``"tree_sitter"``,
+  ``"libclang"``): upper layers may surface it in logs/stats but must
+  never branch on it — adapters own the routing policy.
+  """
 
-  def __init__(self, symbols, module_imports, module_header=None):
+  __slots__ = ("symbols", "module_imports", "module_header", "backend")
+
+  def __init__(self,
+               symbols,
+               module_imports,
+               module_header=None,
+               backend="tree_sitter"):
     self.symbols = symbols
     self.module_imports = module_imports
     self.module_header = module_header or ModuleHeader()
+    self.backend = backend
 
 
 _ADAPTERS = {}

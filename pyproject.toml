@@ -24,6 +24,11 @@ dependencies = [
   "tree-sitter>=0.22",
   "tree-sitter-python>=0.23",
   "tree-sitter-cpp>=0.23",
+  # Semantic C++ backend (real preprocessor): rescues macro-heavy
+  # headers (FMT_BEGIN_NAMESPACE-style namespace-opening macros) that
+  # the structural tree-sitter parse cannot recover. Ships a
+  # statically-linked libclang per platform (~30MB wheel).
+  "libclang-ng>=22.1",
 ]
 
 [project.optional-dependencies]

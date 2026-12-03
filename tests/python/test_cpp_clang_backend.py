@@ -1,0 +1,229 @@
+"""Tests for the libclang semantic C++ backend and the adapter cascade.
+
+The structural (tree-sitter) C++ parse cannot recover macro-opened
+namespaces (``FMT_BEGIN_NAMESPACE``-style): the parser sees a bare
+identifier where a declaration is expected and the whole body collapses
+into one bogus node — zero symbols, lost namespace context. The
+libclang backend routes such *suspect* files through a real Clang
+frontend (wrapper TU, real preprocessor), so names come out
+``fmt::``-correct by construction.
+
+Every test uses only public entry points (`CppAdapter.extract_file`,
+`resolve_backend`) — never the private cascade internals. No network;
+libclang ships statically inside the ``libclang-ng`` wheel (a hard
+dependency since this suite must import it unconditionally).
+"""
+
+import os
+
+import pytest
+
+from ai_librarian.parsing.base import ParseResult
+from ai_librarian.parsing.clang_backend import (
+    ClangUnavailable,
+    extract_with_clang,
+)
+from ai_librarian.parsing.cpp_adapter import CppAdapter
+
+# --- fixtures --------------------------------------------------------------
+
+# Mirrors the fmt pattern: the macro is DEFINED in one header
+# (`defs.h`, via backslash continuations, inside an include guard) and
+# USED bare in a consumer header (`widget.h`) — a per-file structural
+# parse of the consumer cannot know what the bare token opens, which
+# is exactly the case the structural parser mis-recovers.
+MACRO_DEFS = '''\
+#ifndef WIDGET_DEFS_H_
+#define WIDGET_DEFS_H_
+
+#define WIDGET_BEGIN_NAMESPACE \\
+    namespace widget {           \\
+    inline namespace v1 {
+
+#define WIDGET_END_NAMESPACE \\
+    }                        \\
+    }
+
+#endif  // WIDGET_DEFS_H_
+'''
+
+MACRO_HEADER = '''\
+#ifndef WIDGET_H_
+#define WIDGET_H_
+
+#include "widget_defs.h"
+
+WIDGET_BEGIN_NAMESPACE
+namespace detail {
+class pump { void prime(); };
+}
+class gadget { void beep(); };
+WIDGET_END_NAMESPACE
+
+#endif  // WIDGET_H_
+'''
+
+PLAIN_HEADER = 'class simple { void do_it(); };\n'
+
+SHIM_HEADER = '#include "simple.h"\n'
+
+# --- the macro-namespace rescue -------------------------------------------
+
+
+def test_macro_namespace_openers_rescue_with_correct_names(tmp_path):
+  root = str(tmp_path)
+  with open(os.path.join(root, "widget_defs.h"), "w", encoding="utf-8") as fh:
+    fh.write(MACRO_DEFS)
+  with open(os.path.join(root, "widget.h"), "w", encoding="utf-8") as fh:
+    fh.write(MACRO_HEADER)
+
+  result = CppAdapter().extract_file("widget.h", MACRO_HEADER, package_root=root)
+
+  names = {s.qualified_name for s in result.symbols}
+  assert result.backend == "libclang"
+  # Namespace context recovered through the real preprocessor.
+  assert any(n.startswith("widget::") for n in names), names
+  assert "widget::detail::pump" in names
+  assert "widget::gadget" in names
+  # Inline namespace v1 is transparent for qualified names.
+  assert not any("v1::" in n for n in names)
+
+
+def test_structural_parse_is_suspect_but_rescued(tmp_path):
+  """Zero-symbol structural result on real code must not survive."""
+  root = str(tmp_path)
+  with open(os.path.join(root, "widget.h"), "w", encoding="utf-8") as fh:
+    fh.write(MACRO_HEADER)
+
+  structural, _tree, _bytes = CppAdapter()._extract_structural("widget.h", MACRO_HEADER)
+  # Partial-loss shape: gadget recovers WITHOUT its namespace; pump
+  # (inside the mis-read region) is lost entirely.
+  assert [s.qualified_name for s in structural.symbols] == ["gadget", "gadget.beep"]
+  # The rescue pass writes the macro definitions to disk so libclang
+  # can resolve the include chain (names are namespace-correct only
+  # when the cross-file macro is visible to the preprocessor).
+  with open(os.path.join(root, "widget_defs.h"), "w", encoding="utf-8") as fh:
+    fh.write(MACRO_DEFS)
+  result = CppAdapter().extract_file("widget.h", MACRO_HEADER, package_root=root)
+  assert result.backend == "libclang"
+  assert "widget::gadget" in {s.qualified_name for s in result.symbols}
+
+
+def test_plausible_files_never_route_to_libclang(tmp_path):
+  """Files with symbols must stay on the structural backend."""
+  root = str(tmp_path)
+  with open(os.path.join(root, "simple.h"), "w", encoding="utf-8") as fh:
+    fh.write(PLAIN_HEADER)
+
+  result = CppAdapter().extract_file("simple.h", PLAIN_HEADER)
+  assert result.backend == "tree_sitter"
+  assert [s.qualified_name for s in result.symbols] == ["simple", "simple.do_it"]
+
+
+def test_resolve_backend_tags_route_without_extracting(tmp_path):
+  root = str(tmp_path)
+  with open(os.path.join(root, "widget.h"), "w", encoding="utf-8") as fh:
+    fh.write(MACRO_HEADER)
+  with open(os.path.join(root, "simple.h"), "w", encoding="utf-8") as fh:
+    fh.write(PLAIN_HEADER)
+
+  adapter = CppAdapter()
+  assert adapter.resolve_backend("widget.h", MACRO_HEADER) == "libclang"
+  assert adapter.resolve_backend("simple.h", PLAIN_HEADER) == "tree_sitter"
+
+
+# --- shim / zero-code files -----------------------------------------------
+
+
+def test_pure_include_shim_stays_unrescued(tmp_path):
+  """A no-code header yields zero symbols and that is correct."""
+  root = str(tmp_path)
+  with open(os.path.join(root, "simple.h"), "w", encoding="utf-8") as fh:
+    fh.write(PLAIN_HEADER)
+
+  result = CppAdapter().extract_file("shim.h", SHIM_HEADER)
+  assert result.backend == "tree_sitter"
+  assert result.symbols == []
+
+
+# --- direct backend contract ----------------------------------------------
+
+
+def _write_header(root, name, content):
+  path = os.path.join(root, name)
+  with open(path, "w", encoding="utf-8") as fh:
+    fh.write(content)
+  return path
+
+
+def test_extract_with_clang_paths_and_names(tmp_path):
+  root = str(tmp_path)
+  _write_header(root, "widget_defs.h", MACRO_DEFS)
+  path = _write_header(root, "widget.h", MACRO_HEADER)
+  result = extract_with_clang(path, MACRO_HEADER, package_root=root)
+  names = {s.qualified_name for s in result.symbols}
+  assert result.backend == "libclang"
+  assert "widget::gadget" in names
+  assert all(not s.relative_path.startswith("/") for s in result.symbols)
+
+
+def test_extract_with_clang_requires_existing_file(tmp_path):
+  with pytest.raises(ClangUnavailable):
+    extract_with_clang(str(tmp_path / "ghost.h"), "int x;\n")
+
+
+def test_libclang_dedupes_overloads_by_qualified_name(tmp_path):
+  root = str(tmp_path)
+  source = ("#include <string>\n"
+            "\n"
+            "namespace util {\n"
+            "int load(const std::string& key);\n"
+            "int load(const std::string& key, int fallback);\n"
+            "}  // namespace util\n")
+  path = _write_header(root, "util.h", source)
+  result = extract_with_clang(path, source, package_root=root)
+  loads = [
+      s.qualified_name
+      for s in result.symbols
+      if s.qualified_name.startswith("util::load")
+  ]
+  # Same qualified name, distinct spans — dedup/merge is downstream
+  # (merge_header_and_impl + graph stage); extraction must expose both.
+  assert len(loads) == 2, loads
+
+
+def test_libclang_ast_hash_is_usr_based(tmp_path):
+  root = str(tmp_path)
+  source = "namespace ns { int counter = 0; }\n"
+  path = _write_header(root, "ns.h", source)
+  result = extract_with_clang(path, source, package_root=root)
+  hashes = {s.qualified_name: s.ast_hash for s in result.symbols}
+  # USR-based: stable across runs, distinct across symbols.
+  assert len(set(hashes.values())) == len(hashes)
+
+
+def test_libclang_system_include_leakage_guard(tmp_path):
+  """Nested std members must not leak into the file's own symbols."""
+  root = str(tmp_path)
+  source = ('#include <string>\n'
+            '\n'
+            'namespace lib {\n'
+            'std::string widen(const std::string& s);\n'
+            '}  // namespace lib\n')
+  path = _write_header(root, "lib.h", source)
+  result = extract_with_clang(path, source, package_root=root)
+  assert all(not s.qualified_name.startswith("std::") for s in result.symbols)
+
+
+def test_parse_result_backend_tag_default(tmp_path):
+  """Structural results keep the default tag; interface default holds."""
+  from ai_librarian.parsing.base import LanguageAdapter
+
+  class _Adapter(LanguageAdapter):
+    LANGUAGE_NAME = "dummy"
+    EXTENSIONS = (".x",)
+
+  assert _Adapter().resolve_backend("f.x", "int x;\n") == "tree_sitter"
+  result = ParseResult(symbols=[], module_imports=None)
+  assert result.backend == "tree_sitter"
+  del tmp_path

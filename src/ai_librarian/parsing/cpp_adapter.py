@@ -26,6 +26,8 @@ Design choices recorded for future archaeology:
   would read the interface). For in-class definitions the spans coincide.
 """
 
+import os
+
 from ai_librarian.models import (
     CallEdge,
     ExtractedSymbol,
@@ -41,6 +43,25 @@ from ai_librarian.parsing.base import (
 )
 
 __all__ = ["CppAdapter", "merge_header_and_impl"]
+
+
+def _resolve_file(file_path, package_root):
+  """Resolve the on-disk file for the semantic backend.
+
+  The adapter contract passes package-root-relative paths; the
+  semantic backend needs an absolute path that exists on disk for
+  include resolution. ``package_root`` (absolute workspace root,
+  passed by the pipeline) is the anchor; without it, ``abspath``
+  against the process cwd is the only option and a missing file
+  surfaces as `FileNotFoundError` (cascade falls back to structural).
+  """
+  if package_root:
+    candidate = os.path.join(package_root, file_path)
+  else:
+    candidate = os.path.abspath(file_path)
+  if not os.path.exists(candidate):
+    raise FileNotFoundError(file_path)
+  return candidate
 
 
 def _parse_enum_value(text, previous):
@@ -75,8 +96,48 @@ class CppAdapter(LanguageAdapter):
   LANGUAGE_NAME = "cpp"
   EXTENSIONS = (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".h", ".hxx")
 
-  def extract_file(self, file_path, content):
-    """Extract symbols + includes from one C++ source file."""
+  def extract_file(self, file_path, content, package_root=None):
+    """Extract symbols + includes from one C++ source file.
+
+    Cascade: the fast structural (tree-sitter) parse runs first; only
+    *suspect* results — a file whose real code yields zero symbols, or
+    a parse carrying the bogus-``namespace``-function mark — are
+    re-extracted through the libclang semantic backend (real
+    preprocessor: macro-opened namespaces like ``FMT_BEGIN_NAMESPACE``
+    resolve correctly there). Routing is a pure function of
+    (path, content), so file stamps and ``dep_tree_hash`` stay stable
+    run-to-run.
+    """
+    structural, tree, source_bytes = self._extract_structural(file_path, content)
+    if not self._is_suspect(source_bytes, tree, structural.symbols):
+      return structural
+    try:
+      from ai_librarian.parsing import clang_backend
+
+      rescued = clang_backend.extract_with_clang(_resolve_file(file_path, package_root),
+                                                 content,
+                                                 package_root=package_root)
+      if rescued.symbols:
+        return rescued
+    except Exception:  # noqa: BLE001 — fallback is the documented contract
+      pass
+    return structural
+
+  def resolve_backend(self, file_path, content):
+    """Route C++ files through the cascade (see `extract_file`)."""
+    structural, tree, source_bytes = self._extract_structural(file_path, content)
+    if self._is_suspect(source_bytes, tree, structural.symbols):
+      return "libclang"
+    return "tree_sitter"
+
+  def _extract_structural(self, file_path, content):
+    """Structural (tree-sitter) extraction for one file.
+
+    Returns:
+      (ParseResult, tree, source_bytes): the tree is returned alongside
+      the result so the cascade can cheaply re-inspect it for the
+      mis-parse signals without a second parse.
+    """
     # Deferred import: the C-extension load costs ~10ms and parsing/ is
     # imported by tools that never parse.
     from tree_sitter import Language, Parser
@@ -94,7 +155,7 @@ class CppAdapter(LanguageAdapter):
     symbols = []
     self._walk(root, source_bytes, file_path, "", symbols)
     header = self._collect_header(root, source_bytes, file_path)
-    return ParseResult(
+    result = ParseResult(
         symbols=symbols + header.symbols,
         module_imports=self._extract_includes(root, source_bytes),
         module_header=ModuleHeader(
@@ -103,6 +164,48 @@ class CppAdapter(LanguageAdapter):
             constants=header.constants,
         ),
     )
+    return result, tree, source_bytes
+
+  def _is_suspect(self, source_bytes, tree, symbols):
+    """Cascade trigger: cheap structural signals only.
+
+    Macro-opened namespaces corrupt the structural parse in two
+    distinct ways — catch both:
+      * **total loss**: a non-empty file yields zero symbols;
+      * **partial loss**: the mis-read leaves a bogus
+        ``function_definition`` whose declarator is the bare macro
+        token (``namespace``) — never valid C++, and swallowed
+        namespaces are the observable cost (fmt's ``args.h`` shape).
+    """
+    if not symbols and self._has_code_line(source_bytes):
+      return True
+    return self._has_bogus_namespace_function(tree.root_node, source_bytes)
+
+  @staticmethod
+  def _has_code_line(source_bytes):
+    """A non-comment, non-preprocessor code line exists."""
+    for line in source_bytes.decode("utf-8", errors="replace").splitlines():
+      stripped = line.strip()
+      if not stripped or stripped.startswith(("//", "#", "*", "/*", " *")):
+        continue
+      if stripped in ("{", "}", ");"):
+        continue
+      return True
+    return False
+
+  def _has_bogus_namespace_function(self, root, source_bytes):
+    """A function mis-named ``namespace`` — the macro mis-parse mark."""
+    if root.type == "ERROR":
+      return True
+    for child in root.children:
+      if child.type == "function_definition":
+        declarator = child.child_by_field_name("declarator")
+        if (declarator is not None and declarator.type == "identifier" and
+            _node_text(declarator, source_bytes).strip() == "namespace"):
+          return True
+      if self._has_bogus_namespace_function(child, source_bytes):
+        return True
+    return False
 
   # -- module header --------------------------------------------------------
 
