@@ -106,9 +106,6 @@ def test_disabled_handler_reports_missing_env():
   assert "K_X" in h.disabled_reason()
 
 
-# ------------------------------------------------------------ logging ----
-
-
 def test_extended_levels_are_registered():
   setup_logging(log_level="info")
   for name in ("SPAM", "VERBOSE", "DEBUG0", "DEBUG1"):

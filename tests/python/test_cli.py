@@ -99,11 +99,6 @@ def _open_db(db_path):
   return SQLiteIndexStore(uri=db_path, embedding_dimension=FakeLLM.FAKE_DIM)
 
 
-# ---------------------------------------------------------------------------
-# index subcommand
-# ---------------------------------------------------------------------------
-
-
 def test_index_one_reuses_injected_gateway_and_websearch_tools(tmp_path, monkeypatch):
   """R-05: services are shared across packages, not rebuilt per package.
 
@@ -294,11 +289,6 @@ def test_index_missing_target_tallies_failure(tmp_path, monkeypatch):
   assert code == 1  # FailureTally: source-load failure -> exit 1
 
 
-# ---------------------------------------------------------------------------
-# auto-index: DAG recursion + cap
-# ---------------------------------------------------------------------------
-
-
 def _two_libs_tree(tmp_path):
   """``app`` imports ``mylib``; both live under one source root.
 
@@ -363,11 +353,6 @@ def test_auto_index_cap_stops_discovery_but_completes_retry(tmp_path, monkeypatc
   store.close()
 
 
-# ---------------------------------------------------------------------------
-# Failure-tally semantics
-# ---------------------------------------------------------------------------
-
-
 def test_mixed_run_continues_after_failure(tmp_path, monkeypatch):
   roots = str(tmp_path / "A" / "B")
   os.makedirs(roots)
@@ -392,11 +377,6 @@ def test_config_source_roots_roundtrip():
   from ai_librarian.config import load_config
   config = load_config(environ={}, overrides={"source_lookup_paths": ["/A/B", "/X/Y"]})
   assert config.source_lookup_paths == ["/A/B", "/X/Y"]
-
-
-# ---------------------------------------------------------------------------
-# query subcommands (4.5)
-# ---------------------------------------------------------------------------
 
 
 def _index_lib_for_queries(tmp_path, monkeypatch):

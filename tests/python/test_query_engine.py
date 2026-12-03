@@ -97,11 +97,6 @@ def _rewrite_payload(lexical="load parquet rows",
   })
 
 
-# ---------------------------------------------------------------------------
-# Reciprocal Rank Fusion
-# ---------------------------------------------------------------------------
-
-
 def test_rrf_ranks_intersection_first():
   fused = _reciprocal_rank_fusion([["a", "b", "c"], ["b", "a", "d"]])
   ids = [sid for sid, _ in fused]
@@ -120,11 +115,6 @@ def test_rrf_tie_breaks_stably():
   scores = [s for _, s in fused]
   assert scores[0] == scores[1]
   assert len({s for _, s in fused}) == 1
-
-
-# ---------------------------------------------------------------------------
-# SearchEngine
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture
@@ -331,11 +321,6 @@ def test_search_lexical_failure_degrades_to_vector_channel(tmp_path):
     assert results[0]["qualified_name"] == "alpha_parse"
   finally:
     broken.close()
-
-
-# ---------------------------------------------------------------------------
-# Config threading: fetch_k / rerank_pool / limit (Group 2)
-# ---------------------------------------------------------------------------
 
 
 class _ScriptedChannelsStore:

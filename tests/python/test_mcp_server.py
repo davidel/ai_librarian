@@ -144,11 +144,6 @@ def _fetch_symbol(symbol_id,
   )
 
 
-# ---------------------------------------------------------------------------
-# search_library tool wrapper
-# ---------------------------------------------------------------------------
-
-
 def test_search_library_tool_returns_agent_lean_dicts(tmp_path):
   store = SQLiteIndexStore(uri=str(tmp_path / "idx.db"),
                            embedding_dimension=FakeLLM.FAKE_DIM)
@@ -237,11 +232,6 @@ def test_search_library_tool_runs_llm_pipeline_when_enabled(tmp_path):
   store.close()
 
 
-# ---------------------------------------------------------------------------
-# fetch_symbol_source tool wrapper
-# ---------------------------------------------------------------------------
-
-
 def test_fetch_symbol_source_tool_reads_local_text(tmp_path):
   root = tmp_path / "code"
   _write(str(root), "mylib/mod.py", "line1\nline2\nline3\nline4\n")
@@ -292,11 +282,6 @@ def test_fetch_symbol_source_tool_include_internal_deps(tmp_path):
   store.close()
 
 
-# ---------------------------------------------------------------------------
-# service wiring
-# ---------------------------------------------------------------------------
-
-
 def test_query_services_returns_pair(tmp_path):
   config = load_config(environ={})
   assert config.source_lookup_paths == []
@@ -330,11 +315,6 @@ def test_query_services_builds_working_pair(tmp_path):
   store.close()
 
 
-# ---------------------------------------------------------------------------
-# service.discover_config
-# ---------------------------------------------------------------------------
-
-
 def test_discover_config_honors_env_var(tmp_path):
   cfg = tmp_path / "cfg.toml"
   cfg.write_text('index_store_uri = "sqlite:/tmp/other.db"\n')
@@ -342,11 +322,6 @@ def test_discover_config_honors_env_var(tmp_path):
   assert config.index_store_uri == "sqlite:/tmp/other.db"
   default = service.discover_config(environ={})
   assert default.index_store_uri == "sqlite://~/.ai_librarian/index.db"
-
-
-# ---------------------------------------------------------------------------
-# lazy import guard
-# ---------------------------------------------------------------------------
 
 
 def test_build_server_fails_loudly_without_mcp_extra(monkeypatch):
@@ -367,11 +342,6 @@ def test_build_server_fails_loudly_without_mcp_extra(monkeypatch):
   assert callable(cli_main)
 
 
-# ---------------------------------------------------------------------------
-# build_server via the SDK's public list_tools()
-# ---------------------------------------------------------------------------
-
-
 def test_build_server_exposes_exactly_two_tools(tmp_path):
   server = mcp_server.build_server(config=load_config(environ={}),
                                    store=None,
@@ -386,11 +356,6 @@ def test_build_server_exposes_exactly_two_tools(tmp_path):
   assert set(schema["fetch_symbol_source"]["properties"]) == {
       "symbol_id", "include_internal_deps"
   }
-
-
-# ---------------------------------------------------------------------------
-# stdio end-to-end smoke test (real subprocess, line-delimited JSON-RPC)
-# ---------------------------------------------------------------------------
 
 
 def test_stdio_smoke_discovers_and_fetches(tmp_path):

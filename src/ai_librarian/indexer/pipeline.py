@@ -348,10 +348,6 @@ class IndexPipeline:
     #: Guard for ``_deferred``: mutated from worker threads.
     self._deferred_lock = threading.Lock()
 
-  # ------------------------------------------------------------------
-  # Public entry
-  # ------------------------------------------------------------------
-
   def run(self):
     """Index the package; returns a stats dict for logging/tests."""
     parse_results = self._parse_stage()
@@ -401,10 +397,6 @@ class IndexPipeline:
               stats["llm_calls"], stats["skipped_fresh"], stats["deferred_symbols"])
     return stats
 
-  # ------------------------------------------------------------------
-  # Stage 1: parse
-  # ------------------------------------------------------------------
-
   def _parse_stage(self):
     """Parse every dispatchable file; errors skip with a warning."""
     results = {}
@@ -443,10 +435,6 @@ class IndexPipeline:
     self.parse_errors = parse_errors
     _LOG.info("parsed %s files", parsed)
     return results
-
-  # ------------------------------------------------------------------
-  # Stage 2: import gate
-  # ------------------------------------------------------------------
 
   def _gate_stage(self, parse_results):
     indexed_names = []
@@ -532,10 +520,6 @@ class IndexPipeline:
         lanes[root] = self._lane_for_root(root)
       self._websearch_lanes = lanes
     return gate
-
-  # ------------------------------------------------------------------
-  # Stage 2b: websearch lane (policy=fallback only)
-  # ------------------------------------------------------------------
 
   def _websearch_stage(self):
     """Describe unresolvable externals from the web (6.6).
@@ -689,10 +673,6 @@ class IndexPipeline:
     modules.add(_normalized(package.name))
     return modules
 
-  # ------------------------------------------------------------------
-  # Stage 3: graph
-  # ------------------------------------------------------------------
-
   def _graph_stage(self, parse_results):
     graph = SymbolGraph()
     # Overload collisions (same qualified_name, same bare id) must be
@@ -712,10 +692,6 @@ class IndexPipeline:
       all_symbols.extend(result.symbols)
     graph.add_symbols(disambiguate_overloads(all_symbols))
     return graph
-
-  # ------------------------------------------------------------------
-  # Stage 4: summarization
-  # ------------------------------------------------------------------
 
   def _summarize_stage(self, parse_results, graph):
     self._graph_symbols = graph.symbols
@@ -1295,10 +1271,6 @@ class IndexPipeline:
     return " ".join(part for part in (metadata.qualified_name, metadata.signature,
                                       metadata.summary, keywords) if part)
 
-  # ------------------------------------------------------------------
-  # Stage 5: GC
-  # ------------------------------------------------------------------
-
   def _gc_stage(self, graph):
     # GC's live set must be the *persisted* id set: the graph carries the
     # post-disambiguation ids (overload secondaries gained suffixes), so
@@ -1322,11 +1294,6 @@ class IndexPipeline:
       if not entry["members"]:
         del self._deferred[key]
     return removed
-
-
-# --------------------------------------------------------------------------
-# Response validation
-# --------------------------------------------------------------------------
 
 
 def _returns_suffix(returns_desc):

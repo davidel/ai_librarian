@@ -265,7 +265,6 @@ class LLMGateway:
 
     return _call()
 
-  # --------------------------------------------------------------- API -----
   def chat(self, prompt, system=None, temperature=None, max_tokens=None):
     return self._chat_with_rotation(prompt,
                                     system,

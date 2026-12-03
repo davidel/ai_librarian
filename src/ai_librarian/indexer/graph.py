@@ -84,10 +84,6 @@ class SymbolGraph:
             f"Duplicate symbol_id with different content: {symbol.symbol_id}")
       self.symbols[symbol.symbol_id] = symbol
 
-  # ------------------------------------------------------------------
-  # Edge extraction (static resolution only — see module docstring)
-  # ------------------------------------------------------------------
-
   def edges(self):
     """Return the list of ``(caller_id, callee_id)`` static call edges.
 
@@ -265,10 +261,6 @@ class SymbolGraph:
       return owner.rsplit("::", 1)[0] + "::"
     return ""
 
-  # ------------------------------------------------------------------
-  # SCC + leveling
-  # ------------------------------------------------------------------
-
   def sccs(self):
     """Strongly connected components over static edges.
 
@@ -366,10 +358,6 @@ class SymbolGraph:
       level_of_scc[scc] = 1 + max(
           (level_of_scc[d] for d in deps.get(scc, ())), default=-1)
     return {member: level_of_scc[scc_of[member]] for member in self.symbols}
-
-  # ------------------------------------------------------------------
-  # Cluster semantics
-  # ------------------------------------------------------------------
 
   def cluster_hash(self, cluster):
     """Hash of one summarize-as-one unit.

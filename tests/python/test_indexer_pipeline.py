@@ -43,10 +43,6 @@ _SUMMARY = {
     "keywords": ["kw"]
 }
 
-# ---------------------------------------------------------------------------
-# Fixture helpers
-# ---------------------------------------------------------------------------
-
 
 def _write(root, relpath, content):
   full = os.path.join(root, *relpath.split("/"))
@@ -110,11 +106,6 @@ def _make_pkg_tree(tmp_path, name="pkg", imports_a=""):
 def _queue_summaries(transport, count, model="m1"):
   for _ in range(count):
     transport.queue(model, json.dumps(dict(_SUMMARY)))
-
-
-# ---------------------------------------------------------------------------
-# Deferred items: LLM/embedding failure -> structural persist + repair
-# ---------------------------------------------------------------------------
 
 
 def test_llm_failure_persists_structural_row_and_defers(store, tmp_path):
@@ -442,11 +433,6 @@ def test_fresh_symbols_skipped_when_nothing_deferred(store, tmp_path):
   assert rerun["deferred_symbols"] == 0
 
 
-# ---------------------------------------------------------------------------
-# Import gate
-# ---------------------------------------------------------------------------
-
-
 def test_import_gate_verdict_ladder():
   gate = ImportGate(["requests_like"])
   local = {"pkg"}
@@ -489,11 +475,6 @@ def test_sibling_module_imports_are_internal(store, tmp_path):
   mapping = stats["import_mapping"]
   assert mapping["python:pkg.mod_a"][0] == IMPORT_INTERNAL
   assert mapping["python:pkg.mod_a"][1] is None  # bound inside the package
-
-
-# ---------------------------------------------------------------------------
-# Happy path: parse -> graph -> summarize -> persist
-# ---------------------------------------------------------------------------
 
 
 def test_full_run_summarizes_and_persists(store, tmp_path):
@@ -599,11 +580,6 @@ class Wrapper:
   assert stats["llm_calls"] == 4
 
 
-# ---------------------------------------------------------------------------
-# Freshness / incremental re-index
-# ---------------------------------------------------------------------------
-
-
 def test_reindex_without_changes_skips_all_llm_calls(store, tmp_path):
   transport = FakeLLM(model="m1")
   gateway = _gateway(transport)
@@ -670,11 +646,6 @@ def test_crash_resume_via_public_run_only(store, tmp_path):
   assert store.get("symbol", "::pkg.mod_b.caller")["summary"]
   # The repair cleared the ledger.
   assert store.get("symbol", "pkg:local:pkg:deferred") is None
-
-
-# ---------------------------------------------------------------------------
-# GC + probes
-# ---------------------------------------------------------------------------
 
 
 def test_stale_symbols_are_removed(store, tmp_path):

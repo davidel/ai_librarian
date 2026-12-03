@@ -325,9 +325,6 @@ def test_redacted_dict_masks_lane_keys():
   assert raw["embedding_stack"][0]["api_key"] == "***"
 
 
-# ------------------------------------------------------------- gateway -----
-
-
 def test_gateway_embed_uses_lane_transports():
   profile = _profile({
       "llm": {

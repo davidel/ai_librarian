@@ -285,10 +285,6 @@ def _check_remote_policy(remote, git_clone_hosts, git_allow_file_targets):
         f"clone host {host!r} is not in the git_clone_hosts allowlist")
 
 
-# --------------------------------------------------------------------------
-# Remote target parsing (pure, unit-tested without network)
-# --------------------------------------------------------------------------
-
 _REMOTE_SCHEMES = ("http", "https", "ssh", "git", "file")
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
@@ -401,11 +397,6 @@ def parse_remote_target(target):
   }
 
 
-# --------------------------------------------------------------------------
-# Local acquisition
-# --------------------------------------------------------------------------
-
-
 def _load_local(directory, source_roots):
   if not os.path.isdir(directory):
     raise SourceLoadError(f"Not an existing directory: {directory!r}")
@@ -503,11 +494,6 @@ def tree_content_hash(directory):
   return "sha256:" + digest.hexdigest()
 
 
-# --------------------------------------------------------------------------
-# Remote acquisition (shallow clone + SHA pinning)
-# --------------------------------------------------------------------------
-
-
 def _load_remote(remote):
   workspace_base = tempfile.mkdtemp(prefix="ai-librarian-src-")
   clone_dir = os.path.join(workspace_base, "repo")
@@ -582,11 +568,6 @@ def _git_output(args, cwd=None, timeout=_GIT_QUERY_TIMEOUT_SECONDS):
   if proc.returncode != 0:
     raise SourceLoadError(f"Git {' '.join(args)} failed: {proc.stderr.strip()}")
   return proc.stdout.strip()
-
-
-# --------------------------------------------------------------------------
-# Manifest scan (deterministic readers; setup.py is parsed, never run)
-# --------------------------------------------------------------------------
 
 
 def _scan_manifests(package_root):
@@ -720,11 +701,6 @@ _MANIFEST_READERS = {
     "makefile": _read_unparsed,
     "readme": _read_unparsed,
 }
-
-# --------------------------------------------------------------------------
-# Language detection
-# --------------------------------------------------------------------------
-
 _CPP_EXTENSIONS = (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".h", ".hxx")
 
 

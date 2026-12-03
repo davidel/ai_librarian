@@ -22,10 +22,6 @@ from ai_librarian.indexer.source_loader import (
     tree_content_hash,
 )
 
-# ---------------------------------------------------------------------------
-# Fixture builders
-# ---------------------------------------------------------------------------
-
 
 def _write(root, relpath, content):
   full = os.path.join(root, *relpath.split("/"))
@@ -84,11 +80,6 @@ def _init_git(directory, message="init"):
 def roots(tmp_path):
   (tmp_path / "A" / "B").mkdir(parents=True)
   return tmp_path / "A" / "B"
-
-
-# ---------------------------------------------------------------------------
-# URL parsing (pure)
-# ---------------------------------------------------------------------------
 
 
 def test_github_https_url_parses_to_portable_identity():
@@ -151,11 +142,6 @@ def test_local_looking_targets_are_not_urls():
   assert parse_remote_target("mylib") is None
 
 
-# ---------------------------------------------------------------------------
-# Local acquisition
-# ---------------------------------------------------------------------------
-
-
 def test_local_package_is_trimmed_to_configured_root(roots, tmp_path):
   pkg = _make_py_package(roots, "cd")
   loaded = load_source(str(pkg), source_roots=[str(roots)])
@@ -202,11 +188,6 @@ def test_no_roots_configured_fails_with_guidance(tmp_path):
 def test_missing_directory_is_rejected(tmp_path):
   with pytest.raises(SourceLoadError, match="Not an existing directory"):
     load_source(str(tmp_path / "nope"))
-
-
-# ---------------------------------------------------------------------------
-# Version pinning
-# ---------------------------------------------------------------------------
 
 
 def test_git_work_tree_version_is_commit_sha(roots):
@@ -288,11 +269,6 @@ def test_content_hash_skips_gitignored_directory(roots):
   # And the language census ignores it too (still a Python package).
   loaded = load_source(str(pkg), source_roots=[str(roots)])
   assert loaded.package.language == "python"
-
-
-# ---------------------------------------------------------------------------
-# Remote acquisition via file:// fixture repositories
-# ---------------------------------------------------------------------------
 
 
 def _file_repo(tmp_path, name="fixture"):
@@ -451,11 +427,6 @@ def test_git_timeout_env_rejects_garbage_before_any_process(monkeypatch):
       load_source("https://github.com/org/repo.git")
 
 
-# ---------------------------------------------------------------------------
-# Manifest scan
-# ---------------------------------------------------------------------------
-
-
 def test_python_manifest_scan_reads_name_and_dependencies(roots):
   pkg = _make_py_package(roots, "scanned")
   loaded = load_source(str(pkg), source_roots=[str(roots)])
@@ -523,11 +494,6 @@ def test_makefile_and_readme_are_recorded_but_unparsed(roots):
     if manifest.kind in ("makefile", "readme"):
       assert manifest.project_name is None
       assert manifest.declared_dependencies == ()
-
-
-# ---------------------------------------------------------------------------
-# Language detection
-# ---------------------------------------------------------------------------
 
 
 def test_python_manifest_outranks_cmake_presence(roots):

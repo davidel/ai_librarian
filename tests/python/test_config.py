@@ -211,9 +211,6 @@ def test_unknown_profile_is_loud():
     config.llm_profile("rerank_llm")
 
 
-# ----------------------------------------------- git acquisition keys ----
-
-
 def test_git_clone_defaults_allow_any_host_and_reject_file():
   config = load_config(environ={})
   assert config.git_clone_hosts == ["*"]
@@ -558,11 +555,6 @@ def test_query_knobs_defaults_override_and_validation():
     load_config(environ={}, overrides={"query": {"rerank_pool": "lots"}})
   with pytest.raises(ConfigError):
     load_config(environ={}, overrides={"query": {"unknown_knob": 1}})
-
-
-# ---------------------------------------------------------------------------
-# Import-time env-overridable defaults (LLM_*/QUERY_*/INDEXER_*/EMBEDDING_*/WS_*)
-# ---------------------------------------------------------------------------
 
 
 def test_env_default_helpers_unset_set_and_malformed(monkeypatch):

@@ -61,11 +61,6 @@ def _write(root, relpath, content):
     handle.write(content)
 
 
-# ---------------------------------------------------------------------------
-# viewer_url
-# ---------------------------------------------------------------------------
-
-
 def test_viewer_url_github_shape():
   url = viewer_url("https://github.com/org/repo", "abc123", "src/lib", "core/engine.py",
                    5, 8)
@@ -86,11 +81,6 @@ def test_viewer_url_gitlab_line_anchor_differs():
 def test_viewer_url_none_without_repo_url_or_version():
   assert viewer_url(None, "abc123", "", "m.py", 1, 2) is None
   assert viewer_url("https://github.com/o/r", "", "", "m.py", 1, 2) is None
-
-
-# ---------------------------------------------------------------------------
-# SourceFetcher
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture

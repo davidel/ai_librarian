@@ -21,10 +21,6 @@ from ai_librarian.models import PackageRecord
 
 __all__ = []
 
-# ---------------------------------------------------------------------------
-# Fixtures
-# ---------------------------------------------------------------------------
-
 
 def _gateway(transports, profile="indexer_llm"):
   model_names = ",".join(t.model for t in transports)
@@ -100,11 +96,6 @@ def _manifests_conan():
   ),)
 
 
-# ---------------------------------------------------------------------------
-# Schema validation and corrective retry
-# ---------------------------------------------------------------------------
-
-
 def test_schema_error_triggers_corrective_retry():
   transport = FakeLLM(model="m1")
   # First response: missing derived_from/derived fields -> schema error
@@ -143,11 +134,6 @@ def test_dead_transport_returns_manifest_card():
   assert spec.verification == VERIFICATION_STRIPPED
   assert spec.commands == []
   assert any("pyproject.toml" in note for note in spec.prerequisites)
-
-
-# ---------------------------------------------------------------------------
-# Deny rules
-# ---------------------------------------------------------------------------
 
 
 def _spec_from(raw, manifests=None, package=None):
@@ -229,11 +215,6 @@ def test_pure_option_commands_pass_deny_rules():
   # No manifest facts -> unverified, but commands kept (not stripped).
   assert spec.verification == VERIFICATION_UNVERIFIED
   assert spec.commands == ["pip install -e ."]
-
-
-# ---------------------------------------------------------------------------
-# pip validation
-# ---------------------------------------------------------------------------
 
 
 def test_pip_project_name_confirmed_manifest():
@@ -473,11 +454,6 @@ def test_pip_editable_local_tree_is_verified():
   assert spec.derived_from == "pyproject.toml"
 
 
-# ---------------------------------------------------------------------------
-# vcpkg / conan validation
-# ---------------------------------------------------------------------------
-
-
 def test_vcpkg_declared_deps_confirmed():
   spec = _spec_from(
       {
@@ -579,11 +555,6 @@ def test_conan_version_stripped_before_name_check():
   assert spec.derived_from == "conanfile.txt#[requires]"
 
 
-# ---------------------------------------------------------------------------
-# cmake_fetchcontent validation
-# ---------------------------------------------------------------------------
-
-
 def test_cmake_confirmed_when_manifest_and_commands_match():
   spec = _spec_from(
       {
@@ -625,11 +596,6 @@ def test_cmake_stripped_when_commands_are_not_all_cmake():
   assert spec.verification == VERIFICATION_STRIPPED
 
 
-# ---------------------------------------------------------------------------
-# apt / custom: kept, never manifest-verified
-# ---------------------------------------------------------------------------
-
-
 def test_apt_stays_unverified():
   spec = _spec_from({
       "method": "apt",
@@ -654,11 +620,6 @@ def test_custom_stays_unverified():
       "derived_from": [],
   })
   assert spec.verification == VERIFICATION_UNVERIFIED
-
-
-# ---------------------------------------------------------------------------
-# Evidence assembly
-# ---------------------------------------------------------------------------
 
 
 def test_evidence_marks_content_untrusted(tmp_path):
@@ -705,11 +666,6 @@ def test_evidence_readme_injection_simulated_by_scanner_content(tmp_path):
       manifests=(manifest,),
   )
   assert spec.verification == VERIFICATION_STRIPPED
-
-
-# ---------------------------------------------------------------------------
-# Card notes
-# ---------------------------------------------------------------------------
 
 
 def test_card_points_at_manifest_files():

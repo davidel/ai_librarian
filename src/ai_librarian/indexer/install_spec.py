@@ -509,11 +509,6 @@ def _build_cmake(package, manifests, raw):
   )
 
 
-# --------------------------------------------------------------------------
-# Evidence assembly (the prompt's DATA section)
-# --------------------------------------------------------------------------
-
-
 def build_evidence(manifests, workspace_root=None):
   """Render the manifest scan as labeled, truncated evidence text.
 
