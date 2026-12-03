@@ -42,14 +42,13 @@ headline_symbols:
   - ::pybind11::detail::object_api::attr
   - ::pybind11::gil_scoped_release
   - '::pybind11::operator""_a'
-  - ::pybind11::arg
-  - ::eval
-  - ::exec
+  - ::pybind11::eval
+  - ::pybind11::exec
 
 anchor_edges:
   - ['::pybind11::operator""_a', "::pybind11::arg"]
-  - ["::options.enable_function_signatures", "::options.global_state"]
-  - ["::exec", "::eval"]
+  - ["::pybind11::options::enable_function_signatures", "::pybind11::options::global_state"]
+  - ["::pybind11::exec", "::pybind11::eval"]
 
 parse_error_threshold: 2
 allowed_zero_symbols:

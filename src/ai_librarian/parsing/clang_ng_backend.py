@@ -29,7 +29,7 @@ import os
 import re
 import threading
 
-__all__ = ["ClangUnavailable", "extract_with_clang"]
+__all__ = ["ClangUnavailable", "extract_with_clang", "shared_index"]
 
 _LIBCLANG_FAILED = False
 # Re-entrant: `_index()` is reached *through* `extract_with_clang`'s
@@ -77,6 +77,17 @@ def _library_path():
 
 
 # -- TU parse and cursor walk ------------------------------------------------
+
+
+def shared_index():
+  """The one configured libclang Index (public: session + backend share).
+
+  libclang permits exactly one ``Config.set_library_file`` per process
+  — a second call poisons the already-loaded library — so every
+  consumer must route through this configurator instead of
+  configuring its own Index.
+  """
+  return _index()
 
 
 def _parse(tu_path, wrapper_name, content, include_root=None):
@@ -256,6 +267,14 @@ def _collect_calls(cursor):
       continue
     ref = child.referenced
     name = ref.spelling if ref is not None and ref.spelling else child.spelling
+    if not name:
+      # Dependent template calls (``eval<eval_statements>(expr)``)
+      # carry an empty spelling AND no referenced decl: the callee
+      # name is the expression's first token (never a bare paren).
+      for token in child.get_tokens():
+        if token.spelling and token.spelling not in ("(",):
+          name = token.spelling
+          break
     if not name:
       continue
     edges.append(CallEdge(callee_name=name, call_kind="plain"))

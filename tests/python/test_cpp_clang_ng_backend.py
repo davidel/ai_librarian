@@ -19,7 +19,7 @@ import os
 import pytest
 
 from ai_librarian.parsing.base import ParseResult
-from ai_librarian.parsing.clang_backend import (
+from ai_librarian.parsing.clang_ng_backend import (
     ClangUnavailable,
     extract_with_clang,
 )

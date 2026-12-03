@@ -185,11 +185,12 @@ class CppAdapter(LanguageAdapter):
     if not self._is_suspect(source_bytes, tree, structural.symbols):
       return structural
     try:
-      from ai_librarian.parsing import clang_backend
+      from ai_librarian.parsing import clang_ng_backend
 
-      rescued = clang_backend.extract_with_clang(_resolve_file(file_path, package_root),
-                                                 content,
-                                                 package_root=package_root)
+      rescued = clang_ng_backend.extract_with_clang(_resolve_file(
+          file_path, package_root),
+                                                    content,
+                                                    package_root=package_root)
       if rescued.symbols:
         return rescued
     except Exception:  # noqa: BLE001 — fallback is the documented contract

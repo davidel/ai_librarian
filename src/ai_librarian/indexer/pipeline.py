@@ -68,6 +68,7 @@ from ai_librarian.indexer.usage import aggregate_usage
 from ai_librarian.llm import prompts
 from ai_librarian.llm.gateway import GatewayError
 from ai_librarian.models import (
+    ModuleImports,
     SourceCoordinate,
     SymbolMetadata,
     content_digest,
@@ -77,10 +78,12 @@ from ai_librarian.models import (
 # Importing the adapter modules performs their `register_adapter`
 # side effect; `get_adapter` dispatch stays empty without this.
 from ai_librarian.parsing import (
+    clang_session,
     cpp_adapter,  # noqa: F401
     python_adapter,  # noqa: F401
 )
 from ai_librarian.parsing.base import (
+    ParseResult,
     adapter_for_language,
     get_adapter,
     languages,
@@ -356,6 +359,16 @@ class IndexPipeline:
     self._item_reverse_deps = {}
     #: Guard for ``_deferred``: mutated from worker threads.
     self._deferred_lock = threading.Lock()
+    #: clang-session state: covering-plan input (per-file local include
+    #: spellings, filled by the parse stage) and the extracted
+    #: resolution events (INTERNAL/EXTERNAL rung evidence for the gate).
+    self._include_records = {}
+    self._resolve_events = []
+    #: AST persistence dir for the session; colocated with the index
+    #: store so a non-`:memory:` sqlite backend reuses its directory.
+    self._session_cache_dir = (os.path.join(
+        os.path.dirname(os.path.realpath(store.path)), "clang-session") if getattr(
+            store, "path", None) not in (None, "", ":memory:") else None)
 
   def run(self):
     """Index the package; returns a stats dict for logging/tests."""
@@ -406,11 +419,52 @@ class IndexPipeline:
               stats["llm_calls"], stats["skipped_fresh"], stats["deferred_symbols"])
     return stats
 
+  def _session_parse(self):
+    """One clang session over the whole workspace; None when unavailable.
+
+    Session symbols replace the per-file libclang rescue (same cursor
+    tables, one preprocess pass instead of O(files x closure)); when
+    the session fails (no libclang, no coverable files, every parse
+    fatal) the per-file ladder stays exactly as it was — the rescue
+    exists for clang-down environments and must not regress.
+    """
+    package = self._package
+    if package.language != "cpp":
+      return None
+    cpp_files = [
+        rel for rel, full in _walk_source_files(self._workspace)
+        if get_adapter(rel) is cpp_adapter.CppAdapter
+    ]
+    if not cpp_files:
+      return None
+    workspace = os.path.realpath(self._workspace)
+    try:
+      return clang_session.parse_package(
+          workspace,
+          files=cpp_files,
+          include_records=self._include_records,
+          cache_dir=self._session_cache_dir,
+      )
+    except clang_session.ClangUnavailable as exc:
+      _LOG.info("clang session unavailable, falling back per-file: %s", exc)
+      return None
+
   def _parse_stage(self):
-    """Parse every dispatchable file; errors skip with a warning."""
+    """Parse every dispatchable file; errors skip with a warning.
+
+    C++ packages route through the single-session clang extraction
+    (one covering pass instead of O(files x closure) per-file parses);
+    the per-file ladder stays as the fallback for any file the session
+    could not cover.
+    """
     results = {}
     parsed = 0
     parse_errors = {}
+    session = self._session_parse()
+    by_rel = {}
+    if session is not None:
+      for symbol in session.symbols:
+        by_rel.setdefault(symbol.relative_path, []).append(symbol)
     for rel, full in _walk_source_files(self._workspace):
       adapter_cls = get_adapter(rel)
       if adapter_cls is None:
@@ -419,9 +473,24 @@ class IndexPipeline:
         with open(full, "rb") as handle:
           source_bytes = handle.read()
         source_text = source_bytes.decode("utf-8", errors="replace")
-        result = adapter_cls().extract_file(rel,
-                                            source_text,
-                                            package_root=self._workspace)
+        if session is not None and rel in by_rel:
+          # Session-derived imports keep the written bracket spellings;
+          # the adapter's cpp_local convention strips the quotes, so
+          # the gate sees identical raw strings either way.
+          raws = session.imports_by_file.get(rel, ())
+          result = ParseResult(
+              symbols=list(by_rel[rel]),
+              module_imports=ModuleImports.build(
+                  imports={
+                      "cpp_system": [r for r in raws if r.startswith("<")],
+                      "cpp_local": [r[1:-1] for r in raws if not r.startswith("<")],
+                  }),
+              module_header=None,
+              backend="clang-session")
+        else:
+          result = adapter_cls().extract_file(rel,
+                                              source_text,
+                                              package_root=self._workspace)
       except Exception as error:  # parse failure never kills the run
         parse_errors[rel] = str(error)
         _LOG.warning("parse failed for %s: %s", rel, error)
@@ -444,7 +513,9 @@ class IndexPipeline:
           })
       parsed += 1
     self.parse_errors = parse_errors
-    _LOG.info("parsed %s files", parsed)
+    self._resolve_events = session.resolve_events if session else []
+    _LOG.info("parsed %s files (%s session TUs)", parsed,
+              session.tus_parsed if session else "no")
     return results
 
   def _gate_stage(self, parse_results):

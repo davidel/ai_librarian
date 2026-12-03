@@ -113,7 +113,7 @@ nlohmann-json) — none were visible through the synthetic demo repos:
    (`tp& operator/=(...)`) were silently DROPPED (the
    `reference_declarator` wrapper hid the `function_declarator`).
    Found by nlohmann-json's `json_pointer.hpp`.
-8. `clang_backend._parse`: the wrapper TU needs `-I` against the
+8. `clang_ng_backend._parse`: the wrapper TU needs `-I` against the
    package root, not just the file's own directory — angle-bracket
    includes (`<nlohmann/detail/...>`) resolve from the include root,
    and the macro chain that opens the namespaces lives there.

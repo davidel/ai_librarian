@@ -141,7 +141,7 @@ def _check_blocked():
 
 def _check_cascade():
   """Production-route checks (rescue, imports, call evidence)."""
-  from ai_librarian.parsing.clang_backend import extract_with_clang
+  from ai_librarian.parsing.clang_ng_backend import extract_with_clang
 
   checks = []
 
