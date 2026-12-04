@@ -252,8 +252,14 @@ class ImportGate:
   docstring explains why) and returned in the run stats.
   """
 
-  def __init__(self, indexed_names):
+  def __init__(self, indexed_names, system_include_dirs=None):
     self._index = {_normalized(name): name for name in indexed_names}
+    #: Case-2 directories of the three-case include rule: bracket
+    #: includes whose target exists under one of these are SYSTEM
+    #: (globally known package — no indexing, no websearch). The
+    #: pipeline passes the clang backend's probed toolchain search
+    #: path; ``None`` degrades to the adapter's fallback contract.
+    self._system_include_dirs = system_include_dirs
     self._adapter_for = {}
     self.mapping = {}
 
@@ -286,11 +292,12 @@ class ImportGate:
       verdict, target = self._match(adapter, root, local_modules, raw_import)
       if verdict != IMPORT_EXTERNAL:
         return verdict, target
-    if adapter.is_builtin_import(raw_import, roots):
-      # Compiler-provided roots (``ext/``, ``bits/``, ``sys/`` ...) are
-      # toolchain namespaces, never anchorable research targets; they
-      # only reach here when no local/indexed/registry entry claimed
-      # them.
+    if adapter.is_builtin_import(raw_import, roots, self._system_include_dirs):
+      # Case 2 of the three-case include rule: a bracket include whose
+      # target exists under a real system include dir is a SYSTEM
+      # include of a globally known package — the LLM knows it; no
+      # indexing, no websearch. With no probed toolchain the adapter's
+      # fallback covers compiler-internal names (``bits/`` etc.).
       return (IMPORT_KNOWN, None)
     return (IMPORT_EXTERNAL, raw_import)
 
@@ -361,10 +368,8 @@ class IndexPipeline:
     self._item_reverse_deps = {}
     #: Guard for ``_deferred``: mutated from worker threads.
     self._deferred_lock = threading.Lock()
-    #: clang-session state: covering-plan input (per-file local include
-    #: spellings, filled by the parse stage) and the extracted
-    #: resolution events (INTERNAL/EXTERNAL rung evidence for the gate).
-    self._include_records = {}
+    #: clang-session state: extracted resolution events (INTERNAL /
+    #: EXTERNAL rung evidence for the gate), filled by the parse stage.
     self._resolve_events = []
     #: AST persistence dir for the session; colocated with the index
     #: store so a non-`:memory:` sqlite backend reuses its directory.
@@ -421,6 +426,23 @@ class IndexPipeline:
               stats["llm_calls"], stats["skipped_fresh"], stats["deferred_symbols"])
     return stats
 
+  def _probed_system_include_dirs(self):
+    """Case-2 system dirs from the session's backend, or ``None``.
+
+    The probe (``<driver> -E -xc++ -v``) asks the toolchain itself for
+    its include search path; the result is memoized on the backend. No
+    session/backend, or no compiler driver on the host → ``None``: the
+    gate then falls back to the adapter's compiler-internal name set
+    (the documented degradation contract).
+    """
+    if self._clang_session is None:
+      return None
+    try:
+      dirs = self._clang_session.backend.system_include_dirs()
+    except Exception:
+      return None
+    return dirs or None
+
   def _session_parse(self):
     """One clang session over the whole workspace; None when unavailable.
 
@@ -443,10 +465,12 @@ class IndexPipeline:
       return None
     workspace = os.path.realpath(self._workspace)
     try:
+      # No texts_by_rel: _session_parse runs before the per-file loop
+      # fills _file_texts, and the session reads the handful of files
+      # it needs for the umbrella scan itself (see parse_package).
       return self._clang_session.parse_package(
           workspace,
           files=cpp_files,
-          include_records=self._include_records,
           cache_dir=self._session_cache_dir,
       )
     except ClangUnavailable as exc:
@@ -529,7 +553,10 @@ class IndexPipeline:
         indexed_names.append(name)
     package = self._package
     local_modules = self._local_modules(parse_results, package)
-    gate = ImportGate(indexed_names)
+    gate = ImportGate(
+        indexed_names,
+        system_include_dirs=self._probed_system_include_dirs(),
+    )
     # Usage surface is computed from the parse alone (pure AST join, no
     # LLM): per import root, the qualified APIs the package actually
     # calls. Attached to the run stats and later used to decide between

@@ -62,6 +62,7 @@ class ClangBackend:
     self._index = None
     self._failed = False
     self._toolchain_prefix = None
+    self._system_include_dirs = None
 
   def index(self):
     """Lazily create the memoized Index; raises ClangUnavailable once.
@@ -110,6 +111,25 @@ class ClangBackend:
       if self._toolchain_prefix is None:
         self._toolchain_prefix = os.path.dirname(os.path.realpath(_library_path()))
       return self._toolchain_prefix
+
+  def system_include_dirs(self):
+    """Real system include directories from the toolchain itself.
+
+    The three-case include rule (see ``CppAdapter.is_builtin_import``)
+    classifies bracket includes by *existence under these directories*
+    — never by curated name lists. Probed from a compiler driver
+    (clang preferred, then gcc/cc aliases — see ``_COMPILER_BINARIES``),
+    whose ``-E -v`` output lists exactly the directories a
+    preprocessor searches for bracket includes.
+
+    No compiler driver on the host degrades gracefully: the caller
+    gets an empty tuple and falls back to the adapter's
+    compiler-internal fallback set (names only, no existence check).
+    """
+    with _LIBCLANG_LOCK:
+      if self._system_include_dirs is None:
+        self._system_include_dirs = tuple(_probe_system_include_dirs())
+      return self._system_include_dirs
 
   def session_lock(self):
     """Expose the shared native lock for batch critical sections."""
@@ -254,6 +274,80 @@ def _library_path():
   if os.path.exists(candidate):
     return candidate
   raise ClangUnavailable(f"no bundled libclang.so at {candidate}")
+
+
+#: Compiler drivers whose ``-E -v`` output carries the standard
+#: ``#include <...> search starts here:`` block. Preferred first:
+#: clang matches the bundled libclang; ``cc``/``c++`` are the portable
+#: aliases that resolve to gcc (Linux) or clang (macOS) — gcc prints
+#: the same include-search block, and the *system* dirs it reports are
+#: exactly what a preprocessor searches for case-2 classification.
+_COMPILER_BINARIES = ("clang", "clang++", "gcc", "g++", "cc", "c++")
+
+
+def _clang_binary_path():
+  """Path of a usable compiler driver, or None when none is installed.
+
+  The pip ``clang`` wheel may bundle a driver (``clang`` next to the
+  native lib); the system toolchain is the portable fallback. Uses
+  ``shutil.which`` so PATH, symlinks, and the ``cc``/``c++`` aliases
+  all resolve through one lookup.
+  """
+  import shutil
+  try:
+    import clang
+    root = os.path.dirname(os.path.dirname(os.path.abspath(clang.__file__)))
+    bundled = os.path.join(root, "clang", "native")
+    for name in _COMPILER_BINARIES:
+      found = shutil.which(name, path=bundled)
+      if found:
+        return found
+    for name in _COMPILER_BINARIES:
+      found = shutil.which(name)
+      if found:
+        return found
+    return None
+  except Exception:  # pragma: no cover - import failure means no clang
+    return None
+
+
+def _probe_system_include_dirs():
+  """Real system include directories: the toolchain's own answer.
+
+  ``clang -E -xc++ -v /dev/null`` prints the exact include search list
+  the compiler itself uses (between the ``#include <...> search starts
+  here:`` and ``End of search list.`` markers). These are the
+  directories case 2 of the three-case include rule checks *existence*
+  against — no curated list can be authoritative here.
+
+  Returns an empty tuple when no clang binary is installed; the caller
+  then falls back to the adapter's compiler-internal name set.
+  """
+  import subprocess
+  binary = _clang_binary_path()
+  if not binary:
+    return ()
+  try:
+    probe = subprocess.run([binary, "-E", "-xc++", "-v", os.devnull],
+                           capture_output=True,
+                           text=True,
+                           timeout=30,
+                           check=False)
+  except (OSError, subprocess.SubprocessError):  # pragma: no cover
+    return ()
+  match = re.search(
+      r"#include <\.\.\.> search starts here:\n(.*?)End of search list\.",
+      probe.stderr,
+      re.DOTALL,
+  )
+  if not match:
+    return ()
+  dirs = []
+  for line in match.group(1).splitlines():
+    stripped = line.strip()
+    if stripped and os.path.isdir(stripped):
+      dirs.append(os.path.realpath(stripped))
+  return dirs
 
 
 # -- TU parse and cursor walk ------------------------------------------------

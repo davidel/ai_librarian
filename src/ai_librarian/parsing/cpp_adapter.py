@@ -89,18 +89,32 @@ class _CppHeaderData:
     self.symbols = symbols
 
 
-#: First segments of bracket-include paths that name compiler-provided
-#: extension/implementation namespaces rather than installable packages.
-#: Moved verbatim from the indexer pipeline, which consumed these names
-#: before adapters owned this language's import grammar; the full
-#: rationale lives on :attr:`CppAdapter.BUILTIN_ROOTS`.
+#: GOVERNING RULE (three-case include classification):
 #:
-#: Known wart: ``x86_64-linux-gnu`` is a Debian multiarch directory,
-#: so the set is architecture-specific (an aarch64 toolchain would
-#: need its own entry). Kept verbatim — fixing it is a behavior
-#: change, and gate input is written-form includes where the resolved
-#: multiarch segment never appears in practice.
-_TOOLCHAIN_INCLUDE_DIRS = frozenset((
+#:   1. An include whose target exists in the package's own source
+#:      tree (all paths registered relative to its include root at
+#:      package-scan start) is a LOCAL/INTERNAL include.
+#:   2. An include whose target exists under the toolchain's real
+#:      system include directories is a SYSTEM include of a globally
+#:      known package ("foo") — the LLM knows it; no indexing, no
+#:      websearch.
+#:   3. Found in neither place, it names an EXTERNAL package ("foo")
+#:      that must be found and indexed.
+#:
+#: Case 1 is :meth:`CppAdapter.local_module_names`; case 2 is
+#: :meth:`CppAdapter.is_builtin_import` against
+#: ``ClangBackend.system_include_dirs()``; case 3 is the fallthrough.
+#: Classification is by path *existence*, never by curated name lists.
+#:
+#: The set below is only the no-toolchain fallback: first segments of
+#: bracket includes that name compiler-provided extension namespaces
+#: (``bits/``, ``sys/``, ...). Their include dirs are famously stable
+#: per compiler family, so a name-only degradation stays correct for
+#: them when no clang binary is available for the real probe; every
+#: platform name from the old ad-hoc tail ("sanitizer" through
+#: "emscripten") is gone — those are decided by existence now, or
+#: honestly case 3.
+_COMPILER_INTERNAL_DIRS = frozenset((
     "ext",
     "bits",
     "sys",
@@ -110,19 +124,6 @@ _TOOLCHAIN_INCLUDE_DIRS = frozenset((
     "debug",
     "experimental",
     "x86_64-linux-gnu",
-    # OS / SDK-provided roots observed in platform-conditional source
-    # (``#if defined(...)`` walls): provided by the platform toolchain
-    # or SDK, never a resolvable research target. Same semantics as
-    # the compiler dirs above.
-    "sanitizer",  # sanitizers (gcc/clang -fsanitize)
-    "linux",
-    "android",
-    "nacl",
-    "zircon",  # kernel / OS sysroots
-    "fuchsia",
-    "lib",  # Fuchsia SDK idioms
-    "CoreFoundation",  # Apple SDK framework dirs (path-quoted first seg)
-    "emscripten",  # wasm sysroot
 ))
 
 
@@ -173,7 +174,9 @@ class CppAdapter(LanguageAdapter):
   EXTENSIONS = (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".h", ".hxx")
   IMPORT_GROUPS = ("cpp_local", "cpp_system")
   MANIFEST_KINDS = ("cmake", "conanfile", "vcpkg")
-  BUILTIN_ROOTS = _TOOLCHAIN_INCLUDE_DIRS
+  #: Name-only fallback for case 2 when no toolchain is probeable
+  #: (see the module-level GOVERNING RULE comment).
+  BUILTIN_ROOTS = _COMPILER_INTERNAL_DIRS
 
   def extract_file(self, file_path, content, package_root=None):
     """Extract symbols + includes from one C++ source file.
@@ -241,17 +244,34 @@ class CppAdapter(LanguageAdapter):
 
   @staticmethod
   def local_module_names(rel_path, package_root):
-    """Directory-prefix chains contributed by one file.
+    """Case-1 anchors: every include-root-relative chain one file lives at.
 
-    Quoted includes resolve against the including file's directory,
-    so every prefix chain of the workspace-relative path is an anchor:
-    ``"detail/base.h"`` matches the ``detail`` prefix, and fmt's flat
-    ``"core.h"`` matches the full path itself. (Header *stems* are not
-    anchors: the gate matches whole path segments only.)
+    An include whose target exists in the package's own tree is LOCAL
+    (three-case rule, case 1). Directives are written *include-root
+    relative* — the layout ``fubar/include/foo/baz/bar.h`` is included
+    as ``<foo/baz/bar.h>`` / ``"foo/baz/bar.h"`` because the compiler
+    searches ``fubar/include`` — so the anchors must be registered
+    include-root relative. Per file, the evidence available is the
+    conventional ``include`` segment: the chains of the workspace
+    relative path are registered (flat and ``<pkg>/...`` layouts), and
+    when an ``include`` segment is present, additionally the chains of
+    everything below it (``foo/baz/bar.h``, ``foo/baz``, ``foo``).
+
+    Quoted includes additionally resolve against the including file's
+    directory (``"detail/base.h"`` matches the ``detail`` prefix; fmt's
+    flat ``"core.h"`` matches the full path itself; single-segment
+    spellings resolve file-relative in
+    :meth:`CppAdapter.resolve_file_relative`). Header *stems* are not
+    anchors: the gate matches whole path segments only.
     """
     del package_root
     parts = rel_path.split("/")
-    return {"/".join(parts[:depth]) for depth in range(1, len(parts) + 1)}
+    chains = {"/".join(parts[:depth]) for depth in range(1, len(parts) + 1)}
+    for index, segment in enumerate(parts):
+      if segment == "include" and index < len(parts) - 1:
+        tail = parts[index + 1:]
+        chains.update("/".join(tail[:depth]) for depth in range(1, len(tail) + 1))
+    return chains
 
   @staticmethod
   def resolve_file_relative(raw_import, including_rel):
@@ -279,16 +299,32 @@ class CppAdapter(LanguageAdapter):
     return f"{directory}/{body}"
 
   @staticmethod
-  def is_builtin_import(raw_import, roots):
-    """Whether one include names compiler-provided internals.
+  def is_builtin_import(raw_import, roots, system_dirs=None):
+    """Case 2: bracket include whose target exists under system dirs.
 
-    The written form decides: *bracket* includes whose first segment
-    is a toolchain-internal directory (see
-    :data:`_TOOLCHAIN_INCLUDE_DIRS`) are compiler namespaces — quoted
-    includes never are, however similarly they name the same files.
+    The include search path is bracket-only (quoted form searches the
+    including file's directory first), so quoted includes are never
+    system — however similarly they name the same files. Existence is
+    checked against ``system_dirs`` (the real toolchain probe from
+    ``ClangBackend.system_include_dirs()``) at *every path depth*:
+    whatever resolves under a real system dir is system — an
+    ``<eigen3/Eigen/...>`` on a host where the distro installed Eigen
+    into ``/usr/include/eigen3`` is case 2 by construction, and the
+    registry ladder usually claims such known ecosystems even earlier.
+
+    ``system_dirs=None`` falls back to the compiler-internal *name*
+    set (:data:`_COMPILER_INTERNAL_DIRS`) — the no-toolchain
+    degradation, matching the old behavior for compiler namespaces.
     """
-    return (raw_import.startswith("<") and roots and
-            roots[0] in _TOOLCHAIN_INCLUDE_DIRS)
+    if not raw_import.startswith("<") or not roots:
+      return False
+    if not system_dirs:
+      return roots[0] in _COMPILER_INTERNAL_DIRS
+    for root in roots:
+      for directory in system_dirs:
+        if os.path.isdir(os.path.join(directory, root)):
+          return True
+    return False
 
   @staticmethod
   def lane_key(raw_import):

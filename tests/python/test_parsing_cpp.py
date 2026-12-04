@@ -227,3 +227,49 @@ def test_merge_is_order_independent():
   } == {
       s.qualified_name: s.decl_coordinates for s in backward
   }
+
+
+def test_local_module_names_register_include_root_relative_chains():
+  # The include root is the include-form evidence: files below an
+  # ``include/`` segment are included as everything below that
+  # segment, so those chains must be registered as case-1 anchors.
+  anchors = CppAdapter.local_module_names("fubar/include/foo/baz/bar.h", "fubar")
+  assert "foo/baz/bar.h" in anchors
+  assert "foo/baz" in anchors
+  assert "foo" in anchors
+  # The workspace-relative chains stay registered for flat layouts.
+  assert "fubar" in anchors
+  assert "fubar/include/foo" in anchors
+
+
+def test_local_module_names_flat_layout_unchanged():
+  # Workspace root IS the include root (fmt, pybind11 fixtures).
+  anchors = CppAdapter.local_module_names("detail/common.h", "pybind11")
+  assert anchors == {"detail", "detail/common.h"}
+
+
+def test_is_builtin_import_by_existence():
+  # The probe result decides: whatever exists under a real system dir
+  # is case 2; a fabricated set keeps the test hermetic.
+  dirs = ("/tmp/fake-sysroot/usr/include", "/tmp/fake-sysroot/include")
+  assert CppAdapter.is_builtin_import(
+      "<sanitizer/asan_interface.h>",
+      CppAdapter.import_roots("<sanitizer/asan_interface.h>"), dirs) is False
+  assert CppAdapter.is_builtin_import("<linux/fs.h>",
+                                      CppAdapter.import_roots("<linux/fs.h>"),
+                                      dirs) is False
+  # Quoted includes never classify as system regardless of existence.
+  assert CppAdapter.is_builtin_import('"linux/fs.h"',
+                                      CppAdapter.import_roots('"linux/fs.h"'),
+                                      dirs) is False
+
+
+def test_is_builtin_import_falls_back_to_compiler_internal_names():
+  # No probed toolchain: the compiler-internal set keeps <bits/...>
+  # and friends KNOWN (same contract as the old static list).
+  assert CppAdapter.is_builtin_import("<bits/stdc++.h>",
+                                      CppAdapter.import_roots("<bits/stdc++.h>"),
+                                      None) is True
+  assert CppAdapter.is_builtin_import(
+      "<sanitizer/asan_interface.h>",
+      CppAdapter.import_roots("<sanitizer/asan_interface.h>"), None) is False

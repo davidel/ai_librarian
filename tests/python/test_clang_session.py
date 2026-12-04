@@ -9,7 +9,7 @@ bundled libclang is a sanctioned test dependency (see
 import pytest
 
 from ai_librarian.parsing.clang_ng_backend import ClangUnavailable
-from ai_librarian.parsing.clang_session import ClangSession
+from ai_librarian.parsing.clang_session import ClangSession, umbrella_candidates
 
 
 def _write(tmp_path, rel, content):
@@ -95,3 +95,77 @@ def test_parse_package_rejects_root_without_headers(clang, tmp_path):
   (tmp_path / "readme.md").write_text("not C++\n")
   with pytest.raises(ClangUnavailable, match="no C\\+\\+ files"):
     clang.parse_package(str(tmp_path))
+
+
+def test_umbrella_candidates_ranks_max_fanout_first(tmp_path):
+  # abseil-style layout: an umbrella that includes many siblings must
+  # lead the covering plan — no ecosystem name is hard-coded anywhere.
+  for i in range(4):
+    _write(tmp_path, f"absl/inner{i}.h", f"int inner{i}_fn() {{ return {i}; }}\n")
+  _write(
+      tmp_path, "absl/absl.h", "#include \"inner0.h\"\n"
+      "#include \"inner1.h\"\n"
+      "#include \"inner2.h\"\n"
+      "#include \"inner3.h\"\n")
+  _write(tmp_path, "stray.h", "int stray_fn() { return 9; }\n")
+  plan = umbrella_candidates(str(tmp_path), ["absl/absl.h", "stray.h"] +
+                             [f"absl/inner{i}.h" for i in range(4)])
+  assert plan[0] == "absl/absl.h"
+
+
+def test_umbrella_candidates_namesake_when_graph_silent(tmp_path):
+  # Include graph silent (no file references package siblings): the
+  # package-namesake root header (stem == the package directory name)
+  # leads the covering plan.
+  _write(tmp_path / "pybind11", "pybind11.h",
+         "int pybind11_fn() { return 1; }\n")
+  _write(tmp_path / "pybind11", "lonely.h", "#include <vector>\n")
+  plan = umbrella_candidates(str(tmp_path / "pybind11"),
+                             ["pybind11.h", "lonely.h"])
+  assert plan[0] == "pybind11.h"
+
+
+def test_umbrella_candidates_includers_outrank_popular_target(tmp_path):
+  # Two includers of the namesake: each includer's closure already
+  # covers the namesake, so the includers lead (their union after two
+  # parses covers all three files); the namesake itself trails.
+  _write(tmp_path, "pybind11.h", "int pybind11_fn() { return 1; }\n")
+  _write(tmp_path, "detail/easy.h", '#include "pybind11.h"\n')
+  _write(tmp_path, "detail/init.h", '#include "pybind11.h"\n')
+  plan = umbrella_candidates(
+      str(tmp_path), ["pybind11.h", "detail/easy.h", "detail/init.h"])
+  assert set(plan[:2]) == {"detail/easy.h", "detail/init.h"}
+  assert plan[2] == "pybind11.h"
+
+
+def test_umbrella_candidates_read_graph_from_disk_without_texts(tmp_path):
+  # No texts_by_rel: the graph falls back to reading the files itself
+  # (the pipeline's session call path), and quoted spellings that name
+  # non-package targets inflate no file's fanout.
+  _write(tmp_path, "core.h", '#include "detail/format.h"\n')
+  _write(tmp_path, "detail/format.h", "#include <vector>\n")
+  plan = umbrella_candidates(str(tmp_path), ["core.h", "detail/format.h"])
+  assert plan[0] == "core.h"
+  assert plan[1] == "detail/format.h"
+
+
+def test_umbrella_candidates_system_includes_do_not_inflate_fanout(tmp_path):
+  # A file that only includes system/unknown spellings has zero
+  # package fanout and must not outrank the true umbrella.
+  _write(tmp_path, "os_layer.h", "#include <sys/types.h>\n"
+         "#include \"missing_sibling.h\"\n")
+  _write(tmp_path, "api.h", '#include "inner.h"\n')
+  _write(tmp_path, "inner.h", "int inner_fn() { return 1; }\n")
+  plan = umbrella_candidates(str(tmp_path), ["os_layer.h", "api.h", "inner.h"])
+  assert plan[0] == "api.h"
+
+
+def test_umbrella_candidates_include_graph_dedupes_repeats(tmp_path):
+  # Repeated includes of the same header inflate nothing: distinct
+  # targets decide the fanout.
+  _write(tmp_path, "repeater.h", '#include "shared.h"\n'
+         '#include "shared.h"\n'
+         '#include "shared.h"\n')
+  _write(tmp_path, "shared.h", "int shared_fn() { return 1; }\n")
+  plan = umbrella_candidates(str(tmp_path), ["repeater.h", "shared.h"])
+  assert plan == ["repeater.h", "shared.h"]

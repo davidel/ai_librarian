@@ -10,9 +10,10 @@ the entire closure (19,135 closure cursors / 5,106 unique symbols /
 154 attributed files).
 
 Covering set
-  1. Umbrella-first: a file included by many siblings (or a package
-     umbrella like ``absl/absl.h``) is parsed as the first TU; the
-     walk attributes every defining file in its closure.
+  1. Umbrella-first: the file whose includes reference the most
+     package siblings (max out-degree from the include graph — an
+     umbrella is by definition the max-fanout file) is parsed as the
+     first TU; the walk attributes every defining file in its closure.
   2. Greedy closure: after each parse, a package file is *covered*
      when a cursor is attributed to it OR clang resolved an include
      target at it (zero-symbol config headers are covered by
@@ -154,11 +155,7 @@ class ClangSession:
       events.clear()
       return False
 
-  def parse_package(self,
-                    package_root,
-                    files=None,
-                    include_records=None,
-                    cache_dir=None):
+  def parse_package(self, package_root, files=None, texts_by_rel=None, cache_dir=None):
     """Single-session extraction over the package closure.
 
     Args:
@@ -167,8 +164,11 @@ class ClangSession:
         the session walks ``package_root`` for C++ sources itself
         (headers and translation units — a ``.cpp`` is itself an
         includer whose unresolved spellings are verdict evidence).
-      include_records: Optional ``{rel_path: [local include spellings]}``
-        from the structural parse; drives umbrella selection.
+      texts_by_rel: Optional ``{rel_path: source text}`` snapshot from
+        the structural pass (every package file was read exactly once);
+        drives the include-graph umbrella scan without re-reading disk.
+        When omitted the session falls back to reading each candidate
+        file itself (standalone callers).
       cache_dir: Optional directory for the AST persistence cache.
 
     Returns:
@@ -202,7 +202,27 @@ class ClangSession:
     with self.backend.session_lock():
       started = time.monotonic()
       index = self.backend.index()
-      plan = _umbrella_candidates(root, set(rel_files), include_records)
+      # One text cache for the whole run: the include graph, the
+      # written-spelling scan, and the batch event pairing all read
+      # from it — package files are read exactly once per run.
+      texts_by_rel = dict(texts_by_rel or {})
+      plan = umbrella_candidates(root, set(rel_files), texts_by_rel)
+      # Written spellings of EVERY package file, plan-independently:
+      # the verdict ladder needs each includer's directives even when
+      # the file was covered by resolution without batch membership —
+      # verdicts must never depend on covering-plan order. Missing
+      # cache entries are read from disk here and stored back, so the
+      # batch event pairing reuses the same single read per file.
+      imports_by_file = {}
+      for rel in rel_files:
+        text = texts_by_rel.get(rel)
+        if not text:
+          text = _read_file_text(root, rel)
+          texts_by_rel[rel] = text or ""
+        if not text:
+          continue
+        for _line, raw, _angle in _directive_scan(text):
+          imports_by_file.setdefault(rel, set()).add(raw)
       plan_key = _cache_key(root, plan, cache_dir)
       # Wrappers are themselves C++ sources — they must never live where
       # a workspace walk can see them. Persisted artifacts (per-batch
@@ -213,29 +233,30 @@ class ClangSession:
         ast_dir = os.path.join(cache_dir, plan_key)
         os.makedirs(ast_dir, exist_ok=True)
       work_dir = tempfile.mkdtemp(prefix="ailib-session-")
-      events_path = (os.path.join(ast_dir, "events") if ast_dir else os.path.join(
-          work_dir, "events"))
+      events_path = os.path.join(ast_dir or work_dir, "events")
       try:
-        events_path = os.path.join(ast_dir or work_dir, "events")
         symbols, events = [], []
-        imports_by_file = {}
         covered = set()
         seen_events = set()
-        texts_by_rel = {}
         tus_parsed = 0
         if ast_dir and os.path.exists(events_path):
           # Reload path: the persisted events side file already carries
           # the full extraction of the SAME covering plan; symbols reload
           # from the per-batch ASTs. When the ASTs are missing or stale
           # (a crash between event and AST writes), fall through to the
-          # full parse.
+          # full parse. Written spellings are re-derived above, so the
+          # reload outcome is complete without touching the ASTs.
           if self._reload_cached(ast_dir, symbols, events, root):
-            return ParseOutcome(symbols=_dedup(symbols),
-                                resolve_events=events,
-                                parse_time_s=time.monotonic() - started,
-                                backend="clang-session",
-                                tus_parsed=0,
-                                files_covered=len(covered))
+            return ParseOutcome(
+                symbols=_dedup(symbols),
+                resolve_events=events,
+                imports_by_file={
+                    rel: sorted(spells) for rel, spells in imports_by_file.items()
+                },
+                parse_time_s=time.monotonic() - started,
+                backend="clang-session",
+                tus_parsed=0,
+                files_covered=len(rel_files))
         for batch in _batches(plan, covered, chunk=_BATCH_SIZE):
           # One aggregate wrapper TU for up to _BATCH_SIZE uncovered
           # files: a single parse pre-processes the shared closure once
@@ -299,9 +320,6 @@ class ClangSession:
               rel = os.path.relpath(event.resolved_path, root).replace(os.sep, "/")
               if not rel.startswith(".."):
                 covered.add(rel)
-          for rel, text in texts_by_rel.items():
-            for _line, raw, _angle in _directive_scan(text):
-              imports_by_file.setdefault(rel, set()).add(raw)
           if ast_dir:
             try:
               tu.save(os.path.join(ast_dir, f"batch-{tus_parsed}.ast"))
@@ -336,32 +354,102 @@ def _wrapper_name(rel_path):
   return f"__ai_librarian_session_{digest}.cpp"
 
 
-def _umbrella_candidates(package_root, files, include_records):
+def _read_file_text(package_root, rel):
+  """One file's text, or None when unreadable ( vanished / binary)."""
+  try:
+    with open(os.path.join(package_root, rel), encoding="utf-8",
+              errors="replace") as handle:
+      return handle.read()
+  except OSError:
+    return None
+
+
+def _include_graph(package_root, files, texts_by_rel=None):
+  """Package include graph from written directives: (out_degree, popularity).
+
+  ``out_degree`` maps each file to the number of *distinct* package
+  files its includes reference (dedup — repeated includes of the same
+  header inflate nothing); ``popularity`` maps each file to the number
+  of distinct files that reference it (reverse degree). Spellings are
+  matched on the bare path (quotes/brackets stripped); only refs that
+  actually point at package files count — system or unknown spellings
+  inflate nothing.
+
+  ``texts_by_rel`` is the structural pass's text snapshot (every file
+  was read exactly once); missing entries are read from disk here —
+  the scan is one cheap pass over source text, never a parse.
+  """
+  file_set = set(files)
+  targets_by_file = {}
+  for rel in sorted(file_set):
+    text = (texts_by_rel or {}).get(rel)
+    if text is None:
+      text = _read_file_text(package_root, rel)
+    if not text:
+      continue
+    targets = set()
+    for _no, raw, _angle in _directive_scan(text):
+      path = raw.strip().strip('"<>').strip()
+      if path in file_set:
+        targets.add(path)
+    if targets:
+      targets_by_file[rel] = targets
+  out_degree = {rel: len(targets) for rel, targets in targets_by_file.items()}
+  popularity = {}
+  for targets in targets_by_file.values():
+    for target in targets:
+      popularity[target] = popularity.get(target, 0) + 1
+  return out_degree, popularity
+
+
+def umbrella_candidates(package_root, files, texts_by_rel=None):
   """Files to try as the first covering TU, best-first.
 
-  Heuristics, cheapest evidence first: a real umbrella named after the
-  package (``absl/absl.h``), then a root-level namesake header
-  (``fmt.h``, ``pybind11.h``), then the file most included by others
-  (reverse-include popularity from the structural include records).
+  Pure include-graph heuristics, cheapest evidence first:
+
+  1. Max out-degree (see :func:`_include_graph`): the file whose
+     includes name the most package siblings — a true umbrella by
+     construction, generalizing ``absl/absl.h`` and ``pybind11.h``
+     without hard-coding any ecosystem layout.
+  2. Package-namesake: the file whose stem matches the package
+     directory name (``fmt/fmt.h``-style root headers), when the graph
+     is silent.
+  3. Popularity: the file most included by others (reverse-include
+     degree from the same graph).
+  4. Lexical remainder.
+
+  Args:
+    package_root: Absolute workspace root (include root).
+    files: Package-relative file paths to order.
+    texts_by_rel: Optional source snapshot (``{rel: text}``) from the
+      structural pass; the graph falls back to reading disk otherwise.
   """
-  pkg = os.path.basename(os.path.normpath(package_root))
+  file_set = set(files)
   candidates = []
-  for rel in ("absl/absl.h", f"{pkg}.h", f"{pkg}.hpp"):
-    if rel in files:
+  chosen = set()
+
+  # 1. Umbrella by out-degree: highest fanout first (ties lexical).
+  out_degree, popularity = _include_graph(package_root, file_set, texts_by_rel)
+  for rel in sorted(out_degree, key=lambda item: (-out_degree[item], item)):
+    candidates.append(rel)
+    chosen.add(rel)
+
+  # 2. Package-namesake header (stem == package dir stem).
+  pkg_stem = os.path.basename(os.path.normpath(package_root))
+  for rel in sorted(file_set):
+    stem = os.path.splitext(os.path.basename(rel))[0]
+    if rel not in chosen and stem == pkg_stem:
       candidates.append(rel)
-  popularity = {}
-  for _rel, spells in (include_records or {}).items():
-    for spelling in spells:
-      base = spelling.split("/")[-1]
-      popularity[base] = popularity.get(base, 0) + 1
-  if popularity:
-    for rel in sorted(files):
-      if rel not in candidates and os.path.basename(rel) in popularity:
-        candidates.append(rel)
-    candidates.sort(key=lambda rel: -popularity.get(os.path.basename(rel), 0))
-  for rel in sorted(files):
-    if rel not in candidates:
-      candidates.append(rel)
+      chosen.add(rel)
+
+  # 3. Popularity: most-included files from the same graph, high to low.
+  for rel in sorted((item for item in popularity if item not in chosen),
+                    key=lambda item: (-popularity[item], item)):
+    candidates.append(rel)
+    chosen.add(rel)
+
+  # 4. Lexical remainder.
+  candidates.extend(rel for rel in sorted(file_set) if rel not in chosen)
   return candidates
 
 

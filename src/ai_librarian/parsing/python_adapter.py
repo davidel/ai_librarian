@@ -85,15 +85,20 @@ class PythonAdapter(LanguageAdapter):
   BUILTIN_ROOTS = frozenset(sys.stdlib_module_names)
 
   @staticmethod
-  def is_builtin_import(raw_import, roots):
+  def is_builtin_import(raw_import, roots, system_dirs=None):
     """Whether one import names the standard library.
 
     Consulted after every root failed the local/index/registry ladder,
     so a package intentionally shadowing a stdlib name (a local
     ``json/`` directory) resolves INTERNAL first — matching Python's
     own sys.path semantics.
+
+    ``system_dirs`` is the C++ case-2 directory probe threaded through
+    the shared gate; the Python ladder's third rung IS the authoritative
+    authority (``sys.stdlib_module_names``), so the parameter is
+    accepted-and-ignored here for signature compatibility.
     """
-    del raw_import
+    del raw_import, system_dirs
     return bool(roots) and roots[0] in PythonAdapter.BUILTIN_ROOTS
 
   @staticmethod

@@ -456,6 +456,43 @@ def test_cpp_include_roots_and_language_headers():
                        local) == (IMPORT_EXTERNAL, "<mystery/lib.h>")
 
 
+def test_cpp_system_dirs_decide_the_verdict_by_existence(tmp_path):
+  # Case 2 of the three-case rule: a bracket include whose target
+  # exists under a probed system dir is SYSTEM (KNOWN); the same
+  # spelling without the directory on the host is case 3 (EXTERNAL).
+  # A fabricated sysroot keeps the test hermetic — no host toolchain
+  # assumptions anywhere in the assertion set.
+  sysroot = tmp_path / "sysroot" / "usr" / "include"
+  (sysroot / "sanitizer").mkdir(parents=True)
+  (sysroot / "sanitizer" / "asan_interface.h").write_text("int x;\n")
+  dirs = (str(tmp_path / "sysroot" / "usr" / "include"),)
+  gate = ImportGate([], system_include_dirs=dirs)
+  local = {"geom"}
+  assert gate.classify("<sanitizer/asan_interface.h>", "cpp",
+                       local) == (IMPORT_KNOWN, None)
+  assert gate.classify("<mystery/lib.h>", "cpp",
+                       local) == (IMPORT_EXTERNAL, "<mystery/lib.h>")
+  assert gate.classify("<linux/quiet.h>", "cpp",
+                       local) == (IMPORT_EXTERNAL, "<linux/quiet.h>")
+  # The zero-dirs probe (no toolchain on the host) degrades to the
+  # compiler-internal name fallback, so the platform names honestly
+  # become case 3 when nothing classifies them by existence.
+  bare = ImportGate([])
+  assert bare.classify("<sanitizer/asan_interface.h>", "cpp",
+                       local) == (IMPORT_EXTERNAL, "<sanitizer/asan_interface.h>")
+
+
+def test_cpp_local_anchors_win_before_system_dirs(tmp_path):
+  # Case 1 outranks case 2: an include whose target exists in the
+  # package's own tree resolves INTERNAL even when a same-named
+  # system directory also exists (local registration feeds the first
+  # rung of the shared ladder).
+  sysroot = tmp_path / "sysroot" / "usr" / "include"
+  (sysroot / "geom").mkdir(parents=True)
+  gate = ImportGate([], system_include_dirs=(str(sysroot),))
+  assert gate.classify("<geom/shape.hpp>", "cpp", {"geom"}) == (IMPORT_INTERNAL, None)
+
+
 def test_fail_fast_on_external_dependencies(store, tmp_path):
   transport = FakeLLM(model="m1")
   gateway = _gateway(transport)

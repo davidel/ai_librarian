@@ -120,7 +120,7 @@ class LanguageAdapter:
     return ""
 
   @staticmethod
-  def is_builtin_import(raw_import, roots):
+  def is_builtin_import(raw_import, roots, system_dirs=None):
     """Whether one raw import names the language's own toolchain.
 
     Only consulted after every root candidate failed the local/index/
@@ -128,8 +128,15 @@ class LanguageAdapter:
     import to the external verdict, where research lanes live.
     Args mirror :meth:`import_roots` so implementations can key on
     the raw written form (C++ bracket vs quoted) as well as roots.
+
+    ``system_dirs`` threads the toolchain's real include search path
+    (``ClangBackend.system_include_dirs()``) through the shared gate:
+    languages that classify by path *existence* use it; languages
+    with an authoritative in-process list (Python's
+    ``sys.stdlib_module_names``) ignore it. ``None`` means no probed
+    toolchain — implementations degrade to their documented fallback.
     """
-    del raw_import, roots
+    del raw_import, roots, system_dirs
     return False
 
   @staticmethod

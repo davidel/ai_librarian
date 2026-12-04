@@ -72,7 +72,13 @@ class _RotatingUserAgents:
     return self._remaining.pop()
 
 
-_rotate_user_agents = _RotatingUserAgents(BROWSER_USER_AGENTS)
+#: Sanctioned module-level singleton (same contract as the parsing
+#: module's ``_LIBCLANG_LOCK``): the User-Agent rotator is process-wide
+#: by design — shuffled rotation keeps no User-Agent repeating within
+#: a cycle across all callers, which is the anti-ban property. It is
+#: shared *deliberately*, so callers construct nothing and tests can
+#: assert full-pool coverage. Uppercase per the global-naming rule.
+_ROTATE_USER_AGENTS = _RotatingUserAgents(BROWSER_USER_AGENTS)
 
 
 def browser_headers(accept="text/html,application/xhtml+xml,"
@@ -80,12 +86,12 @@ def browser_headers(accept="text/html,application/xhtml+xml,"
                     "image/apng,*/*;q=0.8"):
   """Headers for a direct key-less request that must look human.
 
-  The User-Agent rotates in shuffled order (see _RotatingUserAgents).
+  The User-Agent rotates in shuffled order (see ``_ROTATE_USER_AGENTS``).
   `accept` lets HTML/PDF/text fetchers negotiate content types while
   keeping the same browser fingerprint.
   """
   return {
-      "User-Agent": _rotate_user_agents.next(),
+      "User-Agent": _ROTATE_USER_AGENTS.next(),
       "Accept": accept,
       "Accept-Language": "en-US,en;q=0.9",
       "Connection": "keep-alive",
