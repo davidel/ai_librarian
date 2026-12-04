@@ -1273,10 +1273,17 @@ class IndexPipeline:
 
   @staticmethod
   def _static_dependencies(members, graph):
+    """Static callees of the members via the memoized adjacency map.
+
+    O(members) per call: this sits on the summarize stage's hot path
+    (once per work item, in front of the freshness skip) — the old
+    per-item scan of all edges was O(items x edges), measured at ~46s
+    of pure-Python CPU on fmt and minutes on abseil.
+    """
+    adjacency = graph.adjacency()
     deps = set()
-    for caller, callee in graph.edges():
-      if caller in members:
-        deps.add(callee)
+    for member in members:
+      deps.update(adjacency.get(member, ()))
     return deps
 
   def _current_summary(self, symbol_id):

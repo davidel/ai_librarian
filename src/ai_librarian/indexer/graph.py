@@ -70,6 +70,12 @@ class SymbolGraph:
     # qualified_name -> [symbols] lookup built by add_symbols; see
     # _by_name.
     self._by_qualified_name = {}
+    #: Memoized (sorted_edges, caller->callees adjacency), built lazily
+    #: on the first `edges()`/`adjacency()` call and invalidated by
+    #: `add_symbols`. Without it the summarize stage re-resolves every
+    #: symbol's call evidence once per work item — O(items x edges),
+    #: measured as ~46s of pure-Python CPU on the fmt corpus.
+    self._edge_cache = None
 
   def add_symbols(self, extracted_symbols):
     """Register symbols (idempotent by symbol_id).
@@ -92,6 +98,7 @@ class SymbolGraph:
       # lookup, ~6M lookups on the fmt corpus = ~78% of indexing time).
       bucket = self._by_qualified_name.setdefault(symbol.qualified_name, [])
       if existing is None:
+        self._edge_cache = None
         bucket.append(symbol)
 
   def edges(self):
@@ -100,11 +107,32 @@ class SymbolGraph:
     Sorted for canonical hashing order (`dependency_tree_hash`); the
     sort is over tuples so unrelated insertion orders hash identically.
     """
-    edges = set()
-    for symbol_id, symbol in self.symbols.items():
-      for callee_id in self._resolve_calls(symbol):
-        edges.add((symbol_id, callee_id))
-    return sorted(edges)
+    return list(self._edge_index()[0])
+
+  def adjacency(self):
+    """Caller symbol_id -> sorted callee symbol_ids (memoized dict).
+
+    The per-item dependency lookup in the summarize stage consumes
+    this instead of scanning all edges per item: O(members) per item
+    rather than O(edges).
+    """
+    return self._edge_index()[1]
+
+  def _edge_index(self):
+    """Build (or return) the memoized edge list + adjacency map."""
+    if self._edge_cache is None:
+      adjacency = {}
+      for symbol_id, symbol in self.symbols.items():
+        for callee_id in self._resolve_calls(symbol):
+          adjacency.setdefault(symbol_id, set()).add(callee_id)
+      edges = sorted((caller, callee)
+                     for caller, callees in adjacency.items()
+                     for callee in callees)
+      frozen = {
+          caller: sorted(callees) for caller, callees in adjacency.items()
+      }
+      self._edge_cache = (edges, frozen)
+    return self._edge_cache
 
   def _resolve_calls(self, symbol):
     """Resolve one symbol's call evidence to callee symbol_ids.

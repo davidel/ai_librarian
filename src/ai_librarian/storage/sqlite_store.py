@@ -136,6 +136,17 @@ class SQLiteIndexStore(IndexStore):
     # other API misuse" failure mode).
     self._conn_lock = threading.RLock()
     self._conn = sqlite3.connect(self.path, check_same_thread=False)
+    # WAL journal mode: a COMMIT stops fsyncing the rollback journal —
+    # the default mode pays one ext4 journal commit (~8ms on spinning
+    # docker volumes) per write, which turned a ~100k-write abseil
+    # index into ~15 minutes of jbd2 waits at 0% CPU. Under WAL,
+    # commits append to the -wal file and the fsync happens at
+    # checkpoint time; `synchronous=NORMAL` is the standard pairing —
+    # crash-safe for process death (the failure mode the store's
+    # transaction scopes target), still atomic, and a persistent DB
+    # property set once here.
+    self._conn.execute("PRAGMA journal_mode=WAL")
+    self._conn.execute("PRAGMA synchronous=NORMAL")
     # Extension loading is opt-in per connection in the sqlite3 module:
     # some CPython builds allow loads by default, others raise
     # "not authorized". Build variants compiled with
