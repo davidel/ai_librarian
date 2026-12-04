@@ -52,8 +52,10 @@ import re
 import shutil
 import tempfile
 import time
-from collections import namedtuple
+import uuid
 
+# Wire types live in proto.py — the picklable contract between the
+# pipeline parent and the libclang child (see parsing/worker.py).
 from ai_librarian.parsing.clang_ng_backend import (
     KIND_MAP,
     SKIP_KINDS,
@@ -63,15 +65,7 @@ from ai_librarian.parsing.clang_ng_backend import (
     qualified_name,
     usr_hash,
 )
-
-ParseOutcome = namedtuple(
-    "ParseOutcome",
-    [
-        "symbols", "resolve_events", "imports_by_file", "parse_time_s", "backend",
-        "tus_parsed", "files_covered"
-    ],
-)
-ResolveEvent = namedtuple("ResolveEvent", ["spelling", "includer", "resolved_path"])
+from ai_librarian.parsing.proto import ParseOutcome, ResolveEvent
 
 #: Uncovered files per aggregate wrapper TU. One parse covers a whole
 #: batch's closure in a single preprocess (the R3 cost win); 32 keeps
@@ -155,10 +149,22 @@ class ClangSession:
       events.clear()
       return False
 
-  def parse_package(self, package_root, files=None, texts_by_rel=None, cache_dir=None):
+  def parse_package(self,
+                    package_root,
+                    files=None,
+                    texts_by_rel=None,
+                    cache_dir=None,
+                    progress=None):
     """Single-session extraction over the package closure.
 
     Args:
+      progress: Optional callback ``(tus_done, batch_files)`` invoked
+        before each wrapper-TU parse. Used by the isolation worker as a
+        heartbeat: the parent kills a child only after IDLE silence,
+        never on total elapsed time, so a slow legitimate parse is
+        never interrupted. ``None`` (default) keeps standalone use
+        unchanged.
+
       package_root: Absolute include root for every wrapper TU.
       files: Explicit package-relative file list to cover. When omitted
         the session walks ``package_root`` for C++ sources itself
@@ -258,16 +264,27 @@ class ClangSession:
                 tus_parsed=0,
                 files_covered=len(rel_files))
         for batch in _batches(plan, covered, chunk=_BATCH_SIZE):
+          if progress is not None:
+            # Heartbeat BEFORE the parse: if this TU wedges, the last
+            # heartbeat names exactly the batch being parsed.
+            progress(tus_parsed, list(batch))
           # One aggregate wrapper TU for up to _BATCH_SIZE uncovered
           # files: a single parse pre-processes the shared closure once
           # for the whole batch (the R3 cost win vs per-file wrapper TUs,
           # which re-preprocessed the closure 173x on abseil).
           includer_rel = _BATCH_SEP.join(batch)
           wrapper_source = "".join(f'#include "{rel}"\n' for rel in batch)
-          wrapper_name = _wrapper_name(includer_rel)
-          wrapper_path = os.path.join(work_dir, wrapper_name)
-          with open(wrapper_path, "w", encoding="utf-8") as handle:
-            handle.write(wrapper_source)
+          # A saved AST (CPCH) records the wrapper TU's ABSOLUTE path;
+          # a reload re-opens that path, so the wrapper must outlive
+          # the parse. Cache runs persist the wrapper next to its AST
+          # under a deterministic content-derived name (same plan ->
+          # same name -> no accumulation, no cross-package collision —
+          # the plan key already separates packages). Standalone runs
+          # keep the ephemeral dir. The write is atomic: a concurrent
+          # reload must never observe a half-written wrapper.
+          wrapper_dir = ast_dir or work_dir
+          wrapper_path = os.path.join(wrapper_dir, _wrapper_name(includer_rel))
+          _write_atomic(wrapper_path, wrapper_source, prefix=".wrapper-")
           tu = self._parse_wrapper(
               index,
               wrapper_path,
@@ -322,7 +339,7 @@ class ClangSession:
                 covered.add(rel)
           if ast_dir:
             try:
-              tu.save(os.path.join(ast_dir, f"batch-{tus_parsed}.ast"))
+              _save_ast(tu, os.path.join(ast_dir, f"batch-{tus_parsed}.ast"))
             except Exception:  # pragma: no cover - cache is best-effort
               pass
           if len(covered) >= len(rel_files):
@@ -649,6 +666,31 @@ def _read_rel_text(root, rel, cache):
     cache[rel] = ""
 
 
+def _save_ast(tu, ast_path):
+  """Persist one batch AST atomically: tmp + fsync + rename.
+
+  Two reasons: a torn ``.ast`` under its final name would make the
+  reload path read a truncated AST (its exception fall-through discards
+  the whole batch cache), and ``TranslationUnit.save`` does not
+  reliably overwrite an existing file — the tmp-then-replace also
+  sidesteps that. The tmp name must not pre-exist for the same reason.
+  Concurrent sessions replacing the same path with identical content
+  are safe (last-writer-wins).
+  """
+  tmp_path = os.path.join(os.path.dirname(ast_path), f".batch-{uuid.uuid4().hex}.tmp")
+  try:
+    tu.save(tmp_path)
+    with open(tmp_path, "rb") as handle:
+      os.fsync(handle.fileno())  # durable before the rename flips it
+    os.replace(tmp_path, ast_path)
+  except BaseException:
+    try:
+      os.unlink(tmp_path)
+    except OSError:
+      pass
+    raise
+
+
 def _batches(plan, covered, chunk=_BATCH_SIZE):
   """Groups of uncovered files for aggregate wrapper TUs (order kept)."""
   batch = []
@@ -690,19 +732,56 @@ def _dedup(symbols):
 
 
 def _read_events(events_path):
-  """Read persisted resolve events: one tab-separated triple per line."""
+  """Read persisted resolve events: one tab-separated triple per line.
+
+  Lines that do not carry the full triple are skipped: this file is
+  the reload commit marker, and a torn legacy write (pre-atomicity)
+  must degrade to a partial-but-valid event set instead of raising or
+  mis-routing the resolved path.
+  """
   with open(events_path, encoding="utf-8") as handle:
     for line in handle:
-      spelling, includer, resolved = line.rstrip("\n").split("\t")
+      parts = line.rstrip("\n").split("\t")
+      if len(parts) < 3:
+        continue
+      spelling, includer, resolved = parts[0], parts[1], parts[2]
       yield spelling, includer, (resolved if resolved else None)
 
 
+def _write_atomic(path, text, prefix=".tmp-"):
+  """Write text atomically: same-dir tmp + fsync + os.replace.
+
+  Readers sharing the directory see either the old or the complete
+  new file, never a torn one; concurrent writers replacing the same
+  path with identical content are safe (last-writer-wins).
+  """
+  fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(path), prefix=prefix)
+  try:
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+      handle.write(text)
+      handle.flush()
+      os.fsync(handle.fileno())
+    os.replace(tmp_path, path)
+  except BaseException:
+    try:
+      os.unlink(tmp_path)
+    except OSError:
+      pass
+    raise
+
+
 def _write_events(events_path, events):
-  """Persist resolve events next to the AST (reload-side file)."""
-  with open(events_path, "w", encoding="utf-8") as handle:
-    for event in events:
-      handle.write("\t".join([
-          event.spelling or "",
-          event.includer or "",
-          event.resolved_path or "",
-      ]) + "\n")
+  """Persist resolve events atomically (the reload commit marker).
+
+  The file doubles as the reload commit marker, so it must never be
+  visible under its final name in a half-written state: a killed child
+  between truncate and flush would otherwise leave a truncated events
+  file that a later reload accepts as complete. Concurrent sessions
+  replacing the same path with identical content are safe.
+  """
+  payload = "".join("\t".join([
+      event.spelling or "",
+      event.includer or "",
+      event.resolved_path or "",
+  ]) + "\n" for event in events)
+  _write_atomic(events_path, payload, prefix=".events-")

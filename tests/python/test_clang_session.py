@@ -6,6 +6,8 @@ bundled libclang is a sanctioned test dependency (see
 ``test_cpp_clang_ng_backend.py``).
 """
 
+import os
+
 import pytest
 
 from ai_librarian.parsing.clang_ng_backend import ClangUnavailable
@@ -83,6 +85,49 @@ def test_parse_package_dedupes_symbols_seen_through_batches(clang, tmp_path):
   shared = [s for s in outcome.symbols if s.qualified_name == "shared_fn"]
   assert len(shared) == 1
   assert shared[0].relative_path == "shared.h"
+
+
+def test_parse_package_cache_dir_survives_a_reload_and_leaves_no_tmp_files(
+    clang, tmp_path):
+  # The cache lives OUTSIDE the package root: persisted wrappers are
+  # C++ files and would otherwise enter the next plan scan (the
+  # pipeline colocates the cache with the index store, never in-tree).
+  _write(tmp_path, "alpha.h", "int alpha_fn() { return 1; }\n")
+  _write(tmp_path, "beta.h", '#include "alpha.h"\nint beta_fn() { return 2; }\n')
+  cache_dir = tmp_path.parent / f"{tmp_path.name}-astcache"
+  first = clang.parse_package(str(tmp_path), cache_dir=str(cache_dir))
+  # Second parse over the same tree + cache dir reloads instead of
+  # reparsing (tus_parsed == 0 on the reload path).
+  second = clang.parse_package(str(tmp_path), cache_dir=str(cache_dir))
+  assert second.tus_parsed == 0
+  assert {s.qualified_name for s in second.symbols
+         } == {s.qualified_name for s in first.symbols}
+  assert [e.spelling for e in second.resolve_events
+         ] == [e.spelling for e in first.resolve_events]
+  # Atomic-write discipline: no stray tmp dotfiles survive anywhere.
+  leftover_names = []
+  for _, dirnames, filenames in os.walk(cache_dir):
+    leftover_names.extend(name for name in dirnames + filenames
+                          if name.startswith(".batch-") or
+                          name.startswith(".events-") or name.startswith(".wrapper-"))
+  assert leftover_names == []
+  # The cache layout is one subdirectory per plan key; artifacts are
+  # the events marker, the per-batch ASTs, and the persisted wrappers.
+  plan_keys = os.listdir(cache_dir)
+  assert len(plan_keys) == 1
+  artifact_names = set(os.listdir(os.path.join(cache_dir, plan_keys[0])))
+  batches = {
+      name for name in artifact_names
+      if name.startswith("batch-") and name.endswith(".ast")
+  }
+  wrappers = {
+      name for name in artifact_names if name.startswith("__ai_librarian_session_")
+  }
+  assert artifact_names == {"events"} | batches | wrappers
+  assert len(batches) == first.tus_parsed
+  assert os.path.exists(os.path.join(cache_dir, plan_keys[0], "events"))
+  assert os.path.exists(
+      os.path.join(cache_dir, plan_keys[0], f"batch-{first.tus_parsed}.ast"))
 
 
 def test_parse_package_rejects_missing_root(clang, tmp_path):

@@ -135,7 +135,8 @@ def _index_one(target,
         max_summary_chars=config.max_summary_chars,
         max_context_lines=config.max_context_lines,
         max_workers=config.indexer["max_workers"],
-        deferred_retry_rounds=config.indexer["deferred_retry_rounds"])
+        deferred_retry_rounds=config.indexer["deferred_retry_rounds"],
+        parse_idle_timeout_s=config.indexer["parse_idle_timeout_s"])
     stats = pipeline.run()
     _LOG.info("indexed %s: %s symbols, %s llm calls, %s websearch calls",
               package.package_id, stats.get("symbols",

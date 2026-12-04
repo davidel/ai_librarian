@@ -66,10 +66,14 @@ query:
 # Indexer: how many extra worker rounds may heal still-deferred
 # summaries whose dependencies completed during the same run (0
 # disables in-run repair; deferred items still persist for the next
-# run), and how wide the summary thread pool runs.
+# run), how wide the summary thread pool runs, and how long a
+# libclang parse child may stay SILENT before the isolation watchdog
+# terminates it and the indexer falls back to per-file parsing.
+# Total parse time is unbounded — only silence (no heartbeat) kills.
 indexer:
   deferred_retry_rounds: 2
   max_workers: 4
+  parse_idle_timeout_s: 120
 
 # Storage
 index_store_uri: "sqlite://~/.ai_librarian/index.db"

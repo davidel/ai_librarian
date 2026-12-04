@@ -1,5 +1,7 @@
 """Tests for the data contracts (models.py)."""
 
+import pickle
+
 import pytest
 
 from ai_librarian.models import (
@@ -64,6 +66,44 @@ def test_package_record_validations():
                           repo_subpath="libs/math")
   assert package.repo_subpath == "libs/math"
   assert PackageRecord.from_dict(package.to_dict()) == package
+
+
+def test_wire_models_survive_pickle_roundtrip():
+  # The isolation contract ships these over a pipe: pickle reconstructs
+  # namedtuple subclasses positionally through __getnewargs__ (field
+  # order) into __new__ (whose parameter order may differ). CallEdge and
+  # SymbolMetadata predate their field order, so each overrides
+  # __getnewargs__ to emit __new__'s own parameter order — without it,
+  # unpickling mis-routes values and validation explodes.
+  from ai_librarian.models import CallEdge
+
+  edge = CallEdge(callee_name="helper_fn",
+                  call_kind="attribute",
+                  receiver="self._client",
+                  resolved_target="local:pkg::helper_fn")
+  back = pickle.loads(pickle.dumps(edge))
+  assert back == edge
+  assert back.callee_name == "helper_fn"
+  assert back.call_kind == "attribute"
+
+  sym = SymbolMetadata(
+      symbol_id="demo::Util.run",
+      package_id="demo",
+      kind="method",
+      qualified_name="Util.run",
+      signature="def run(self): ...",
+      summary="Runs the thing."[:300],
+      coordinates=SourceCoordinate(package_id="demo",
+                                   version="1.0",
+                                   relative_path="mod.py",
+                                   start_line=1,
+                                   end_line=5,
+                                   ast_hash="h"),
+      parent_symbol_id="demo::Util",
+  )
+  back_sym = pickle.loads(pickle.dumps(sym))
+  assert back_sym == sym
+  assert back_sym.parent_symbol_id == "demo::Util"
 
 
 def test_symbol_metadata_method_requires_parent():

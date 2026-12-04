@@ -87,7 +87,8 @@ from ai_librarian.parsing.base import (
     get_adapter,
     languages,
 )
-from ai_librarian.parsing.clang_ng_backend import ClangUnavailable
+from ai_librarian.parsing.executor import ParseExecutor
+from ai_librarian.parsing.proto import ParseRequest
 from ai_librarian.parsing.registry import (
     EcosystemClassification,
     KnownEcosystemRegistry,
@@ -330,7 +331,9 @@ class IndexPipeline:
                fetch_url_fn=None,
                clang_session=None,
                max_summary_chars=300,
-               max_context_lines=15):
+               max_context_lines=15,
+               parse_idle_timeout_s=120):
+    self._parse_idle_timeout_s = float(parse_idle_timeout_s)
     self._store = store
     self._gateway = gateway
     self._package = package
@@ -444,13 +447,15 @@ class IndexPipeline:
     return dirs or None
 
   def _session_parse(self):
-    """One clang session over the whole workspace; None when unavailable.
+    """One isolated clang parse over the whole workspace; outcome|None.
 
-    Session symbols replace the per-file libclang rescue (same cursor
-    tables, one preprocess pass instead of O(files x closure)); when
-    the session fails (no libclang, no coverable files, every parse
-    fatal) the per-file ladder stays exactly as it was — the rescue
-    exists for clang-down environments and must not regress.
+    The package parse runs in a freshly spawned child (see
+    parsing/executor.py): the parent never loads libclang. The injected
+    ``clang_session`` stays the clang-capability flag and the
+    system-include probe source; the actual parse is delegated. When
+    clang is unavailable, the child fails (crash/exception/hang), or
+    every parse is fatal, the per-file ladder stays exactly as it was —
+    the rescue exists for clang-down environments and must not regress.
     """
     package = self._package
     if package.language != "cpp":
@@ -464,18 +469,27 @@ class IndexPipeline:
     if self._clang_session is None:
       return None
     workspace = os.path.realpath(self._workspace)
+    request = ParseRequest(
+        package_root=workspace,
+        files=cpp_files,
+        texts_by_rel=None,
+        cache_dir=self._session_cache_dir,
+    )
     try:
-      # No texts_by_rel: _session_parse runs before the per-file loop
-      # fills _file_texts, and the session reads the handful of files
-      # it needs for the umbrella scan itself (see parse_package).
-      return self._clang_session.parse_package(
-          workspace,
-          files=cpp_files,
-          cache_dir=self._session_cache_dir,
-      )
-    except ClangUnavailable as exc:
-      _LOG.info("clang session unavailable, falling back per-file: %s", exc)
+      reply = ParseExecutor(idle_timeout_s=self._parse_idle_timeout_s).run(request)
+    except Exception as exc:  # executor machinery itself failed
+      _LOG.warning("parse executor failed for %s, falling back per-file: %s",
+                   self._package.package_id, exc)
       return None
+    if reply.failure is not None:
+      _LOG.warning("isolated parse %s for %s, falling back per-file: %s",
+                   reply.failure.reason, self._package.package_id, reply.failure.detail)
+      return None
+    # The child's outcome is already the record the pipeline consumes
+    # (symbols, resolve_events, imports_by_file, tus_parsed); downstream
+    # stages are unchanged, and the per-file rescue ladder keeps
+    # existing untouched for clang-down environments.
+    return reply.outcome
 
   def _parse_stage(self):
     """Parse every dispatchable file; errors skip with a warning.

@@ -522,10 +522,21 @@ def test_llm_round_budget_defaults_override_and_validation():
 
 def test_indexer_knobs_defaults_override_and_validation():
   config = load_config(environ={})
-  assert config.indexer == {"deferred_retry_rounds": 2, "max_workers": 4}
-  # Partial YAML override keeps the unset sibling at its default.
+  assert config.indexer == {
+      "deferred_retry_rounds": 2,
+      "max_workers": 4,
+      "parse_idle_timeout_s": 120.0,
+  }
+  # Partial YAML override keeps the unset siblings at their defaults.
   config = load_config(environ={}, overrides={"indexer": {"max_workers": 8,}})
-  assert config.indexer == {"deferred_retry_rounds": 2, "max_workers": 8}
+  assert config.indexer == {
+      "deferred_retry_rounds": 2,
+      "max_workers": 8,
+      "parse_idle_timeout_s": 120.0,
+  }
+  # Parse-idle watchdog override: seconds of silence, positive float.
+  config = load_config(environ={}, overrides={"indexer": {"parse_idle_timeout_s": 60}})
+  assert config.indexer["parse_idle_timeout_s"] == 60.0
   # Unknown key names the allowed set; invalid values are loud.
   with pytest.raises(ConfigError, match="allowed: .*deferred_retry_rounds"):
     load_config(environ={}, overrides={"indexer": {"retry_rounds": 2}})
@@ -533,6 +544,8 @@ def test_indexer_knobs_defaults_override_and_validation():
     load_config(environ={}, overrides={"indexer": {"deferred_retry_rounds": -1}})
   with pytest.raises(ConfigError, match="max_workers must be a positive"):
     load_config(environ={}, overrides={"indexer": {"max_workers": 0}})
+  with pytest.raises(ConfigError, match="parse_idle_timeout_s must be positive"):
+    load_config(environ={}, overrides={"indexer": {"parse_idle_timeout_s": 0}})
 
 
 def test_query_knobs_defaults_override_and_validation():

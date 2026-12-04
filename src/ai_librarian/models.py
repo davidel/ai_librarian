@@ -301,6 +301,15 @@ class SymbolMetadata(SymbolMetadataBase):
     )
     return self
 
+  def __getnewargs__(self):
+    # Same pickle-reconstruction contract as CallEdge.__getnewargs__:
+    # emit values in __new__'s parameter order, which differs from the
+    # namedtuple field order. (max_summary_chars keeps its default.)
+    return (self.symbol_id, self.package_id, self.kind, self.qualified_name,
+            self.signature, self.summary, self.coordinates, self.parent_symbol_id,
+            self.parameters_desc, self.install_spec, self.decl_coordinates,
+            self.source_snapshot)
+
   @staticmethod
   def make_symbol_id(package_id, qualified_name):
     return f"{package_id}::{qualified_name}"
@@ -380,6 +389,15 @@ class CallEdge(CallEdgeBase):
         call_kind=call_kind,
         resolved_target=resolved_target,
     )
+
+  def __getnewargs__(self):
+    # Pickle reconstructs tuple subclasses positionally through
+    # __getnewargs__ (field order) into __new__ (whose parameter order
+    # here predates the field order). Emitting values in __new__'s own
+    # parameter order keeps round-trips faithful; without this, a
+    # CallEdge unpickles as (receiver, callee_name, ...) mis-routed
+    # into (callee_name, call_kind, ...) and validation explodes.
+    return (self.callee_name, self.call_kind, self.receiver, self.resolved_target)
 
   def to_dict(self):
     return dict(self._asdict())
