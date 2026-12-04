@@ -55,16 +55,21 @@ def test_resolve_events_carry_resolution_outcomes(clang, tmp_path):
   _write(tmp_path, "root.cpp", '#include "local.h"\n'
          '#include "nope_missing_zzz.h"\n')
   outcome = clang.parse_package(str(tmp_path))
-  prefix = clang.toolchain_prefix()
   resolved_outside = [
       e for e in outcome.resolve_events
       if e.resolved_path and not e.resolved_path.startswith(str(tmp_path))
   ]
   unresolved = [e for e in outcome.resolve_events if not e.resolved_path]
-  # <vector> resolves under the clang prefix (toolchain evidence).
-  assert any(e.resolved_path.startswith(prefix) for e in resolved_outside)
-  # The missing include surfaces as an unresolved spelling event.
-  assert any(e.spelling == "nope_missing_zzz.h" for e in unresolved)
+  # <vector> resolves to a real toolchain header outside the package
+  # (the wheel's bundled libc++ prefix on a bare toolchain, GCC's
+  # libstdc++ headers where clang auto-detects them).
+  assert any(os.path.isfile(e.resolved_path) for e in resolved_outside)
+  # The missing include surfaces as an unresolved event keyed by its
+  # written spelling: bare when backed by clang's diagnostic, quoted
+  # when reconstructed from the directive scan (which path fires is
+  # environment-dependent; both are valid session output).
+  assert any(
+      e.spelling and e.spelling.strip('"') == "nope_missing_zzz.h" for e in unresolved)
 
 
 def test_parse_package_batches_share_one_wrapper_per_uncovered_chunk(clang, tmp_path):

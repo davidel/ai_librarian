@@ -249,6 +249,9 @@ working even on machines without build tools.
   warm.
 - Generation: tiny real CMake and Meson fixture projects, `skipif` no
   `cmake`/`meson` on PATH (same pattern as the existing libclang skips).
+  The dev/CI container has cmake 3.31, meson 1.7, ninja 1.12 and bear 3.1
+  installed via apt, so the generation path runs for real there; bazel is
+  deliberately absent until the phase-2 converter exists.
 - `ParseRequest` contract: fields are plain strings/ints; survives deep-copy.
 - e2e3: one fixture exercised through the generated-DB path end to end, plus
   the usual cold/warm sweep and GT re-bless.
