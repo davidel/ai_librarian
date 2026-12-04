@@ -205,164 +205,162 @@ class ClangSession:
     if not rel_files:
       raise ClangUnavailable(f"no C++ files under: {root}")
 
-    with self.backend.session_lock():
-      started = time.monotonic()
-      index = self.backend.index()
-      # One text cache for the whole run: the include graph, the
-      # written-spelling scan, and the batch event pairing all read
-      # from it — package files are read exactly once per run.
-      texts_by_rel = dict(texts_by_rel or {})
-      plan = umbrella_candidates(root, set(rel_files), texts_by_rel)
-      # Written spellings of EVERY package file, plan-independently:
-      # the verdict ladder needs each includer's directives even when
-      # the file was covered by resolution without batch membership —
-      # verdicts must never depend on covering-plan order. Missing
-      # cache entries are read from disk here and stored back, so the
-      # batch event pairing reuses the same single read per file.
-      imports_by_file = {}
-      for rel in rel_files:
-        text = texts_by_rel.get(rel)
-        if not text:
-          text = _read_file_text(root, rel)
-          texts_by_rel[rel] = text or ""
-        if not text:
-          continue
-        for _line, raw, _angle in _directive_scan(text):
-          imports_by_file.setdefault(rel, set()).add(raw)
-      plan_key = _cache_key(root, plan, cache_dir)
-      # Wrappers are themselves C++ sources — they must never live where
-      # a workspace walk can see them. Persisted artifacts (per-batch
-      # ASTs, the events side file) go to cache_dir; wrappers always go
-      # to an ephemeral dir that is deleted at scope exit.
-      ast_dir = None
-      if cache_dir:
-        ast_dir = os.path.join(cache_dir, plan_key)
-        os.makedirs(ast_dir, exist_ok=True)
-      work_dir = tempfile.mkdtemp(prefix="ailib-session-")
-      events_path = os.path.join(ast_dir or work_dir, "events")
-      try:
-        symbols, events = [], []
-        covered = set()
-        seen_events = set()
-        tus_parsed = 0
-        if ast_dir and os.path.exists(events_path):
-          # Reload path: the persisted events side file already carries
-          # the full extraction of the SAME covering plan; symbols reload
-          # from the per-batch ASTs. When the ASTs are missing or stale
-          # (a crash between event and AST writes), fall through to the
-          # full parse. Written spellings are re-derived above, so the
-          # reload outcome is complete without touching the ASTs.
-          if self._reload_cached(ast_dir, symbols, events, root):
-            return ParseOutcome(
-                symbols=_dedup(symbols),
-                resolve_events=events,
-                imports_by_file={
-                    rel: sorted(spells) for rel, spells in imports_by_file.items()
-                },
-                parse_time_s=time.monotonic() - started,
-                backend="clang-session",
-                tus_parsed=0,
-                files_covered=len(rel_files))
-        for batch in _batches(plan, covered, chunk=_BATCH_SIZE):
-          if progress is not None:
-            # Heartbeat BEFORE the parse: if this TU wedges, the last
-            # heartbeat names exactly the batch being parsed.
-            progress(tus_parsed, list(batch))
-          # One aggregate wrapper TU for up to _BATCH_SIZE uncovered
-          # files: a single parse pre-processes the shared closure once
-          # for the whole batch (the R3 cost win vs per-file wrapper TUs,
-          # which re-preprocessed the closure 173x on abseil).
-          includer_rel = _BATCH_SEP.join(batch)
-          wrapper_source = "".join(f'#include "{rel}"\n' for rel in batch)
-          # A saved AST (CPCH) records the wrapper TU's ABSOLUTE path;
-          # a reload re-opens that path, so the wrapper must outlive
-          # the parse. Cache runs persist the wrapper next to its AST
-          # under a deterministic content-derived name (same plan ->
-          # same name -> no accumulation, no cross-package collision —
-          # the plan key already separates packages). Standalone runs
-          # keep the ephemeral dir. The write is atomic: a concurrent
-          # reload must never observe a half-written wrapper.
-          wrapper_dir = ast_dir or work_dir
-          wrapper_path = os.path.join(wrapper_dir, _wrapper_name(includer_rel))
-          _write_atomic(wrapper_path, wrapper_source, prefix=".wrapper-")
-          tu = self._parse_wrapper(
-              index,
-              wrapper_path,
-              [
-                  "-x",
-                  "c++",
-                  "-std=c++17",
-                  f"-I{root}",
-                  # Workspaces named like include roots (pybind11's
-                  # ``include/pybind11``) resolve their own
-                  # ``<pybind11/...>`` spellings one level up — the per-file
-                  # backend already parses against the parent dir, so the
-                  # session adds ``-I{parent}`` too. Parent-of-root is not
-                  # on the search path for any OTHER package (no
-                  # cross-package leakage) — self-includes are the only
-                  # spellings that can hit it.
-                  f"-I{os.path.dirname(root)}",
-                  # Unresolved-include diagnostics must survive semantic
-                  # noise in the closure: clang's default error limit
-                  # aborts the parse before it ever reports them.
-                  "-ferror-limit=0"
-              ])
-          tus_parsed += 1
-          fatal = any(d.severity >= cindex.Diagnostic.Error
-                      for d in tu.diagnostics
-                      if d.location.file is None)
-          if fatal and not tu.cursor:
-            continue  # wrapper TU never loaded: try the next batch
-          seen_ids = {}
-          before = len(symbols)
-          walk_symbols(tu.cursor, symbols, seen_ids, root)
-          for symbol in symbols[before:]:
-            covered.add(symbol.relative_path)
-          # Directive scans need the includer's text — including files
-          # covered by RESOLUTION (not batch membership): their records
-          # still stream directives whose written spelling the verdict
-          # ladder needs. Package files are read once per run.
-          for rel in batch:
-            _read_rel_text(root, rel, texts_by_rel)
-          target_events = _collect_events(tu, includer_rel, root, texts_by_rel)
-          for event in target_events:
-            # Batches share their closure: the same (spelling, includer)
-            # event re-emits in every batch that re-includes the file.
-            key = (event.spelling, event.includer)
-            if key in seen_events:
-              continue
-            seen_events.add(key)
-            events.append(event)
-            if event.resolved_path:
-              rel = os.path.relpath(event.resolved_path, root).replace(os.sep, "/")
-              if not rel.startswith(".."):
-                covered.add(rel)
-          if ast_dir:
-            try:
-              _save_ast(tu, os.path.join(ast_dir, f"batch-{tus_parsed}.ast"))
-            except Exception:  # pragma: no cover - cache is best-effort
-              pass
-          if len(covered) >= len(rel_files):
-            break
-        if not symbols and not events:
-          raise ClangUnavailable(f"session parse produced nothing: {root}")
+    started = time.monotonic()
+    index = self.backend.index()
+    # One text cache for the whole run: the include graph, the
+    # written-spelling scan, and the batch event pairing all read
+    # from it — package files are read exactly once per run.
+    texts_by_rel = dict(texts_by_rel or {})
+    plan = umbrella_candidates(root, set(rel_files), texts_by_rel)
+    # Written spellings of EVERY package file, plan-independently:
+    # the verdict ladder needs each includer's directives even when
+    # the file was covered by resolution without batch membership —
+    # verdicts must never depend on covering-plan order. Missing
+    # cache entries are read from disk here and stored back, so the
+    # batch event pairing reuses the same single read per file.
+    imports_by_file = {}
+    for rel in rel_files:
+      text = texts_by_rel.get(rel)
+      if not text:
+        text = _read_file_text(root, rel)
+        texts_by_rel[rel] = text or ""
+      if not text:
+        continue
+      for _line, raw, _angle in _directive_scan(text):
+        imports_by_file.setdefault(rel, set()).add(raw)
+    plan_key = _cache_key(root, plan, cache_dir)
+    # Wrappers are themselves C++ sources — they must never live where
+    # a workspace walk can see them. Persisted artifacts (per-batch
+    # ASTs, the events side file) go to cache_dir; wrappers always go
+    # to an ephemeral dir that is deleted at scope exit.
+    ast_dir = None
+    if cache_dir:
+      ast_dir = os.path.join(cache_dir, plan_key)
+      os.makedirs(ast_dir, exist_ok=True)
+    work_dir = tempfile.mkdtemp(prefix="ailib-session-")
+    events_path = os.path.join(ast_dir or work_dir, "events")
+    try:
+      symbols, events = [], []
+      covered = set()
+      seen_events = set()
+      tus_parsed = 0
+      if ast_dir and os.path.exists(events_path):
+        # Reload path: the persisted events side file already carries
+        # the full extraction of the SAME covering plan; symbols reload
+        # from the per-batch ASTs. When the ASTs are missing or stale
+        # (a crash between event and AST writes), fall through to the
+        # full parse. Written spellings are re-derived above, so the
+        # reload outcome is complete without touching the ASTs.
+        if self._reload_cached(ast_dir, symbols, events, root):
+          return ParseOutcome(
+              symbols=_dedup(symbols),
+              resolve_events=events,
+              imports_by_file={
+                  rel: sorted(spells) for rel, spells in imports_by_file.items()
+              },
+              parse_time_s=time.monotonic() - started,
+              backend="clang-session",
+              tus_parsed=0,
+              files_covered=len(rel_files))
+      for batch in _batches(plan, covered, chunk=_BATCH_SIZE):
+        if progress is not None:
+          # Heartbeat BEFORE the parse: if this TU wedges, the last
+          # heartbeat names exactly the batch being parsed.
+          progress(tus_parsed, list(batch))
+        # One aggregate wrapper TU for up to _BATCH_SIZE uncovered
+        # files: a single parse pre-processes the shared closure once
+        # for the whole batch (the R3 cost win vs per-file wrapper TUs,
+        # which re-preprocessed the closure 173x on abseil).
+        includer_rel = _BATCH_SEP.join(batch)
+        wrapper_source = "".join(f'#include "{rel}"\n' for rel in batch)
+        # A saved AST (CPCH) records the wrapper TU's ABSOLUTE path;
+        # a reload re-opens that path, so the wrapper must outlive
+        # the parse. Cache runs persist the wrapper next to its AST
+        # under a deterministic content-derived name (same plan ->
+        # same name -> no accumulation, no cross-package collision —
+        # the plan key already separates packages). Standalone runs
+        # keep the ephemeral dir. The write is atomic: a concurrent
+        # reload must never observe a half-written wrapper.
+        wrapper_dir = ast_dir or work_dir
+        wrapper_path = os.path.join(wrapper_dir, _wrapper_name(includer_rel))
+        _write_atomic(wrapper_path, wrapper_source, prefix=".wrapper-")
+        tu = self._parse_wrapper(
+            index,
+            wrapper_path,
+            [
+                "-x",
+                "c++",
+                "-std=c++17",
+                f"-I{root}",
+                # Workspaces named like include roots (pybind11's
+                # ``include/pybind11``) resolve their own
+                # ``<pybind11/...>`` spellings one level up — the per-file
+                # backend already parses against the parent dir, so the
+                # session adds ``-I{parent}`` too. Parent-of-root is not
+                # on the search path for any OTHER package (no
+                # cross-package leakage) — self-includes are the only
+                # spellings that can hit it.
+                f"-I{os.path.dirname(root)}",
+                # Unresolved-include diagnostics must survive semantic
+                # noise in the closure: clang's default error limit
+                # aborts the parse before it ever reports them.
+                "-ferror-limit=0"
+            ])
+        tus_parsed += 1
+        fatal = any(d.severity >= cindex.Diagnostic.Error
+                    for d in tu.diagnostics
+                    if d.location.file is None)
+        if fatal and not tu.cursor:
+          continue  # wrapper TU never loaded: try the next batch
+        seen_ids = {}
+        before = len(symbols)
+        walk_symbols(tu.cursor, symbols, seen_ids, root)
+        for symbol in symbols[before:]:
+          covered.add(symbol.relative_path)
+        # Directive scans need the includer's text — including files
+        # covered by RESOLUTION (not batch membership): their records
+        # still stream directives whose written spelling the verdict
+        # ladder needs. Package files are read once per run.
+        for rel in batch:
+          _read_rel_text(root, rel, texts_by_rel)
+        target_events = _collect_events(tu, includer_rel, root, texts_by_rel)
+        for event in target_events:
+          # Batches share their closure: the same (spelling, includer)
+          # event re-emits in every batch that re-includes the file.
+          key = (event.spelling, event.includer)
+          if key in seen_events:
+            continue
+          seen_events.add(key)
+          events.append(event)
+          if event.resolved_path:
+            rel = os.path.relpath(event.resolved_path, root).replace(os.sep, "/")
+            if not rel.startswith(".."):
+              covered.add(rel)
         if ast_dir:
           try:
-            _write_events(events_path, events)
+            _save_ast(tu, os.path.join(ast_dir, f"batch-{tus_parsed}.ast"))
           except Exception:  # pragma: no cover - cache is best-effort
             pass
-        return ParseOutcome(
-            symbols=_dedup(symbols),
-            resolve_events=events,
-            imports_by_file={
-                rel: sorted(set_) for rel, set_ in imports_by_file.items()
-            },
-            parse_time_s=time.monotonic() - started,
-            backend="clang-session",
-            tus_parsed=tus_parsed,
-            files_covered=len(covered))
-      finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        if len(covered) >= len(rel_files):
+          break
+      if not symbols and not events:
+        raise ClangUnavailable(f"session parse produced nothing: {root}")
+      if ast_dir:
+        try:
+          _write_events(events_path, events)
+        except Exception:  # pragma: no cover - cache is best-effort
+          pass
+      return ParseOutcome(symbols=_dedup(symbols),
+                          resolve_events=events,
+                          imports_by_file={
+                              rel: sorted(set_) for rel, set_ in imports_by_file.items()
+                          },
+                          parse_time_s=time.monotonic() - started,
+                          backend="clang-session",
+                          tus_parsed=tus_parsed,
+                          files_covered=len(covered))
+    finally:
+      shutil.rmtree(work_dir, ignore_errors=True)
 
 
 def _wrapper_name(rel_path):

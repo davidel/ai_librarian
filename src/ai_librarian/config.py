@@ -88,6 +88,7 @@ QUERY_SEARCH_LIMIT = _env_int("QUERY_SEARCH_LIMIT", 10)
 INDEXER_DEFERRED_RETRY_ROUNDS = _env_int("INDEXER_DEFERRED_RETRY_ROUNDS", 2)
 INDEXER_MAX_WORKERS = _env_int("INDEXER_MAX_WORKERS", 4)
 INDEXER_PARSE_IDLE_TIMEOUT_S = _env_float("INDEXER_PARSE_IDLE_TIMEOUT_S", 120.0)
+INDEXER_PARSE_POOL_SIZE = _env_int("INDEXER_PARSE_POOL_SIZE", 1)
 
 ENV_PREFIX = "AI_LIBRARIAN_"
 
@@ -173,6 +174,7 @@ DEFAULTS = {
         "deferred_retry_rounds": INDEXER_DEFERRED_RETRY_ROUNDS,
         "max_workers": INDEXER_MAX_WORKERS,
         "parse_idle_timeout_s": INDEXER_PARSE_IDLE_TIMEOUT_S,
+        "parse_pool_size": INDEXER_PARSE_POOL_SIZE,
     },
     "websearch": {
         # "fallback": index locally when possible, else websearch the
@@ -891,10 +893,16 @@ def _materialize_indexer(raw_indexer, config):
       "indexer.parse_idle_timeout_s")
   if idle_s <= 0:
     raise ConfigError("The indexer.parse_idle_timeout_s must be positive")
+  pool_size = _as_int(
+      raw_indexer.get("parse_pool_size", DEFAULTS["indexer"]["parse_pool_size"]),
+      "indexer.parse_pool_size")
+  if pool_size < 1:
+    raise ConfigError("The indexer.parse_pool_size must be a positive integer")
   config.indexer = {
       "deferred_retry_rounds": rounds,
       "max_workers": workers,
       "parse_idle_timeout_s": idle_s,
+      "parse_pool_size": pool_size,
   }
 
 

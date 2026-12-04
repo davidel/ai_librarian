@@ -245,16 +245,36 @@ def test_executor_module_never_touches_clang():
 
 
 def test_pipeline_constructs_executor_for_clang_packages():
-  # Public surface only: IndexPipeline signature carries the knob, and
+  # Public surface only: IndexPipeline signature carries the knobs, and
   # the parse stage module wires ParseExecutor + ParseRequest.
   import inspect
 
   from ai_librarian.indexer.pipeline import IndexPipeline
   params = inspect.signature(IndexPipeline.__init__).parameters
   assert "parse_idle_timeout_s" in params
+  assert "parse_pool" in params
   src = _read("ai_librarian/indexer/pipeline.py")
   assert "ParseExecutor(" in src
   assert "ParseRequest(" in src
+
+
+def test_pipeline_rescue_goes_through_the_parse_runner():
+  """The per-file rescue hook is wired to the same runner as the
+  package session (executor or pool) — never a parent-side backend."""
+  import inspect
+
+  from ai_librarian.indexer.pipeline import IndexPipeline
+  params = inspect.signature(IndexPipeline.__init__).parameters
+  assert "clang_session" in params
+  src = _read("ai_librarian/indexer/pipeline.py")
+  # The adapter is constructed with the pipeline's rescue hook.
+  assert "adapter_cls(rescue_fn=self._rescue_parse)" in src
+  # The rescue itself sends a ParseRequest through _run_parse.
+  assert "def _rescue_parse(" in src
+  assert "self._run_parse(request)" in src
+  # No adapter anywhere receives a live session: the session object
+  # only flows to the pipeline ctor and the system-include probe.
+  assert "clang_session=self._clang_session" not in src
 
 
 def _read(dotted):

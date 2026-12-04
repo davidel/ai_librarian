@@ -70,10 +70,14 @@ query:
 # libclang parse child may stay SILENT before the isolation watchdog
 # terminates it and the indexer falls back to per-file parsing.
 # Total parse time is unbounded — only silence (no heartbeat) kills.
+# parse_pool_size > 1 keeps that many spawned parse children alive
+# across packages (boot amortization) and, for auto-index, fans each
+# round of targets out concurrently through them.
 indexer:
   deferred_retry_rounds: 2
   max_workers: 4
   parse_idle_timeout_s: 120
+  parse_pool_size: 1
 
 # Storage
 index_store_uri: "sqlite://~/.ai_librarian/index.db"

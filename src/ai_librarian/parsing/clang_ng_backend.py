@@ -20,42 +20,23 @@ Design notes:
     list. `ClangUnavailable` is cached so repeated routing probes stay
     cheap.
   * **Instance-owned state**: the Index memo, the availability latch
-    and the toolchain prefix live on ``ClangBackend`` instances that
-    callers construct and pass down — no mutable module globals. The
-    native lock stays module-level (a sanctioned lock singleton) so
-    independently constructed backends still serialize inside libclang.
+    and the toolchain prefix live on ``ClangBackend`` instances — no
+    mutable module globals, no locking (production code reaches
+    libclang only through spawned children; instances share one
+    process only in tests and rigs).
 """
 
 import os
 import re
-import threading
-
-# ------------------------------------------------------------------
-# Native-library lock (module-level singleton, sanctioned: "locks are
-# kinda singleton").
-#
-# libclang's C API is not thread-safe: concurrent TU creation or
-# cursor traversal from two threads can crash the interpreter. Every
-# critical section that calls into the native library takes this lock.
-# It is deliberately module-level rather than per-instance: two
-# independently constructed ClangBackend/ClangSession objects would
-# otherwise hold distinct locks and could still race each other inside
-# the shared native library.
-#
-# Re-entrant: ClangSession.parse_package() opens one critical section
-# per batch and reaches the native calls through backend methods that
-# also take the lock.
-# ------------------------------------------------------------------
-_LIBCLANG_LOCK = threading.RLock()
 
 
 class ClangBackend:
   """Owns the libclang index and per-process availability state.
 
-  Instances are constructed by callers (cli.py creates one and passes
-  it down; tests construct their own). All native calls serialize on
-  the module-level ``_LIBCLANG_LOCK`` singleton, so any number of
-  instances may be shared across threads.
+  Instances are constructed by callers (tests construct their own);
+  production code never does — the pipeline talks to libclang only
+  through spawned children (parsing/worker.py). No locking: libclang
+  never runs in a threaded parent context anymore.
   """
 
   def __init__(self):
@@ -75,25 +56,24 @@ class ClangBackend:
       return self._index
     if self._failed:
       raise ClangUnavailable("libclang failed earlier in this process")
-    with _LIBCLANG_LOCK:
-      if self._index is None:
+    if self._index is None:
+      try:
+        from clang import cindex
+      except ImportError as exc:
+        self._failed = True
+        raise ClangUnavailable("clang bindings not installed") from exc
+      # One-shot process constraint: the bindings reject a second
+      # ``Config.set_library_file`` (the old module-global memo
+      # enforced this by accident). A second backend instance in the
+      # same process shares the already-configured library instead of
+      # re-configuring it.
+      if not cindex.conf.loaded:
         try:
-          from clang import cindex
-        except ImportError as exc:
+          cindex.Config.set_library_file(_library_path())
+        except Exception as exc:  # pragma: no cover - environment probe
           self._failed = True
-          raise ClangUnavailable("clang bindings not installed") from exc
-        # One-shot process constraint: the bindings reject a second
-        # ``Config.set_library_file`` (the old module-global memo
-        # enforced this by accident). A second backend instance in the
-        # same process shares the already-configured library instead of
-        # re-configuring it.
-        if not cindex.conf.loaded:
-          try:
-            cindex.Config.set_library_file(_library_path())
-          except Exception as exc:  # pragma: no cover - environment probe
-            self._failed = True
-            raise ClangUnavailable(f"libclang library not found: {exc}") from exc
-        self._index = cindex.Index.create()
+          raise ClangUnavailable(f"libclang library not found: {exc}") from exc
+      self._index = cindex.Index.create()
     return self._index
 
   def toolchain_prefix(self):
@@ -107,10 +87,9 @@ class ClangBackend:
     under it: installable packages (boost etc.) install there and must
     fall through to the registry ladder like any other external root.
     """
-    with _LIBCLANG_LOCK:
-      if self._toolchain_prefix is None:
-        self._toolchain_prefix = os.path.dirname(os.path.realpath(_library_path()))
-      return self._toolchain_prefix
+    if self._toolchain_prefix is None:
+      self._toolchain_prefix = os.path.dirname(os.path.realpath(_library_path()))
+    return self._toolchain_prefix
 
   def system_include_dirs(self):
     """Real system include directories from the toolchain itself.
@@ -126,14 +105,9 @@ class ClangBackend:
     gets an empty tuple and falls back to the adapter's
     compiler-internal fallback set (names only, no existence check).
     """
-    with _LIBCLANG_LOCK:
-      if self._system_include_dirs is None:
-        self._system_include_dirs = tuple(_probe_system_include_dirs())
-      return self._system_include_dirs
-
-  def session_lock(self):
-    """Expose the shared native lock for batch critical sections."""
-    return _LIBCLANG_LOCK
+    if self._system_include_dirs is None:
+      self._system_include_dirs = tuple(_probe_system_include_dirs())
+    return self._system_include_dirs
 
   def parse_tu(self, tu_path, wrapper_name, content, include_root=None):
     """Build a wrapper-TU for one header; returns the clang TranslationUnit."""
@@ -181,11 +155,10 @@ class ClangBackend:
     if not os.path.exists(real):
       raise ClangUnavailable(f"file vanished: {file_path}")
     root = os.path.realpath(package_root) if package_root else os.path.dirname(real)
-    with _LIBCLANG_LOCK:
-      tu = self.parse_tu(real, _wrapper_name(real), content, include_root=root)
-      symbols = []
-      self.walk_symbols(tu.cursor, symbols, real, root)
-      imports = _scan_imports(content)
+    tu = self.parse_tu(real, _wrapper_name(real), content, include_root=root)
+    symbols = []
+    self.walk_symbols(tu.cursor, symbols, real, root)
+    imports = _scan_imports(content)
     return _make_result(symbols, imports)
 
   def walk_symbols(self, cursor, out, file_path, package_root):

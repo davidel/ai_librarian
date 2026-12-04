@@ -81,8 +81,13 @@ class LanguageAdapter:
   EXTENSIONS = ()
   IMPORT_GROUPS = ()
 
-  def __init__(self, clang_session=None):
-    self.clang_session = clang_session
+  def __init__(self, rescue_fn=None):
+    #: Optional semantic-rescue hook: ``(file_path, content,
+    #: package_root) -> ParseResult | None``. Only backends with a
+    #: suspect-result cascade use it; ``None`` degrades silently to
+    #: the structural result. Injected by the pipeline so no adapter
+    #: ever links libclang itself (the parsing isolation rule).
+    self.rescue_fn = rescue_fn
 
   def extract_file(self, file_path, content, package_root=None):
     """Extract symbols + module imports from one file.

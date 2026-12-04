@@ -131,11 +131,12 @@ _COMPILER_INTERNAL_DIRS = frozenset((
 class CppAdapter(LanguageAdapter):
   """tree-sitter-cpp extractor; see module docstring for semantics.
 
-  The semantic rescue cascade runs through ``self.clang_session`` —
-  the ``ClangSession`` instance the caller constructed and passed
-  down (constructor arg). There is no module-global fallback: without
-  a session, a suspect file silently degrades to its structural
-  result (the documented fallback contract).
+  The semantic rescue cascade runs through ``self.rescue_fn`` — the
+  hook the caller injected (constructor arg; the pipeline routes it
+  through the spawned parse children, so this adapter never links
+  libclang itself). There is no module-global fallback: without the
+  hook, a suspect file silently degrades to its structural result
+  (the documented fallback contract).
 
   The adapter also implements this language's import grammar for every
   downstream stage (see ``base.LanguageAdapter`` for the hook
@@ -195,10 +196,8 @@ class CppAdapter(LanguageAdapter):
       return structural
     try:
       target = _resolve_file(file_path, package_root)
-      rescued = self.clang_session.backend.parse_file(target,
-                                                      content,
-                                                      package_root=package_root)
-      if rescued.symbols:
+      rescued = self.rescue_fn(target, content, package_root)
+      if rescued is not None and rescued.symbols:
         return rescued
     except Exception:  # noqa: BLE001 — fallback is the documented contract
       pass

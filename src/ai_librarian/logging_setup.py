@@ -26,6 +26,7 @@ import logging
 import math
 import os
 import sys
+import threading
 import time
 
 __all__ = [
@@ -194,14 +195,18 @@ class FailureTally:
 
   Indexing failures never crash the run; each one is logged as WARNING
   (or the configured level) and tallied so the CLI can exit non-zero.
+  ``record`` is thread-safe: auto-index waves record concurrently from
+  the wave threads.
   """
 
   def __init__(self, logger=None):
     self.logger = logger or logging.getLogger(__name__)
     self.failures = {}
+    self._lock = threading.Lock()
 
   def record(self, what, detail):
-    self.failures.setdefault(what, []).append(detail)
+    with self._lock:
+      self.failures.setdefault(what, []).append(detail)
     # ERROR, not WARNING: anything recorded here flips the process exit
     # code to 1. A run that fails must say why at the strictest level a
     # caller may configure, otherwise `--log_level error` hides the only

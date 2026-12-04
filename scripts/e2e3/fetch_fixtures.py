@@ -42,6 +42,17 @@ FIXTURES = {
         "sha": "a2e59f0e7065404b44dfe92a28aca47ba1378dc4",
         "workspace": "include/pybind11",
     },
+    # Large real-world C++ fixture: the whole absl/ tree (hundreds of
+    # headers) through one covering session parse — the canonical
+    # stress case for the single-session extractor and, under
+    # INDEXER_PARSE_POOL_SIZE>1, for the persistent parse pool.
+    # Workspace is the repo root: abseil's own includes are written
+    # "absl/..." from there.
+    "abseil-cpp": {
+        "url": "https://github.com/abseil/abseil-cpp",
+        "sha": "255c84dadd029fd8ad25c5efb5933e47beaa00c7",
+        "workspace": ".",
+    },
     # Providing packages for the requests fixture: the deps-first
     # invariant requires urllib3/certifi/idna to be indexed BEFORE
     # requests (resolvable EXTERNAL verdicts point their providers at

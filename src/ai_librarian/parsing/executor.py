@@ -12,6 +12,10 @@ Every failure mode — crash (process death / pipe error), exception
 (pickled Reply from worker.serve), hang (idle silence) — is
 normalized to a ``ParseFailure`` so the pipeline can fall back to the
 per-file rescue ladder exactly as it does when clang is down.
+
+The watchdog loop itself lives in ``watch_for_reply`` and is shared
+with the persistent pool (parsing/pool.py), so both runners enforce
+identical silence semantics.
 """
 
 import multiprocessing
@@ -28,12 +32,94 @@ from ai_librarian.parsing.proto import (
 #: Seconds of silence (no heartbeat) before a child is considered hung.
 DEFAULT_IDLE_TIMEOUT_S = 120.0
 
+#: Max seconds blocked per recv poll; the loop re-checks the deadline
+#: at least this often so a short idle timeout still fires promptly.
+RECV_POLL_S = 1.0
+
 
 def _name(batch):
   """Human name of the last heartbeat batch for failure details."""
   if not batch:
     return "startup (no batch parsed yet)"
   return ", ".join(batch[:3]) + ("..." if len(batch) > 3 else "")
+
+
+class WatchState:
+  """Diagnostics of a watched child (the batch it last reported)."""
+
+  def __init__(self):
+    #: Batch files from the last heartbeat, kept for diagnostics.
+    self.last_batch = None
+
+
+def watch_for_reply(process, conn, idle_timeout_s, state=None):
+  """Poll one child for its Reply under the idle watchdog.
+
+  Args:
+    process: process-like handle (``is_alive``/``terminate``/``join``/
+      ``exitcode``); the caller owns its lifecycle afterwards.
+    conn: parent-side Connection carrying heartbeats and the Reply
+      (either half of a duplex pipe, or the read half of a one-shot
+      pipe).
+    idle_timeout_s: seconds of NO heartbeat before the child counts
+      as hung. Total runtime is unbounded — only silence kills.
+    state: optional WatchState to update with heartbeats; a fresh one
+      is created (and returned via ``.last_batch`` on the failure
+      detail) when omitted.
+
+  Returns:
+    tuple ``(reply, watch_failure)`` — exactly one side is set:
+    a normal Reply (any reason, including the child's own
+    exception/crash self-report), or a parent-detected hang /
+    dead-pipe crash failure. The caller decides the child's fate.
+  """
+  state = state or WatchState()
+  deadline = time.monotonic() + idle_timeout_s
+  while True:
+    # Deadline-aware poll: never block past the idle deadline.
+    remaining = deadline - time.monotonic()
+    poll_s = min(RECV_POLL_S, remaining) if remaining > 0 else 0.0
+    if conn.poll(poll_s):
+      try:
+        message = conn.recv()
+      except (EOFError, OSError, ValueError):
+        break  # pipe died with the child: crash path below
+      if isinstance(message, Reply):
+        return message, None
+      # Heartbeat: ("hb", tus_done, batch_files) from worker.serve.
+      state.last_batch = message[2]
+      deadline = time.monotonic() + idle_timeout_s
+      continue
+    if not process.is_alive():
+      # A dying child may still have the reply in flight.
+      if conn.poll(1.0):
+        try:
+          message = conn.recv()
+        except (EOFError, OSError):
+          message = None
+        if isinstance(message, Reply):
+          return message, None
+      break
+    if time.monotonic() >= deadline:
+      detail = (f"no progress for {idle_timeout_s:g}s; "
+                f"last: {_name(state.last_batch)}")
+      return None, failure(REASON_HANG, detail)
+  # The pipe can close (EOF) before the child finishes exiting; reap
+  # it first so the exit code is authoritative.
+  process.join(5)
+  exitcode = process.exitcode
+  if exitcode is not None and exitcode < 0:
+    detail = f"child killed by signal {-exitcode}"
+  else:
+    detail = f"child died, exitcode={exitcode}"
+  return None, failure(REASON_CRASH, detail)
+
+
+def terminate_and_reap(process):
+  """Kill a child that is still alive and reap it (no zombie)."""
+  if process.is_alive():
+    process.terminate()
+    process.join(5)
 
 
 class ParseExecutor:
@@ -48,8 +134,6 @@ class ParseExecutor:
       without real processes. Defaults to a real spawn-context
       process.
   """
-
-  _RECV = 1.0  # max seconds blocked per recv poll
 
   def __init__(self, idle_timeout_s=DEFAULT_IDLE_TIMEOUT_S, spawner=None):
     self._idle_timeout_s = float(idle_timeout_s)
@@ -67,58 +151,16 @@ class ParseExecutor:
     self.last_batch = None
     parent_conn, child_conn = multiprocessing.Pipe(duplex=False)
     process = self._start(request, child_conn)
-    deadline = time.monotonic() + self._idle_timeout_s
-    reply = None
+    state = WatchState()
     try:
-      while True:
-        # Deadline-aware poll: never block past the idle deadline, so a
-        # short idle timeout still fires promptly.
-        remaining = deadline - time.monotonic()
-        poll_s = min(self._RECV, remaining) if remaining > 0 else 0.0
-        if parent_conn.poll(poll_s):
-          try:
-            message = parent_conn.recv()
-          except (EOFError, OSError, ValueError):
-            break  # pipe died with the child: crash path below
-          if isinstance(message, Reply):
-            reply = message
-            break
-          # Heartbeat: ("hb", tus_done, batch_files) from worker.serve.
-          self.last_batch = message[2]
-          deadline = time.monotonic() + self._idle_timeout_s
-          continue
-        if not process.is_alive():
-          # A dying child may still have the reply in flight.
-          if parent_conn.poll(1.0):
-            try:
-              message = parent_conn.recv()
-            except (EOFError, OSError):
-              message = None
-            if isinstance(message, Reply):
-              reply = message
-              break
-          break
-        if time.monotonic() >= deadline:
-          process.terminate()
-          detail = (f"no progress for {self._idle_timeout_s:g}s; "
-                    f"last: {_name(self.last_batch)}")
-          return failure(REASON_HANG, detail)
-      if reply is None:
-        # The pipe can close (EOF) before the child finishes exiting;
-        # reap it first so the exit code is authoritative.
-        process.join(5)
-        exitcode = process.exitcode
-        if exitcode is not None and exitcode < 0:
-          detail = f"child killed by signal {-exitcode}"
-        else:
-          detail = f"child died, exitcode={exitcode}"
-        return failure(REASON_CRASH, detail)
+      reply, watch_failure = watch_for_reply(process, parent_conn, self._idle_timeout_s,
+                                             state)
+      self.last_batch = state.last_batch
+      if watch_failure is not None:
+        return watch_failure
       return reply
     finally:
-      if process.is_alive():
-        process.terminate()
-        # Reap the terminated child so it cannot linger as a zombie.
-        process.join(5)
+      terminate_and_reap(process)
       parent_conn.close()
       child_conn.close()
 

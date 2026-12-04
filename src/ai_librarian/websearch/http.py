@@ -72,8 +72,8 @@ class _RotatingUserAgents:
     return self._remaining.pop()
 
 
-#: Sanctioned module-level singleton (same contract as the parsing
-#: module's ``_LIBCLANG_LOCK``): the User-Agent rotator is process-wide
+#: Sanctioned module-level singleton: the User-Agent rotator is
+#: process-wide
 #: by design — shuffled rotation keeps no User-Agent repeating within
 #: a cycle across all callers, which is the anti-ban property. It is
 #: shared *deliberately*, so callers construct nothing and tests can

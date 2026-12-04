@@ -67,15 +67,26 @@ def _corpus():
     yield rel, content
 
 
+def _real_rescue(session):
+  """In-process rescue hook (test/rig path only; the pipeline routes
+  the hook through spawned parse children)."""
+
+  def _rescue(target, content, package_root=None):
+    return session.backend.parse_file(target, content, package_root=package_root)
+
+  return _rescue
+
+
 def _extract_all():
   rows = []
   # One session for the whole corpus — same wiring as run_offline.
   session = ClangSession()
   for rel, content in _corpus():
     rows.append(
-        (rel, CppAdapter(clang_session=session).extract_file(rel,
-                                                             content,
-                                                             package_root=FMT_WS)))
+        (rel,
+         CppAdapter(rescue_fn=_real_rescue(session)).extract_file(rel,
+                                                                  content,
+                                                                  package_root=FMT_WS)))
   return rows
 
 

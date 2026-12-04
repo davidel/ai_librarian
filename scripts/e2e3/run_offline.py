@@ -25,6 +25,7 @@ from ai_librarian.indexer.pipeline import IndexPipeline
 from ai_librarian.llm.transport import FakeLLM
 from ai_librarian.models import PackageRecord
 from ai_librarian.parsing.clang_session import ClangSession
+from ai_librarian.parsing.pool import ParseWorkerPool
 from ai_librarian.storage.sqlite_store import SQLiteIndexStore
 
 CACHE = ".chatty/scratch/e2e3/repos"
@@ -219,11 +220,12 @@ def _score_more(gt, stats, snap, checks):
   checks.append((wc == 0, "websearch_calls_zero", f"{wc}"))
 
 
-def _index_package(store, name, workspace, language, connects):
+def _index_package(store, name, workspace, language, connects, pool=None):
   """Run the pipeline for one package, spying socket connects.
 
   Returns (stats, elapsed). The deps-first invariant requires providers
-  to land in the SAME store before their consumers.
+  to land in the SAME store before their consumers, so indexes stay
+  sequential even in pool mode (the pool amortizes child boot).
   """
   orig = socket.socket.connect
 
@@ -245,7 +247,8 @@ def _index_package(store, name, workspace, language, connects):
                              workspace=workspace,
                              source_lookup_paths=[CACHE],
                              websearch_config=None,
-                             clang_session=ClangSession())
+                             clang_session=ClangSession(),
+                             parse_pool=pool)
     t0 = time.time()
     stats = pipeline.run()
     elapsed = time.time() - t0
@@ -257,6 +260,17 @@ def _index_package(store, name, workspace, language, connects):
 def _run_pipeline(gt, db_path):
   store = SQLiteIndexStore(db_path, embedding_dimension=FakeLLM.FAKE_DIM)
   connects = []
+  # The parse pool is always on: even at size 1 it amortizes the
+  # spawned child's boot across the run's indexes AND across per-file
+  # rescues (a one-shot spawn per rescue re-pays ~1s of boot each time
+  # — measured as a 3.2x warm regression on fmt before this). The
+  # indexes themselves stay sequential — the deps-first invariant
+  # requires providers to land in the SAME store before their
+  # consumers; waves only apply to auto-index, not this rig.
+  pool_size = int(os.environ.get("INDEXER_PARSE_POOL_SIZE", "1"))
+  pool = ParseWorkerPool(
+      size=pool_size,
+      idle_timeout_s=float(os.environ.get("INDEXER_PARSE_IDLE_TIMEOUT_S", "120")))
   try:
     # Providers first (deps-first invariant): a dep's sources live
     # under the shared CACHE (or a pruned BUILD copy), so the
@@ -265,10 +279,13 @@ def _run_pipeline(gt, db_path):
     for dep in gt.get("deps", []):
       spec = PROVIDERS[dep]
       dep_ws = _materialize(dep)
-      _, _ = _index_package(store, dep, dep_ws, spec["language"], connects)
+      _, _ = _index_package(store, dep, dep_ws, spec["language"], connects, pool)
     ws = _fixture_workspace(gt)
-    stats, elapsed = _index_package(store, gt["name"], ws, gt["language"], connects)
+    stats, elapsed = _index_package(store, gt["name"], ws, gt["language"], connects,
+                                    pool)
   finally:
+    if pool is not None:
+      pool.close()
     store.close()
   return stats, elapsed, connects
 

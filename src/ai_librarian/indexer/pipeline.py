@@ -332,8 +332,13 @@ class IndexPipeline:
                clang_session=None,
                max_summary_chars=300,
                max_context_lines=15,
-               parse_idle_timeout_s=120):
+               parse_idle_timeout_s=120,
+               parse_pool=None):
     self._parse_idle_timeout_s = float(parse_idle_timeout_s)
+    #: Optional shared ParseWorkerPool. Concurrency-safe by design:
+    #: each leased child serves one request at a time on its own pipe,
+    #: so concurrent callers (parallel wave threads) never share one.
+    self._parse_pool = parse_pool
     self._store = store
     self._gateway = gateway
     self._package = package
@@ -491,6 +496,61 @@ class IndexPipeline:
     # existing untouched for clang-down environments.
     return reply.outcome
 
+  def _run_parse(self, request):
+    """Run one ParseRequest; pool when wired, else a one-shot child.
+
+    Both paths watch the same idle watchdog: a silent child dies at
+    ``parse_idle_timeout_s`` of no heartbeats regardless of which
+    runner owns it.
+    """
+    if self._parse_pool is not None:
+      return self._parse_pool.run(request)
+    return ParseExecutor(idle_timeout_s=self._parse_idle_timeout_s).run(request)
+
+  def _rescue_parse(self, target, content, package_root=None):
+    """Single-file rescue through the spawned child; ParseResult|None.
+
+    Signature matches the adapters' ``rescue_fn`` hook (the adapter
+    resolves ``target`` to an absolute path; the child re-derives the
+    package-root-relative name via realpath, so either form works).
+    ``None`` (clang down, child crash/hang, or every parse fatal)
+    degrades to the structural result — the adapters' documented
+    fallback contract.
+
+    Symbols are filtered to the target file: the session walk
+    attributes each cursor by its defining ``location.file``, so the
+    outcome also carries the closure's headers — whereas the old
+    per-file wrapper parse over-attributed them to the rescue target.
+    Resolve events from a rescue parse are dropped: the package-level
+    session pass already produced the run's verdict evidence, and the
+    old per-file backend never fed the run's event ledger either.
+    """
+    rel = os.path.relpath(target,
+                          package_root) if package_root else os.path.basename(target)
+    rel = rel.replace(os.sep, "/")
+    request = ParseRequest(package_root=os.path.realpath(package_root or
+                                                         os.path.dirname(target)),
+                           files=[rel],
+                           texts_by_rel={rel: content},
+                           cache_dir=self._session_cache_dir)
+    reply = self._run_parse(request)
+    if reply.failure is not None:
+      return None
+    outcome = reply.outcome
+    symbols = [s for s in outcome.symbols if s.relative_path == rel]
+    if not symbols:
+      return None
+    imports = outcome.imports_by_file.get(rel) or ()
+    return ParseResult(
+        symbols=symbols,
+        module_imports=ModuleImports.build(
+            imports={
+                "cpp_system": [r for r in imports if r.startswith("<")],
+                "cpp_local": [r[1:-1] for r in imports if not r.startswith("<")],
+            }),
+        module_header=None,
+        backend="libclang")
+
   def _parse_stage(self):
     """Parse every dispatchable file; errors skip with a warning.
 
@@ -530,7 +590,7 @@ class IndexPipeline:
               module_header=None,
               backend="clang-session")
         else:
-          adapter = adapter_cls(clang_session=self._clang_session)
+          adapter = adapter_cls(rescue_fn=self._rescue_parse)
           result = adapter.extract_file(rel, source_text, package_root=self._workspace)
       except Exception as error:  # parse failure never kills the run
         parse_errors[rel] = str(error)

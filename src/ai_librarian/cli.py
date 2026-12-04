@@ -20,6 +20,7 @@ same command to repair them. A hard failure beats the deferral exit.
 """
 
 import argparse
+import concurrent.futures
 import json
 import logging
 import os
@@ -40,6 +41,7 @@ from ai_librarian.indexer.source_loader import (
 )
 from ai_librarian.logging_setup import FailureTally, setup_logging
 from ai_librarian.parsing.clang_session import ClangSession
+from ai_librarian.parsing.pool import ParseWorkerPool
 
 _LOG = logging.getLogger("ai_librarian.cli")
 
@@ -81,16 +83,17 @@ def _index_one(target,
                fetch_url_fn=None,
                gateway=None,
                clang_session=None,
+               parse_pool=None,
                defer_missing=False):
   """Acquire, install-spec, pipeline-index one target; returns package.
 
-  ``gateway``, the ``websearch_*`` triple and ``clang_session`` are
-  shared run-level services built once by the caller
-  (``main``/_run_auto_index) and passed down; when omitted, they are
-  constructed here so direct callers (tests) keep working. Rebuilding
-  them per package would re-probe the embedding dimension, reset the
-  rate limiter, drop connection pools — and re-parse the libclang
-  toolchain probe.
+  ``gateway``, the ``websearch_*`` triple, ``clang_session`` and the
+  shared parse worker pool are run-level services built once by the
+  caller (``main``/_run_auto_index) and passed down; when omitted,
+  they are constructed here so direct callers (tests) keep working.
+  Rebuilding them per package would re-probe the embedding dimension,
+  reset the rate limiter, drop connection pools — and re-parse the
+  libclang toolchain probe.
 
   Failure policy: every failure is logged + tallied, never raised.
   ``defer_missing`` (auto-index's discovery passes) logs a
@@ -136,7 +139,8 @@ def _index_one(target,
         max_context_lines=config.max_context_lines,
         max_workers=config.indexer["max_workers"],
         deferred_retry_rounds=config.indexer["deferred_retry_rounds"],
-        parse_idle_timeout_s=config.indexer["parse_idle_timeout_s"])
+        parse_idle_timeout_s=config.indexer["parse_idle_timeout_s"],
+        parse_pool=parse_pool)
     stats = pipeline.run()
     _LOG.info("indexed %s: %s symbols, %s llm calls, %s websearch calls",
               package.package_id, stats.get("symbols",
@@ -249,31 +253,175 @@ def _run_auto_index(args,
   visited = set()
   indexed_ids = set()
   cap = max(1, config.auto_index_max_packages)
-  while queue:
-    if len(indexed_ids) >= cap:
-      _LOG.warning(
-          "auto-index reached auto_index_max_packages=%s; %d target(s) "
-          "remain: %s", cap, len(queue), queue)
-      tally.record("auto-index-capped", f"{len(queue)} remaining: {queue}")
-      break
-    target = queue.pop(0)
-    if target in visited:
-      continue
-    visited.add(target)
-    package = _index_one(target,
-                         config,
-                         store,
-                         tally,
-                         websearch_config,
-                         web_searcher,
-                         fetch_url_fn,
-                         gateway=gateway,
-                         clang_session=clang_session,
-                         defer_missing=True)
+  pool_size = int(config.indexer["parse_pool_size"])
+  # The pool is ALWAYS on: even at size 1 it amortizes the spawned
+  # child's interpreter + libclang boot across packages AND across
+  # per-file rescues, which is what keeps warm runs at the blessed
+  # e2e3 timings (a one-shot spawn per rescue re-pays ~1s of boot every
+  # time — measured as a 3.2x warm regression on fmt before this).
+  pool = ParseWorkerPool(
+      size=pool_size, idle_timeout_s=config.indexer["parse_idle_timeout_s"])
+  try:
+    if pool_size > 1:
+      # Wave mode: each round's whole queue is indexed concurrently,
+      # one pipeline thread per target, leasing the shared pool.
+      # Discovery still happens after the wave joins — the store is
+      # only touched sequentially. A wave is mutually independent with
+      # one documented exception: a consumer named on the initial
+      # command line alongside its provider defers to the retry pass
+      # (same end state, one extra round).
+      while queue:
+        if len(indexed_ids) >= cap:
+          _LOG.warning(
+              "auto-index reached auto_index_max_packages=%s; %d target(s) "
+              "remain: %s", cap, len(queue), queue)
+          tally.record("auto-index-capped", f"{len(queue)} remaining: {queue}")
+          break
+        wave = list(dict.fromkeys(t for t in queue if t not in visited))
+        queue = []
+        if not wave:
+          break
+        keep = max(0, cap - len(indexed_ids))
+        overflow = wave[keep:]
+        wave = wave[:keep]
+        if overflow:
+          _LOG.warning(
+              "auto-index reached auto_index_max_packages=%s; %d target(s) "
+              "remain: %s", cap, len(overflow), overflow)
+          tally.record("auto-index-capped",
+                       f"{len(overflow)} remaining: {overflow}")
+        if not wave:
+          break
+        visited.update(wave)
+        _run_wave(wave,
+                  config,
+                  store,
+                  tally,
+                  websearch_config,
+                  web_searcher,
+                  fetch_url_fn,
+                  gateway=gateway,
+                  clang_session=clang_session,
+                  pool=pool,
+                  size=pool_size,
+                  indexed_ids=indexed_ids,
+                  deferred=deferred,
+                  queue=queue,
+                  visited=visited)
+    else:
+      # Sequential rounds (default): byte-for-byte the pre-pool
+      # behavior, discovery interleaved between single targets; the
+      # pool only amortizes child boot behind the scenes.
+      while queue:
+        if len(indexed_ids) >= cap:
+          _LOG.warning(
+              "auto-index reached auto_index_max_packages=%s; %d target(s) "
+              "remain: %s", cap, len(queue), queue)
+          tally.record("auto-index-capped", f"{len(queue)} remaining: {queue}")
+          break
+        target = queue.pop(0)
+        if target in visited:
+          continue
+        visited.add(target)
+        package = _index_one(target,
+                             config,
+                             store,
+                             tally,
+                             websearch_config,
+                             web_searcher,
+                             fetch_url_fn,
+                             gateway=gateway,
+                             clang_session=clang_session,
+                             parse_pool=pool,
+                             defer_missing=True)
+        if package is None:
+          # A deferred target still reveals its externals: the pipeline
+          # persisted the failed run's import verdicts, so the providers
+          # are discovered now and land before the retry pass.
+          package_id = _package_id_for(target, config)
+          for _raw, dep_target in _discover_externals(config, store, package_id):
+            if dep_target not in visited:
+              queue.append(dep_target)
+          deferred.add(target)
+          continue
+        indexed_ids.add(package.package_id)
+        for _raw, dep_target in _discover_externals(config, store,
+                                                    package.package_id):
+          if dep_target not in visited:
+            queue.append(dep_target)
+    # Retry pass: providers may now make deferred consumers indexable;
+    # here a *final* missing-dependencies failure tallies for real. The
+    # retry is allowed even at the cap: it never indexes a *new*
+    # package, it completes one this run already attempted.
+    for target in sorted(deferred):
+      package = _index_one(target,
+                           config,
+                           store,
+                           tally,
+                           websearch_config,
+                           web_searcher,
+                           fetch_url_fn,
+                           gateway,
+                           clang_session,
+                           parse_pool=pool)
+      if package is not None:
+        indexed_ids.add(package.package_id)
+  finally:
+    pool.close()
+  return indexed_ids
+
+
+def _run_wave(wave,
+              config,
+              store,
+              tally,
+              websearch_config,
+              web_searcher,
+              fetch_url_fn,
+              gateway=None,
+              clang_session=None,
+              pool=None,
+              size=2,
+              indexed_ids=None,
+              deferred=None,
+              queue=None,
+              visited=None):
+  """Index one wave concurrently; post-process bookkeeping in wave order.
+
+  Every target runs ``_index_one`` on its own thread (the pipeline is
+  I/O-bound: LLM summarize calls and websearch), sharing the one parse
+  worker pool for libclang children. Results are collected after the
+  wave joins, in wave order, so the deferral dance and the discovery
+  queue stay deterministic regardless of thread completion order.
+  """
+  wave_results = {}
+  with concurrent.futures.ThreadPoolExecutor(max_workers=size) as executor:
+    futures = {
+        target:
+            executor.submit(_index_one,
+                            target,
+                            config,
+                            store,
+                            tally,
+                            websearch_config,
+                            web_searcher,
+                            fetch_url_fn,
+                            gateway=gateway,
+                            clang_session=clang_session,
+                            parse_pool=pool,
+                            defer_missing=True) for target in wave
+    }
+    for target, future in futures.items():
+      try:
+        wave_results[target] = future.result()
+      except Exception as error:  # noqa: BLE001 — failure policy: tally
+        tally.record("indexing", f"{target}: {error}")
+        wave_results[target] = None
+  for target in wave:
+    package = wave_results[target]
     if package is None:
-      # A deferred target still reveals its externals: the pipeline
-      # persisted the failed run's import verdicts, so the providers
-      # are discovered now and land before the retry pass.
+      # A deferred target still reveals its externals (see the
+      # sequential branch).
       package_id = _package_id_for(target, config)
       for _raw, dep_target in _discover_externals(config, store, package_id):
         if dep_target not in visited:
@@ -284,16 +432,6 @@ def _run_auto_index(args,
     for _raw, dep_target in _discover_externals(config, store, package.package_id):
       if dep_target not in visited:
         queue.append(dep_target)
-  # Retry pass: providers may now make deferred consumers indexable;
-  # here a *final* missing-dependencies failure tallies for real. The
-  # retry is allowed even at the cap: it never indexes a *new*
-  # package, it completes one this run already attempted.
-  for target in sorted(deferred):
-    package = _index_one(target, config, store, tally, websearch_config, web_searcher,
-                         fetch_url_fn, gateway, clang_session)
-    if package is not None:
-      indexed_ids.add(package.package_id)
-  return indexed_ids
 
 
 def _print_search_results(results, as_json):

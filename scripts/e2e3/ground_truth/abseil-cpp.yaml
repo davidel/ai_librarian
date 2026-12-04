@@ -1,0 +1,74 @@
+# Fixture: abseil-cpp
+sha: 255c84dadd029fd8ad25c5efb5933e47beaa00c7
+language: cpp
+workspace: .
+
+# Large real-world C++ fixture: the whole absl/ tree through one
+# covering session parse. Curated on the full cascade (structural
+# parser + libclang rescue for macro-opened namespaces) on abseil-cpp
+# @ 255c84da. Notable shapes:
+#  - absl/base/policy_checks.h / optimization*.h are macro/config-only
+#    shims (zero symbols by design) when the run exposes them.
+#  - Symbol counts dwarf the other fixtures (hundreds of headers); the
+#    single-session extractor is the reason this parses in seconds
+#    instead of the O(files x closure) minutes of the per-file path.
+store:
+  symbols_min: 5000
+  edges_min: 100
+  completion_markers: true
+
+# Platform-conditional sources: abseil ships per-OS dispatch in
+# #if-guarded includes, and the written-spelling scan (honestly) sees
+# spellings from ALL platforms (<zircon/...>, <android/log.h>,
+# <CoreFoundation/...>, <emscripten/...>). Pruned like fmt's optional
+# extras; the header corpus — the fixture's actual stress surface —
+# stays whole. Prune entries are basenames (shutil.ignore_patterns).
+prune:
+  - "*benchmark*"          # the whole bench family (~56 files, offline-only deps)
+  - benchmarks.cc
+  - raw_logging.cc         # <emscripten/console.h>
+  - sysinfo.cc             # <zircon/process.h>
+  - cpu_detect.cc          # <arm/cpu_capabilities_public.h>
+  - globals.cc             # <emscripten/console.h>
+  - randen_detect.cc       # <arm/cpu_capabilities_public.h>
+  - seed_material.cc       # <zircon/syscalls.h>
+  - log_sink_set.cc        # <android/log.h>
+  - test_helpers.cc        # <zircon/syscalls.h>
+  - log_format_test.cc     # <android/api-level.h>
+  - stripping_test.cc      # <mach-o/dyld.h>
+  - time_zone_lookup.cc    # <CoreFoundation/...>, <fuchsia/...>, <zircon/...>
+
+# --- parse health ---
+# Many absl/base headers are preprocessor-only shims: real code, zero
+# symbols (see the warnings the first full run surfaced). Threshold
+# set from the blessed corpus.
+parse_error_threshold: 40
+
+# --- walk ---
+expected_files_present:
+  - absl/strings/str_cat.h
+  - absl/container/flat_hash_map.h
+  - absl/base/macros.h
+  - absl/time/time.h
+  - absl/synchronization/mutex.h
+  - absl/status/status.h
+
+# --- headline symbols (exact store ids) ---
+headline_symbols:
+  - ::absl::Mutex
+  - ::absl::Time
+  - ::absl::Duration
+  - ::absl::Status
+
+# --- import gate ---
+# abseil's own headers are written "absl/..." from the repo root, so
+# they resolve INTERNAL; the C++ std library stays KNOWN.
+import_verdicts:
+  cpp:<absl/strings/str_cat.h>: INTERNAL
+  cpp:<string_view>: KNOWN
+
+# --- graph ---
+anchor_edges: []
+
+# --- store round-trip ---
+dep_tree_hash_stable: true

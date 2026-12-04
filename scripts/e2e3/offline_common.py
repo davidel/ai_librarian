@@ -107,8 +107,9 @@ def store_snapshot(db_path):
     symbols.append(rec)
   for rec in symbols:
     del rec["_key"]
-  edges = [[a, b] for a, b in cur.execute(
-      "SELECT symbol_id, dependency_id FROM symbol_dependencies")]
+  edges = [[
+      a, b
+  ] for a, b in cur.execute("SELECT symbol_id, dependency_id FROM symbol_dependencies")]
   counts = {
       "symbols": cur.execute("SELECT COUNT(*) FROM symbols").fetchone()[0],
       "edges": cur.execute("SELECT COUNT(*) FROM "

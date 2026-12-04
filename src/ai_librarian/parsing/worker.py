@@ -8,6 +8,12 @@ unpicklable by design, and the boundary enforces the c58512a rule) —
 parses and walks the package closure, and sends back a Reply of plain
 data.
 
+``serve_loop`` is the persistent-pool variant (parsing/pool.py): the
+same ``serve`` one request at a time, for as long as the pipe stays
+open. The interpreter (and the libclang shared object it loaded on its
+first request) survives across requests; the session does not — each
+request builds a fresh one, so nothing request-scoped leaks.
+
 Import hygiene is load-bearing under spawn: this module is re-imported
 by every fresh child, so its module-level imports stay small and
 side-effect-free, and libclang loads lazily inside the backend builder
@@ -67,6 +73,26 @@ def _run(request, conn):
       cache_dir=request.cache_dir,
       progress=heartbeat,
   )
+
+
+def serve_loop(conn):
+  """Serve ParseRequests until the pipe closes (persistent pool).
+
+  The loop never exits on request failure: a decoded Reply means the
+  interpreter is healthy, so the pool keeps the child. The parent's
+  EOF sentinel (``None``) or a broken pipe ends the loop; from there
+  the process exits cleanly.
+  """
+  while True:
+    try:
+      request = conn.recv()
+    except (EOFError, OSError, KeyboardInterrupt):
+      return
+    if request is None:  # EOF sentinel from ParseWorkerPool.close
+      return
+    # serve() streams heartbeats and the final Reply on the same pipe;
+    # the Reply is the completion marker — nothing else is sent.
+    serve(request, conn)
 
 
 def _build_backend():
