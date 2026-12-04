@@ -55,6 +55,7 @@ if os.environ.get("AI_E2E3_BLOCK_CLANG"):
 
 sys.path.insert(0, "src")
 
+from ai_librarian.parsing.clang_session import ClangSession  # noqa: E402
 from ai_librarian.parsing.cpp_adapter import CppAdapter  # noqa: E402
 
 
@@ -68,8 +69,13 @@ def _corpus():
 
 def _extract_all():
   rows = []
+  # One session for the whole corpus — same wiring as run_offline.
+  session = ClangSession()
   for rel, content in _corpus():
-    rows.append((rel, CppAdapter().extract_file(rel, content, package_root=FMT_WS)))
+    rows.append(
+        (rel, CppAdapter(clang_session=session).extract_file(rel,
+                                                             content,
+                                                             package_root=FMT_WS)))
   return rows
 
 
@@ -141,8 +147,9 @@ def _check_blocked():
 
 def _check_cascade():
   """Production-route checks (rescue, imports, call evidence)."""
-  from ai_librarian.parsing.clang_ng_backend import extract_with_clang
+  from ai_librarian.parsing.clang_ng_backend import ClangBackend
 
+  backend = ClangBackend()
   checks = []
 
   def ck(ok, label, detail=""):
@@ -174,7 +181,7 @@ def _check_cascade():
   for rel, content in _corpus():
     if rel in CASCADE_ZERO_SYMBOLS:
       continue
-    direct = extract_with_clang(os.path.join(FMT_WS, rel), content, package_root=FMT_WS)
+    direct = backend.parse_file(os.path.join(FMT_WS, rel), content, package_root=FMT_WS)
     if direct.symbols:
       rescued += 1
   ck(rescued >= RESCUED_MIN, "cascade.rescued_files", f"{rescued}")

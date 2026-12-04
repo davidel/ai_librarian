@@ -130,6 +130,12 @@ _TOOLCHAIN_INCLUDE_DIRS = frozenset((
 class CppAdapter(LanguageAdapter):
   """tree-sitter-cpp extractor; see module docstring for semantics.
 
+  The semantic rescue cascade runs through ``self.clang_session`` —
+  the ``ClangSession`` instance the caller constructed and passed
+  down (constructor arg). There is no module-global fallback: without
+  a session, a suspect file silently degrades to its structural
+  result (the documented fallback contract).
+
   The adapter also implements this language's import grammar for every
   downstream stage (see ``base.LanguageAdapter`` for the hook
   contract). C++ import strings are *include directives*, kept in
@@ -185,12 +191,10 @@ class CppAdapter(LanguageAdapter):
     if not self._is_suspect(source_bytes, tree, structural.symbols):
       return structural
     try:
-      from ai_librarian.parsing import clang_ng_backend
-
-      rescued = clang_ng_backend.extract_with_clang(_resolve_file(
-          file_path, package_root),
-                                                    content,
-                                                    package_root=package_root)
+      target = _resolve_file(file_path, package_root)
+      rescued = self.clang_session.backend.parse_file(target,
+                                                      content,
+                                                      package_root=package_root)
       if rescued.symbols:
         return rescued
     except Exception:  # noqa: BLE001 — fallback is the documented contract

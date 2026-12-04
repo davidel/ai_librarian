@@ -24,6 +24,7 @@ from offline_common import offline_gateway, store_snapshot
 from ai_librarian.indexer.pipeline import IndexPipeline
 from ai_librarian.llm.transport import FakeLLM
 from ai_librarian.models import PackageRecord
+from ai_librarian.parsing.clang_session import ClangSession
 from ai_librarian.storage.sqlite_store import SQLiteIndexStore
 
 CACHE = ".chatty/scratch/e2e3/repos"
@@ -243,7 +244,8 @@ def _index_package(store, name, workspace, language, connects):
                              package=package,
                              workspace=workspace,
                              source_lookup_paths=[CACHE],
-                             websearch_config=None)
+                             websearch_config=None,
+                             clang_session=ClangSession())
     t0 = time.time()
     stats = pipeline.run()
     elapsed = time.time() - t0

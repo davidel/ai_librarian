@@ -19,51 +19,231 @@ Design notes:
   * **Determinism**: same content -> same cursor walk -> same symbol
     list. `ClangUnavailable` is cached so repeated routing probes stay
     cheap.
-  * **Single Index instance**: cindex TUs are not thread-safe; the
-    pipeline's worker threads share nothing here, so one module-level
-    Index guarded by a lock is enough (parse is the hot path, and it
-    is serialized under the lock).
+  * **Instance-owned state**: the Index memo, the availability latch
+    and the toolchain prefix live on ``ClangBackend`` instances that
+    callers construct and pass down — no mutable module globals. The
+    native lock stays module-level (a sanctioned lock singleton) so
+    independently constructed backends still serialize inside libclang.
 """
 
 import os
 import re
 import threading
 
-__all__ = ["ClangUnavailable", "extract_with_clang", "shared_index"]
-
-_LIBCLANG_FAILED = False
-# Re-entrant: `_index()` is reached *through* `extract_with_clang`'s
-# critical section (the package-root swap must cover the whole walk).
+# ------------------------------------------------------------------
+# Native-library lock (module-level singleton, sanctioned: "locks are
+# kinda singleton").
+#
+# libclang's C API is not thread-safe: concurrent TU creation or
+# cursor traversal from two threads can crash the interpreter. Every
+# critical section that calls into the native library takes this lock.
+# It is deliberately module-level rather than per-instance: two
+# independently constructed ClangBackend/ClangSession objects would
+# otherwise hold distinct locks and could still race each other inside
+# the shared native library.
+#
+# Re-entrant: ClangSession.parse_package() opens one critical section
+# per batch and reaches the native calls through backend methods that
+# also take the lock.
+# ------------------------------------------------------------------
 _LIBCLANG_LOCK = threading.RLock()
-_INDEX = None
-_PACKAGE_ROOT = "."
+
+
+class ClangBackend:
+  """Owns the libclang index and per-process availability state.
+
+  Instances are constructed by callers (cli.py creates one and passes
+  it down; tests construct their own). All native calls serialize on
+  the module-level ``_LIBCLANG_LOCK`` singleton, so any number of
+  instances may be shared across threads.
+  """
+
+  def __init__(self):
+    self._index = None
+    self._failed = False
+    self._toolchain_prefix = None
+
+  def index(self):
+    """Lazily create the memoized Index; raises ClangUnavailable once.
+
+    After a failure the latch keeps refusing, so every subsequent call
+    fails fast without re-probing the environment (mirrors the old
+    module-global behavior, minus the module global).
+    """
+    if self._index is not None:
+      return self._index
+    if self._failed:
+      raise ClangUnavailable("libclang failed earlier in this process")
+    with _LIBCLANG_LOCK:
+      if self._index is None:
+        try:
+          from clang import cindex
+        except ImportError as exc:
+          self._failed = True
+          raise ClangUnavailable("clang bindings not installed") from exc
+        # One-shot process constraint: the bindings reject a second
+        # ``Config.set_library_file`` (the old module-global memo
+        # enforced this by accident). A second backend instance in the
+        # same process shares the already-configured library instead of
+        # re-configuring it.
+        if not cindex.conf.loaded:
+          try:
+            cindex.Config.set_library_file(_library_path())
+          except Exception as exc:  # pragma: no cover - environment probe
+            self._failed = True
+            raise ClangUnavailable(f"libclang library not found: {exc}") from exc
+        self._index = cindex.Index.create()
+    return self._index
+
+  def toolchain_prefix(self):
+    """Dir of the loaded libclang shared object (realpath).
+
+    The clang binary's own headers (libc++, builtin includes) are
+    loaded from this prefix — e.g.
+    ``.../site-packages/clang/native/libcxx/algorithm`` — so resolution
+    events under it are toolchain evidence without any hand-curated
+    directory list. System dirs (``/usr/include``) are deliberately NOT
+    under it: installable packages (boost etc.) install there and must
+    fall through to the registry ladder like any other external root.
+    """
+    with _LIBCLANG_LOCK:
+      if self._toolchain_prefix is None:
+        self._toolchain_prefix = os.path.dirname(os.path.realpath(_library_path()))
+      return self._toolchain_prefix
+
+  def session_lock(self):
+    """Expose the shared native lock for batch critical sections."""
+    return _LIBCLANG_LOCK
+
+  def parse_tu(self, tu_path, wrapper_name, content, include_root=None):
+    """Build a wrapper-TU for one header; returns the clang TranslationUnit."""
+    from clang import cindex
+
+    wrapper = f'#include "{tu_path}"\n'
+    try:
+      return self.index().parse(
+          wrapper_name,
+          args=[
+              "-std=c++17",
+              f"-I{os.path.dirname(tu_path) or '.'}",
+              # Angle-bracket includes (`<nlohmann/detail/...>`) resolve
+              # against the package root, not the file's own directory;
+              # without this the wrapper TU misses the include chain
+              # that carries the macro definitions opening the
+              # namespaces, and every symbol loses its prefix.
+              f"-I{include_root or os.path.dirname(tu_path) or '.'}",
+          ],
+          unsaved_files=[(wrapper_name, wrapper), (tu_path, content)],
+          # KEEP_GOING: fmt-style headers have recoverable diags; a hard
+          # fatal would abort symbol extraction entirely.
+          # SKIP_FUNCTION_BODIES: speed — bodies are re-walked lazily.
+          options=cindex.TranslationUnit.PARSE_SKIP_FUNCTION_BODIES,
+      )
+    except cindex.TranslationUnitLoadError as exc:
+      raise ClangUnavailable(f"TU load failed for {tu_path}: {exc}") from exc
+
+  def parse_file(self, file_path, content, package_root=None):
+    """Extract symbols from one C++ header via libclang (wrapper TU).
+
+    Args:
+      file_path: Package-root-relative path (or absolute when the
+        caller passes ``package_root``).
+      content: Source text of the header.
+      package_root: Absolute package root for relative-path mapping.
+
+    Returns:
+      ParseResult with ``backend="libclang"``.
+
+    Raises:
+      ClangUnavailable: lib missing, TU fatal, or extraction failure.
+    """
+    real = os.path.realpath(file_path)
+    if not os.path.exists(real):
+      raise ClangUnavailable(f"file vanished: {file_path}")
+    root = os.path.realpath(package_root) if package_root else os.path.dirname(real)
+    with _LIBCLANG_LOCK:
+      tu = self.parse_tu(real, _wrapper_name(real), content, include_root=root)
+      symbols = []
+      self.walk_symbols(tu.cursor, symbols, real, root)
+      imports = _scan_imports(content)
+    return _make_result(symbols, imports)
+
+  def walk_symbols(self, cursor, out, file_path, package_root):
+    """Pre-order extraction: map clang cursors into ExtractedSymbol.
+
+    The pre-order walk carries a ``seen_ids`` map from class cursors to
+    their emitted symbol ids so that `CXX_METHOD` members (kind
+    ``method``) can set the store-mandated ``parent_symbol_id``.
+    """
+    seen_ids = {}
+    for c in cursor.walk_preorder():
+      kind = c.kind.name
+      if kind in SKIP_KINDS:
+        continue
+      mapped = KIND_MAP.get(kind)
+      if mapped is None:
+        continue
+      ckind, _ = mapped
+      # Only symbols defined in the target file (wrapper chain re-includes
+      # stdlib headers; those decls must not be re-extracted per file).
+      loc = c.location.file
+      if loc is None or os.path.realpath(loc.name) != os.path.realpath(file_path):
+        continue
+      # Store contract: paths are package-root-relative.
+      rel = os.path.relpath(loc.name, package_root).replace(os.sep, "/")
+      qname = qualified_name(c)
+      if not c.spelling or not qname:
+        continue
+      # System-library leakage guard: nested members of std templates
+      # (e.g. std::iterator_traits::iterator_category) are attributed to
+      # the instantiating header by clang, so the file filter alone lets
+      # them through. The package's public API never starts with std::.
+      if qname.startswith("std::"):
+        continue
+      parent_ref = c.semantic_parent
+      parent_id = None
+      if ckind == "method":
+        parent_key = (parent_ref.kind.name, str(parent_ref.get_usr()))
+        parent_id = seen_ids.get(parent_key)
+        if parent_id is None:
+          # Parent class was filtered out (e.g. defined in another file in
+          # a multi-header chain): the method cannot anchor without it.
+          continue
+      start = c.extent.start.line + 1
+      end = c.extent.end.line + 1
+      from ai_librarian.models import ExtractedSymbol
+
+      symbol_id = ExtractedSymbol.make_symbol_id("", qname)
+      seen_ids[(kind, str(c.get_usr()))] = symbol_id
+      is_callable = ckind in ("function", "method")
+      body_calls = ()
+      if is_callable and c.is_definition():
+        body_calls = collect_calls(c)
+      out.append(
+          ExtractedSymbol(
+              symbol_id=symbol_id,
+              kind=ckind,
+              qualified_name=qname,
+              signature=c.spelling,
+              relative_path=rel,
+              start_line=start,
+              end_line=end,
+              # Deterministic content hash for clang-sourced symbols: the
+              # USR is the semantic identity (rename-in = new symbol), which
+              # tree-sitter's AST serialization can't provide here.
+              ast_hash=usr_hash(c),
+              docstring="",
+              keywords=(),
+              calls=body_calls,
+              parent_symbol_id=parent_id,
+              # Model contract: has_body=False is only meaningful for
+              # callables (header decls later defined out of line).
+              has_body=(bool(c.is_definition()) if is_callable else True),
+          ))
 
 
 class ClangUnavailable(Exception):
   """libclang can't be used for this file (missing lib, parse fatal)."""
-
-
-def _index():
-  """Lazily create the shared Index; raises ClangUnavailable once."""
-  global _INDEX, _LIBCLANG_FAILED
-  if _INDEX is not None:
-    return _INDEX
-  if _LIBCLANG_FAILED:
-    raise ClangUnavailable("libclang failed earlier in this process")
-  with _LIBCLANG_LOCK:
-    if _INDEX is None:
-      try:
-        from clang import cindex
-      except ImportError as exc:
-        _LIBCLANG_FAILED = True
-        raise ClangUnavailable("clang bindings not installed") from exc
-      try:
-        cindex.Config.set_library_file(_library_path())
-      except Exception as exc:  # pragma: no cover - environment probe
-        _LIBCLANG_FAILED = True
-        raise ClangUnavailable(f"libclang library not found: {exc}") from exc
-      _INDEX = cindex.Index.create()
-  return _INDEX
 
 
 def _library_path():
@@ -78,47 +258,7 @@ def _library_path():
 
 # -- TU parse and cursor walk ------------------------------------------------
 
-
-def shared_index():
-  """The one configured libclang Index (public: session + backend share).
-
-  libclang permits exactly one ``Config.set_library_file`` per process
-  — a second call poisons the already-loaded library — so every
-  consumer must route through this configurator instead of
-  configuring its own Index.
-  """
-  return _index()
-
-
-def _parse(tu_path, wrapper_name, content, include_root=None):
-  """Build a wrapper-TU for one header; returns the clang TranslationUnit."""
-  from clang import cindex
-
-  wrapper = f'#include "{tu_path}"\n'
-  try:
-    return _index().parse(
-        wrapper_name,
-        args=[
-            "-std=c++17",
-            f"-I{os.path.dirname(tu_path) or '.'}",
-            # Angle-bracket includes (`<nlohmann/detail/...>`) resolve
-            # against the package root, not the file's own directory;
-            # without this the wrapper TU misses the include chain
-            # that carries the macro definitions opening the
-            # namespaces, and every symbol loses its prefix.
-            f"-I{include_root or os.path.dirname(tu_path) or '.'}",
-        ],
-        unsaved_files=[(wrapper_name, wrapper), (tu_path, content)],
-        # KEEP_GOING: fmt-style headers have recoverable diags; a hard
-        # fatal would abort symbol extraction entirely.
-        # SKIP_FUNCTION_BODIES: speed — bodies are re-walked lazily.
-        options=cindex.TranslationUnit.PARSE_SKIP_FUNCTION_BODIES,
-    )
-  except cindex.TranslationUnitLoadError as exc:
-    raise ClangUnavailable(f"TU load failed for {tu_path}: {exc}") from exc
-
-
-_KIND_MAP = {
+KIND_MAP = {
     "CLASS_DECL": ("class", True),
     "STRUCT_DECL": ("struct", True),
     "CLASS_TEMPLATE": ("struct", True),
@@ -131,10 +271,10 @@ _KIND_MAP = {
     "TYPE_ALIAS_DECL": ("global", False),
 }
 # Kinds that only qualify parents; never emitted as their own symbol.
-_SKIP_KINDS = {"NAMESPACE", "TRANSLATION_UNIT", "USING_DECL"}
+SKIP_KINDS = {"NAMESPACE", "TRANSLATION_UNIT", "USING_DECL"}
 
 
-def _qualified_name(cursor):
+def qualified_name(cursor):
   """Semantic-parent chain up to the TU, skipping inline namespaces.
 
   The walk stops at TRANSLATION_UNIT: crossing it would prefix the
@@ -170,82 +310,7 @@ def _inline_namespace(cursor):
   return bool(fn(cursor))
 
 
-def _walk(cursor, out, file_path, source_bytes, package_root):
-  """Pre-order extraction: map clang cursors into ExtractedSymbol.
-
-  The pre-order walk carries a ``seen_ids`` map from class cursors to
-  their emitted symbol ids so that `CXX_METHOD` members (kind
-  ``method``) can set the store-mandated ``parent_symbol_id``.
-  """
-  seen_ids = {}
-  for c in cursor.walk_preorder():
-    kind = c.kind.name
-    if kind in _SKIP_KINDS:
-      continue
-    mapped = _KIND_MAP.get(kind)
-    if mapped is None:
-      continue
-    ckind, _ = mapped
-    # Only symbols defined in the target file (wrapper chain re-includes
-    # stdlib headers; those decls must not be re-extracted per file).
-    loc = c.location.file
-    if loc is None or os.path.realpath(loc.name) != os.path.realpath(file_path):
-      continue
-    # Store contract: paths are package-root-relative.
-    rel = os.path.relpath(loc.name, _PACKAGE_ROOT).replace(os.sep, "/")
-    qname = _qualified_name(c)
-    if not c.spelling or not qname:
-      continue
-    # System-library leakage guard: nested members of std templates
-    # (e.g. std::iterator_traits::iterator_category) are attributed to
-    # the instantiating header by clang, so the file filter alone lets
-    # them through. The package's public API never starts with std::.
-    if qname.startswith("std::"):
-      continue
-    parent_ref = c.semantic_parent
-    parent_id = None
-    if ckind == "method":
-      parent_key = (parent_ref.kind.name, str(parent_ref.get_usr()))
-      parent_id = seen_ids.get(parent_key)
-      if parent_id is None:
-        # Parent class was filtered out (e.g. defined in another file in
-        # a multi-header chain): the method cannot anchor without it.
-        continue
-    start = c.extent.start.line + 1
-    end = c.extent.end.line + 1
-    from ai_librarian.models import ExtractedSymbol
-
-    symbol_id = ExtractedSymbol.make_symbol_id("", qname)
-    seen_ids[(kind, str(c.get_usr()))] = symbol_id
-    is_callable = ckind in ("function", "method")
-    body_calls = ()
-    if is_callable and c.is_definition():
-      body_calls = _collect_calls(c)
-    out.append(
-        ExtractedSymbol(
-            symbol_id=symbol_id,
-            kind=ckind,
-            qualified_name=qname,
-            signature=c.spelling,
-            relative_path=rel,
-            start_line=start,
-            end_line=end,
-            # Deterministic content hash for clang-sourced symbols: the
-            # USR is the semantic identity (rename-in = new symbol), which
-            # tree-sitter's AST serialization can't provide here.
-            ast_hash=_usr_hash(c),
-            docstring="",
-            keywords=(),
-            calls=body_calls,
-            parent_symbol_id=parent_id,
-            # Model contract: has_body=False is only meaningful for
-            # callables (header decls later defined out of line).
-            has_body=(bool(c.is_definition()) if is_callable else True),
-        ))
-  del source_bytes, package_root  # reserved for future span refinement
-
-
-def _collect_calls(cursor):
+def collect_calls(cursor):
   """Call sites inside one callable's body, read off the clang AST.
 
   One CallEdge per call expression (the CALL_EXPR family) with the
@@ -281,7 +346,7 @@ def _collect_calls(cursor):
   return tuple(edges)
 
 
-def _usr_hash(cursor):
+def usr_hash(cursor):
   """Deterministic hash over the cursor's USR (semantic identity)."""
   import hashlib
 
@@ -289,40 +354,6 @@ def _usr_hash(cursor):
   if not usr:
     usr = f"{cursor.kind.name}:{cursor.spelling}:{cursor.extent.start.line}"
   return hashlib.sha256(usr.encode("utf-8")).hexdigest()
-
-
-def extract_with_clang(file_path, content, package_root=None):
-  """Extract symbols from one C++ header via libclang (wrapper TU).
-
-  Args:
-    file_path: Package-root-relative path (or absolute when the
-      caller passes ``package_root``).
-    content: Source text of the header.
-    package_root: Absolute package root for relative-path mapping.
-
-  Returns:
-    ParseResult with ``backend="libclang"``.
-
-  Raises:
-    ClangUnavailable: lib missing, TU fatal, or extraction failure.
-  """
-  real = os.path.realpath(file_path)
-  if not os.path.exists(real):
-    raise ClangUnavailable(f"file vanished: {file_path}")
-  root = os.path.realpath(package_root) if package_root else os.path.dirname(real)
-  global _PACKAGE_ROOT
-  with _LIBCLANG_LOCK:
-    prev = _PACKAGE_ROOT
-    _PACKAGE_ROOT = root
-    try:
-      source_bytes = content.encode("utf-8")
-      tu = _parse(real, _wrapper_name(real), content, include_root=root)
-      symbols = []
-      _walk(tu.cursor, symbols, real, source_bytes, root)
-      imports = _scan_imports(content)
-    finally:
-      _PACKAGE_ROOT = prev
-  return _make_result(symbols, imports)
 
 
 def _wrapper_name(real_path):

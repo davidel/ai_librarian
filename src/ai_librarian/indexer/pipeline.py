@@ -78,7 +78,6 @@ from ai_librarian.models import (
 # Importing the adapter modules performs their `register_adapter`
 # side effect; `get_adapter` dispatch stays empty without this.
 from ai_librarian.parsing import (
-    clang_session,
     cpp_adapter,  # noqa: F401
     python_adapter,  # noqa: F401
 )
@@ -88,6 +87,7 @@ from ai_librarian.parsing.base import (
     get_adapter,
     languages,
 )
+from ai_librarian.parsing.clang_ng_backend import ClangUnavailable
 from ai_librarian.parsing.registry import (
     EcosystemClassification,
     KnownEcosystemRegistry,
@@ -321,12 +321,14 @@ class IndexPipeline:
                websearch_config=None,
                web_searcher=None,
                fetch_url_fn=None,
+               clang_session=None,
                max_summary_chars=300,
                max_context_lines=15):
     self._store = store
     self._gateway = gateway
     self._package = package
     self._workspace = workspace
+    self._clang_session = clang_session
     self._max_summary_chars = int(max_summary_chars)
     self._max_context_lines = max(1, int(max_context_lines))
     self._max_workers = max(1, int(max_workers))
@@ -437,15 +439,17 @@ class IndexPipeline:
     ]
     if not cpp_files:
       return None
+    if self._clang_session is None:
+      return None
     workspace = os.path.realpath(self._workspace)
     try:
-      return clang_session.parse_package(
+      return self._clang_session.parse_package(
           workspace,
           files=cpp_files,
           include_records=self._include_records,
           cache_dir=self._session_cache_dir,
       )
-    except clang_session.ClangUnavailable as exc:
+    except ClangUnavailable as exc:
       _LOG.info("clang session unavailable, falling back per-file: %s", exc)
       return None
 
@@ -488,9 +492,8 @@ class IndexPipeline:
               module_header=None,
               backend="clang-session")
         else:
-          result = adapter_cls().extract_file(rel,
-                                              source_text,
-                                              package_root=self._workspace)
+          adapter = adapter_cls(clang_session=self._clang_session)
+          result = adapter.extract_file(rel, source_text, package_root=self._workspace)
       except Exception as error:  # parse failure never kills the run
         parse_errors[rel] = str(error)
         _LOG.warning("parse failed for %s: %s", rel, error)

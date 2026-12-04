@@ -88,11 +88,9 @@ _SHORT_LEVEL_IDS = {
     DEBUG3: "D3",
 }
 
-_LEVELS_REGISTERED = False
-
 
 def _add_levels():
-  """Register the extended levels on the logging module (run once).
+  """Register the extended levels on the logging module.
 
   Mirrors `py_misc_utils.alog`: only `logging.addLevelName` is called —
   that is what makes `record.levelname` and `getLevelName()` spell the
@@ -100,14 +98,11 @@ def _add_levels():
   `logging.Logger` are deliberately NOT injected; call
   `logger.log(DEBUG1, ...)` instead. Registration happens inside
   `setup_logging()` rather than at import so that merely importing this
-  module has no global side effect.
+  module has no global side effect. Idempotent by construction
+  (`addLevelName` overwrites), so no run-once latch is needed.
   """
-  global _LEVELS_REGISTERED
-  if _LEVELS_REGISTERED:
-    return
   for name, level in EXTENDED_LEVELS.items():
     logging.addLevelName(level, name)
-  _LEVELS_REGISTERED = True
 
 
 def _resolve_level(name):

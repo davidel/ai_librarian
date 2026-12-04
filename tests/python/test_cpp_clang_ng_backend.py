@@ -19,11 +19,23 @@ import os
 import pytest
 
 from ai_librarian.parsing.base import ParseResult
-from ai_librarian.parsing.clang_ng_backend import (
-    ClangUnavailable,
-    extract_with_clang,
-)
+from ai_librarian.parsing.clang_ng_backend import ClangUnavailable
+from ai_librarian.parsing.clang_session import ClangSession
 from ai_librarian.parsing.cpp_adapter import CppAdapter
+
+# --- session fixture --------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def clang():
+  """One ClangSession per module, constructed by the test itself."""
+  session = ClangSession()
+  try:
+    session.toolchain_prefix()
+  except ClangUnavailable as exc:
+    pytest.skip(f"libclang unavailable: {exc}")
+  return session
+
 
 # --- fixtures --------------------------------------------------------------
 
@@ -70,14 +82,16 @@ SHIM_HEADER = '#include "simple.h"\n'
 # --- the macro-namespace rescue -------------------------------------------
 
 
-def test_macro_namespace_openers_rescue_with_correct_names(tmp_path):
+def test_macro_namespace_openers_rescue_with_correct_names(clang, tmp_path):
   root = str(tmp_path)
   with open(os.path.join(root, "widget_defs.h"), "w", encoding="utf-8") as fh:
     fh.write(MACRO_DEFS)
   with open(os.path.join(root, "widget.h"), "w", encoding="utf-8") as fh:
     fh.write(MACRO_HEADER)
 
-  result = CppAdapter().extract_file("widget.h", MACRO_HEADER, package_root=root)
+  result = CppAdapter(clang_session=clang).extract_file("widget.h",
+                                                        MACRO_HEADER,
+                                                        package_root=root)
 
   names = {s.qualified_name for s in result.symbols}
   assert result.backend == "libclang"
@@ -89,13 +103,14 @@ def test_macro_namespace_openers_rescue_with_correct_names(tmp_path):
   assert not any("v1::" in n for n in names)
 
 
-def test_structural_parse_is_suspect_but_rescued(tmp_path):
+def test_structural_parse_is_suspect_but_rescued(clang, tmp_path):
   """Zero-symbol structural result on real code must not survive."""
   root = str(tmp_path)
   with open(os.path.join(root, "widget.h"), "w", encoding="utf-8") as fh:
     fh.write(MACRO_HEADER)
 
-  structural, _tree, _bytes = CppAdapter()._extract_structural("widget.h", MACRO_HEADER)
+  adapter = CppAdapter(clang_session=clang)
+  structural, _tree, _bytes = adapter._extract_structural("widget.h", MACRO_HEADER)
   # Partial-loss shape: gadget recovers WITHOUT its namespace; pump
   # (inside the mis-read region) is lost entirely.
   assert [s.qualified_name for s in structural.symbols] == ["gadget", "gadget.beep"]
@@ -104,7 +119,7 @@ def test_structural_parse_is_suspect_but_rescued(tmp_path):
   # when the cross-file macro is visible to the preprocessor).
   with open(os.path.join(root, "widget_defs.h"), "w", encoding="utf-8") as fh:
     fh.write(MACRO_DEFS)
-  result = CppAdapter().extract_file("widget.h", MACRO_HEADER, package_root=root)
+  result = adapter.extract_file("widget.h", MACRO_HEADER, package_root=root)
   assert result.backend == "libclang"
   assert "widget::gadget" in {s.qualified_name for s in result.symbols}
 
@@ -115,19 +130,19 @@ def test_plausible_files_never_route_to_libclang(tmp_path):
   with open(os.path.join(root, "simple.h"), "w", encoding="utf-8") as fh:
     fh.write(PLAIN_HEADER)
 
-  result = CppAdapter().extract_file("simple.h", PLAIN_HEADER)
+  result = CppAdapter(clang_session=clang).extract_file("simple.h", PLAIN_HEADER)
   assert result.backend == "tree_sitter"
   assert [s.qualified_name for s in result.symbols] == ["simple", "simple.do_it"]
 
 
-def test_resolve_backend_tags_route_without_extracting(tmp_path):
+def test_resolve_backend_tags_route_without_extracting(clang, tmp_path):
   root = str(tmp_path)
   with open(os.path.join(root, "widget.h"), "w", encoding="utf-8") as fh:
     fh.write(MACRO_HEADER)
   with open(os.path.join(root, "simple.h"), "w", encoding="utf-8") as fh:
     fh.write(PLAIN_HEADER)
 
-  adapter = CppAdapter()
+  adapter = CppAdapter(clang_session=clang)
   assert adapter.resolve_backend("widget.h", MACRO_HEADER) == "libclang"
   assert adapter.resolve_backend("simple.h", PLAIN_HEADER) == "tree_sitter"
 
@@ -141,7 +156,7 @@ def test_pure_include_shim_stays_unrescued(tmp_path):
   with open(os.path.join(root, "simple.h"), "w", encoding="utf-8") as fh:
     fh.write(PLAIN_HEADER)
 
-  result = CppAdapter().extract_file("shim.h", SHIM_HEADER)
+  result = CppAdapter(clang_session=clang).extract_file("shim.h", SHIM_HEADER)
   assert result.backend == "tree_sitter"
   assert result.symbols == []
 
@@ -156,23 +171,23 @@ def _write_header(root, name, content):
   return path
 
 
-def test_extract_with_clang_paths_and_names(tmp_path):
+def test_parse_file_paths_and_names(clang, tmp_path):
   root = str(tmp_path)
   _write_header(root, "widget_defs.h", MACRO_DEFS)
   path = _write_header(root, "widget.h", MACRO_HEADER)
-  result = extract_with_clang(path, MACRO_HEADER, package_root=root)
+  result = clang.backend.parse_file(path, MACRO_HEADER, package_root=root)
   names = {s.qualified_name for s in result.symbols}
   assert result.backend == "libclang"
   assert "widget::gadget" in names
   assert all(not s.relative_path.startswith("/") for s in result.symbols)
 
 
-def test_extract_with_clang_requires_existing_file(tmp_path):
+def test_parse_file_requires_existing_file(clang, tmp_path):
   with pytest.raises(ClangUnavailable):
-    extract_with_clang(str(tmp_path / "ghost.h"), "int x;\n")
+    clang.backend.parse_file(str(tmp_path / "ghost.h"), "int x;\n")
 
 
-def test_libclang_dedupes_overloads_by_qualified_name(tmp_path):
+def test_libclang_dedupes_overloads_by_qualified_name(clang, tmp_path):
   root = str(tmp_path)
   source = ("#include <string>\n"
             "\n"
@@ -181,7 +196,7 @@ def test_libclang_dedupes_overloads_by_qualified_name(tmp_path):
             "int load(const std::string& key, int fallback);\n"
             "}  // namespace util\n")
   path = _write_header(root, "util.h", source)
-  result = extract_with_clang(path, source, package_root=root)
+  result = clang.backend.parse_file(path, source, package_root=root)
   loads = [
       s.qualified_name
       for s in result.symbols
@@ -192,11 +207,11 @@ def test_libclang_dedupes_overloads_by_qualified_name(tmp_path):
   assert len(loads) == 2, loads
 
 
-def test_libclang_ast_hash_is_usr_based(tmp_path):
+def test_libclang_ast_hash_is_usr_based(clang, tmp_path):
   root = str(tmp_path)
   source = "namespace ns { int counter = 0; }\n"
   path = _write_header(root, "ns.h", source)
-  result = extract_with_clang(path, source, package_root=root)
+  result = clang.backend.parse_file(path, source, package_root=root)
   hashes = {s.qualified_name: s.ast_hash for s in result.symbols}
   # USR-based: stable across runs, distinct across symbols.
   assert len(set(hashes.values())) == len(hashes)
@@ -235,9 +250,13 @@ def test_libclang_imports_match_structural_spelling(tmp_path):
   with open(os.path.join(root, "suspect.h"), "w", encoding="utf-8") as fh:
     fh.write(macro_probe)
 
-  clang = CppAdapter().extract_file("suspect.h", macro_probe, package_root=root)
-  structural = CppAdapter().extract_file("reader.h", source, package_root=root)
-  got = clang.module_imports.to_dict()
+  rescue = CppAdapter(clang_session=clang).extract_file("suspect.h",
+                                                        macro_probe,
+                                                        package_root=root)
+  structural = CppAdapter(clang_session=clang).extract_file("reader.h",
+                                                            source,
+                                                            package_root=root)
+  got = rescue.module_imports.to_dict()
   want = structural.module_imports.to_dict()
   got_imports = got["imports"]
   want_imports = want["imports"]
@@ -247,7 +266,7 @@ def test_libclang_imports_match_structural_spelling(tmp_path):
   assert want_imports["cpp_local"] == got_imports["cpp_local"]
 
 
-def test_libclang_system_include_leakage_guard(tmp_path):
+def test_libclang_system_include_leakage_guard(clang, tmp_path):
   """Nested std members must not leak into the file's own symbols."""
   root = str(tmp_path)
   source = ('#include <string>\n'
@@ -256,7 +275,7 @@ def test_libclang_system_include_leakage_guard(tmp_path):
             'std::string widen(const std::string& s);\n'
             '}  // namespace lib\n')
   path = _write_header(root, "lib.h", source)
-  result = extract_with_clang(path, source, package_root=root)
+  result = clang.backend.parse_file(path, source, package_root=root)
   assert all(not s.qualified_name.startswith("std::") for s in result.symbols)
 
 

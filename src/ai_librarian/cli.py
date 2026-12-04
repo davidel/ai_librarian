@@ -39,6 +39,7 @@ from ai_librarian.indexer.source_loader import (
     load_source,
 )
 from ai_librarian.logging_setup import FailureTally, setup_logging
+from ai_librarian.parsing.clang_session import ClangSession
 
 _LOG = logging.getLogger("ai_librarian.cli")
 
@@ -79,14 +80,17 @@ def _index_one(target,
                web_searcher=None,
                fetch_url_fn=None,
                gateway=None,
+               clang_session=None,
                defer_missing=False):
   """Acquire, install-spec, pipeline-index one target; returns package.
 
-  ``gateway`` and the ``websearch_*`` triple are shared run-level
-  services built once by the caller (``main``/_run_auto_index); when
-  omitted, they are constructed here so direct callers (tests) keep
-  working. Rebuilding them per package would re-probe the embedding
-  dimension, reset the rate limiter, and drop connection pools.
+  ``gateway``, the ``websearch_*`` triple and ``clang_session`` are
+  shared run-level services built once by the caller
+  (``main``/_run_auto_index) and passed down; when omitted, they are
+  constructed here so direct callers (tests) keep working. Rebuilding
+  them per package would re-probe the embedding dimension, reset the
+  rate limiter, drop connection pools — and re-parse the libclang
+  toolchain probe.
 
   Failure policy: every failure is logged + tallied, never raised.
   ``defer_missing`` (auto-index's discovery passes) logs a
@@ -127,6 +131,7 @@ def _index_one(target,
         websearch_config=websearch_config,
         web_searcher=web_searcher,
         fetch_url_fn=fetch_url_fn,
+        clang_session=clang_session or ClangSession(),
         max_summary_chars=config.max_summary_chars,
         max_context_lines=config.max_context_lines,
         max_workers=config.indexer["max_workers"],
@@ -221,7 +226,8 @@ def _run_auto_index(args,
                     websearch_config=None,
                     web_searcher=None,
                     fetch_url_fn=None,
-                    gateway=None):
+                    gateway=None,
+                    clang_session=None):
   """Recursive DAG indexing up to the MAX_PACKAGES cap.
 
   Two-phase rounds: a round indexes every queued target, tolerating
@@ -261,6 +267,7 @@ def _run_auto_index(args,
                          web_searcher,
                          fetch_url_fn,
                          gateway=gateway,
+                         clang_session=clang_session,
                          defer_missing=True)
     if package is None:
       # A deferred target still reveals its externals: the pipeline
@@ -282,7 +289,7 @@ def _run_auto_index(args,
   # package, it completes one this run already attempted.
   for target in sorted(deferred):
     package = _index_one(target, config, store, tally, websearch_config, web_searcher,
-                         fetch_url_fn, gateway)
+                         fetch_url_fn, gateway, clang_session)
     if package is not None:
       indexed_ids.add(package.package_id)
   return indexed_ids
@@ -470,12 +477,16 @@ def main(argv=None):
   tally = FailureTally()
   websearch_config, web_searcher, fetch_url_fn = _websearch_tools(config)
   gateway = _open_gateway(config)
+  # Run-level services are constructed once here and passed down:
+  # one ClangSession (its backend memoizes the libclang Index and
+  # toolchain prefix for the whole process).
+  clang_session = ClangSession()
   try:
     if known.command == "index":
       packages = [
           package
           for package in (_index_one(target, config, store, tally, websearch_config,
-                                     web_searcher, fetch_url_fn, gateway)
+                                     web_searcher, fetch_url_fn, gateway, clang_session)
                           for target in known.targets)
           if package is not None
       ]
@@ -490,7 +501,7 @@ def main(argv=None):
         return 2
     elif known.command == "auto-index":
       indexed_ids = _run_auto_index(known, config, store, tally, websearch_config,
-                                    web_searcher, fetch_url_fn, gateway)
+                                    web_searcher, fetch_url_fn, gateway, clang_session)
       deferred = _count_deferred(store, indexed_ids)
       if deferred and not tally.failures:
         _LOG.warning(
