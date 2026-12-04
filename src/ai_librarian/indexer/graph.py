@@ -128,9 +128,7 @@ class SymbolGraph:
       edges = sorted((caller, callee)
                      for caller, callees in adjacency.items()
                      for callee in callees)
-      frozen = {
-          caller: sorted(callees) for caller, callees in adjacency.items()
-      }
+      frozen = {caller: sorted(callees) for caller, callees in adjacency.items()}
       self._edge_cache = (edges, frozen)
     return self._edge_cache
 

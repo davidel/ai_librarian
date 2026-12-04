@@ -259,8 +259,8 @@ def _run_auto_index(args,
   # per-file rescues, which is what keeps warm runs at the blessed
   # e2e3 timings (a one-shot spawn per rescue re-pays ~1s of boot every
   # time — measured as a 3.2x warm regression on fmt before this).
-  pool = ParseWorkerPool(
-      size=pool_size, idle_timeout_s=config.indexer["parse_idle_timeout_s"])
+  pool = ParseWorkerPool(size=pool_size,
+                         idle_timeout_s=config.indexer["parse_idle_timeout_s"])
   try:
     if pool_size > 1:
       # Wave mode: each round's whole queue is indexed concurrently,
@@ -288,8 +288,7 @@ def _run_auto_index(args,
           _LOG.warning(
               "auto-index reached auto_index_max_packages=%s; %d target(s) "
               "remain: %s", cap, len(overflow), overflow)
-          tally.record("auto-index-capped",
-                       f"{len(overflow)} remaining: {overflow}")
+          tally.record("auto-index-capped", f"{len(overflow)} remaining: {overflow}")
         if not wave:
           break
         visited.update(wave)
@@ -345,8 +344,7 @@ def _run_auto_index(args,
           deferred.add(target)
           continue
         indexed_ids.add(package.package_id)
-        for _raw, dep_target in _discover_externals(config, store,
-                                                    package.package_id):
+        for _raw, dep_target in _discover_externals(config, store, package.package_id):
           if dep_target not in visited:
             queue.append(dep_target)
     # Retry pass: providers may now make deferred consumers indexable;
