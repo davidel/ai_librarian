@@ -1,0 +1,265 @@
+# Adopting `compile_commands.json` as the default flag source
+
+Status: **PROPOSAL — plan under review, nothing implemented yet.**
+
+## 1. Background
+
+`compile_commands.json` is the Clang compilation database: a JSON array
+describing, per translation unit, the exact compiler invocation a real build
+uses:
+
+```json
+[
+  {
+    "directory": "/work/build",
+    "arguments": ["clang++", "-std=c++20", "-I/work/src/include",
+                  "-DHAVE_CONFIG_H=1", "-c", "/work/src/foo.cc"],
+    "file": "/work/src/foo.cc"
+  }
+]
+```
+
+The `command` key (a single shell-quoted string) is a legacy equivalent of
+`arguments`; consumers must accept both.
+
+Every mainstream clang tool (`clangd`, `clang-tidy`, `include-what-you-use`)
+reads this file instead of guessing flags, and build systems generate it for
+free: CMake (`-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`), Meson (writes it into the
+build dir on every setup/reconfigure), Bazel (extractor aspects / `aquery`
+post-processing), and wrapper tools `Bear` or `compiledb` for Makefile-based
+builds.
+
+Our parser today hardcodes its flags in two independent places and guesses
+include roots from the directory layout. This works on the e2e3 fixtures but
+is silently wrong for `src/<pkg>/include` layouts, generated headers, and any
+header gated behind a config macro (`#ifdef HAVE_CONFIG_H`). Those files land
+in the zero-symbol allowlist for *avoidable* reasons. The compilation database
+replaces the guesswork with what the project itself says.
+
+## 2. Current behavior (what we replace)
+
+Flags are built child-side, hardcoded, in two sites that can drift:
+
+| Site | Args today |
+| --- | --- |
+| Session path — `parsing/clang_session.py` (`_parse_wrapper`) | `-x c++ -std=c++17 -I{root} -I{dirname(root)} -ferror-limit=0` + `PARSE_DETAILED_PROCESSING_RECORD` |
+| Rescue path — `parsing/clang_ng_backend.py` (`parse_tu`) | `-std=c++17 -I{tu_dir} -I{include_root}` + `PARSE_SKIP_FUNCTION_BODIES` |
+
+Facts that constrain the design:
+
+- The parent never imports libclang. Flags must cross the spawn boundary as
+  plain strings inside `ParseRequest` (`parsing/proto.py`); the child builds
+  its own backend (`worker._build_backend`).
+- `_cache_key` (`clang_session.py`) hashes only
+  `[realpath(package_root), clang.__version__, covering_plan]`. Flags are NOT
+  part of it. Once flags become data, they MUST be mixed in, or a flag change
+  silently reuses stale ASTs.
+- System include dirs already come from a real driver probe
+  (`clang/gcc -E -v`); they feed `ImportGate` classification only, not parser
+  args. That stays.
+
+## 3. Target behavior: flag-source precedence
+
+Per C/C++ package, the flag source is resolved in this order; the first that
+yields usable entries wins:
+
+1. **Explicit path** — `indexer.compile_commands: /path/to/compile_commands.json`.
+2. **Discovered DB** — searched at `package_root/compile_commands.json`,
+   `package_root/build/compile_commands.json`, then one level up
+   (`dirname(package_root)`), clangd-style. A DB committed in the source
+   checkout is authoritative and cheap: use it.
+3. **Generated DB** — none found, so generate one by invoking the project's
+   own build system (see §4). The user-facing default: `auto`.
+4. **Heuristic flags** — generation impossible or failed, or the DB has no
+   usable entries for this package. Exactly today's behavior, unchanged, with
+   a tally/log record explaining why.
+
+`indexer.compile_commands: off` short-circuits to step 4 unconditionally.
+
+## 4. Generation (the new default path)
+
+Detection is based on trigger files in `package_root`; each backend runs its
+tool into a **scratch build dir outside the indexed tree**:
+`<cache_dir>/compile-db/<package_id>/build/`. We never configure in-source; if
+a project misbehaves and writes into its own tree anyway, that is a known
+limitation (§9).
+
+| Trigger file | Tool | Command sketch | Notes |
+| --- | --- | --- | --- |
+| `CMakeLists.txt` | `cmake` | `cmake -S <root> -B <scratch> -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_BUILD_TYPE=None` | Copy the generated `build/compile_commands.json` out of the scratch dir. Generator must be Makefiles/Ninja (default `Unix Makefiles`). Configure-only, no build step. |
+| `meson.build` | `meson` | `meson setup <scratch>` | Meson writes `compile_commands.json` at the build dir root natively. |
+| `BUILD` / `WORKSPACE`/`MODULE.bazel` | *phase 2* | `bazel aquery` + converter | Deferred; see §10. Falls back to heuristic in phase 1. |
+| `Makefile` (no CMake/Meson) | `bear` or `compiledb` | `bear -- make -k` (or `compiledb make`) | Requires a real build, not a dry run. Only attempted if the tool is on PATH. Without it → heuristic fallback (a raw `make -n` output parser is fragile; not in phase 1). |
+
+Generation rules:
+
+- **Fingerprint cache.** The generated DB is cached under
+  `<cache_dir>/compile-db/<package_id>/` keyed by a fingerprint of the
+  project's build definition (hash of `CMakeLists.txt` / `meson.build` /
+  included `.cmake` / `Makefile` files' content + mtime). Re-indexing a
+  package reconfigures only when the fingerprint changed.
+- **Budgets.** Hard wall-clock timeout (default 180s, configurable) and an
+  output-size cap on tool output. Exceeding either → kill the tool, delete
+  partial output, fall back.
+- **Failure is soft.** Missing tool on PATH, nonzero exit, invalid JSON, empty
+  DB, or zero entries matching our file list → clean up the scratch dir and
+  fall back to heuristic flags. Indexing never hard-fails because of the DB
+  path; every fallback records a tally event
+  (`compile-db-fallback`, with the reason) so the run log says *why* a
+  package got heuristic flags.
+- **Offline rule respected.** Generation runs only local build tools; it never
+  fetches anything. Projects whose configure step genuinely requires network
+  fail configure → fallback. That is honest.
+
+## 5. Consumption
+
+New module `parsing/compile_db.py` (parent-side; pure JSON + subprocess, no
+libclang import) responsible for: locate-or-generate, validate, group,
+deliver.
+
+- **Validation.** Accept entries with `arguments` (list) or `command`
+  (shell-split with `shlex`, POSIX rules). Resolve each `file` against
+  `directory` (absolute path). Skip entries whose file resolves outside
+  `package_root` (system paths from a stale absolute-path DB). Deduplicate
+  per file: first entry wins, matching clangd.
+- **Grouping.** Canonicalize each entry's flag list into a comparable tuple
+  (see filter below) and group files by identical canonical flags. Each group
+  becomes one wrapper-TU batch stream in the session path — files sharing
+  real flags parse together; files needing `-DFOO` never leak defines into
+  files compiled without it. Group count is expected to be small (include
+  dirs vary per target; abseil-scale projects land in the low dozens). A
+  configurable safety cap (default 256) guards against pathological DBs; at
+  the cap, extra groups merge into the largest group and the merge is logged.
+- **Flag filtering.** From each entry we keep the *semantic* flags — `-D`,
+  `-U`, `-I`, `-isystem`, `-iquote`, `-include`, `-std=`, `-target`,
+  `-nostdinc`, `-nostdinc++`, `-nostdinc` variants, `-fno-*` (other than our
+  own), `-m*` ABI selectors — and drop build-only flags: `-c`, `-o...`,
+  `-MF/-MT/-MJ/-MMD/-MP/-MM`, `-g...`, `-O...`, `-Werror` (a warning must
+  never abort our parse), sanitizers, linker flags (`-l`, `-L`, `-Wl,...`,
+  `-shared`, `-static`), and the input/output file names themselves. The
+  exact filter list lives in one function in `compile_db.py` and is unit
+  tested.
+- **Our structural args stay ours.** `-ferror-limit=0`,
+  `PARSE_DETAILED_PROCESSING_RECORD` (session) and
+  `PARSE_SKIP_FUNCTION_BODIES` (rescue) are parse *options*, not entries in
+  the arg list; they are always applied on top. `-x c++` is still forced for
+  umbrella/header chunks; a DB entry's own `-x`/`-std` applies only to files
+  whose entry carries them.
+- **Files with no DB entry.** Headers and `.inc` dispatchers never appear in
+  a DB (only TUs do). They form a *representative group* using the most
+  common canonical flag-set in the package's DB. Rationale: package-wide
+  defines (`-DHAVE_CONFIG_H`) and include dirs are usually uniform, so this
+  fixes config-gated headers without inventing per-header resolution. If the
+  DB is empty of TUs, the representative group is just the heuristic —
+  identical to today.
+- **Rescue path unification.** `parse_tu` looks up the file's group flags
+  from the same DB. Both flag sites (`_parse_wrapper`, `parse_tu`) consume
+  one shared arg-builder; the two hardcode lists go away and cannot drift.
+- **System includes.** DB flags often carry `-isystem /usr/...` etc.; they are
+  honored for parsing. The driver probe is unchanged and continues to feed
+  `ImportGate` classification.
+
+## 6. Wire contract (`ParseRequest`)
+
+Plain-data additions (strings and ints only, per the child-side rule):
+
+- `group_specs: tuple[tuple[str, ...], ...]` — canonical arg list per group.
+- `file_groups: tuple[int, ...]` — parallel to `files`; group index per file.
+- `extra_flags: tuple[str, ...]` — rescue requests carry the single file's
+  group flags.
+
+The parent computes groups; the child applies them. No libclang objects, no
+paths-into-the-child's-filesystem assumptions beyond what `ParseRequest`
+already carries.
+
+## 7. Cache invalidation
+
+`_cache_key` gains two components:
+
+- a schema tag `"cdb-v1"` (invalidates every pre-existing AST cache once, by
+  design — flags semantics changed);
+- a hash of the effective group mapping
+  (`sorted((file, canonical_flags) per file)`), so editing the DB (or
+  regenerating after a build-definition change) re-parses instead of
+  replaying stale ASTs.
+
+Warm runs on unchanged DBs are unaffected. The README e2e3 table must be
+re-blessed after this lands (flags change → real parse behavior changes on
+fixtures that get a DB).
+
+## 8. Config surface
+
+```yaml
+indexer:
+  compile_commands: auto      # auto | off | /path/to/compile_commands.json
+  compile_db_timeout_s: 180   # generation wall-clock budget
+  compile_db_max_groups: 256  # grouping safety cap
+```
+
+Follows the existing `config.py` patterns (env overrides, `overrides_from_specs`,
+`config.example.yaml` update). Default is `auto` — the feature is on by
+default, per review decision; heuristic fallback keeps every current fixture
+working even on machines without build tools.
+
+## 9. Risks and limitations
+
+- **Configure side effects.** `cmake`/`meson setup` execute project code in
+  the scratch build dir; a broken project can fail configure → we fall back.
+  We pass `-B` (out-of-source) but cannot guarantee a project never writes
+  into its own tree.
+- **In-source committed DBs may hold absolute paths** from another machine;
+  entries whose resolved file is outside `package_root` are skipped, and if
+  nothing usable remains we fall back.
+- **Bazel is phase 2** (aquery converter is genuinely more work).
+- **Mixed C/C++ packages.** Phase 1 keeps forcing `-x c++`; DB entries for
+  `.c` TUs are honored for defines/includes but the language is still forced
+  to C++ (our walk's kind map is C++-oriented). Pure-C accuracy is an honest
+  gap, listed, not hidden.
+- **`.inc` dispatchers and preprocessor shims** stay zero-symbol under real
+  flags too; the abseil `allowed_zero_symbols` list does not automatically
+  shrink — only entries that were zero *because of missing defines/includes*
+  may go green. GT is re-blessed from measured runs, not aspirationally.
+- **Large DBs.** Abseil-scale (~1000 TUs) is a few MB of JSON; parse cost is
+  trivial. The group cap handles pathological per-file flag explosions.
+
+## 10. Rollout
+
+- **Phase 1 (this change):** `compile_db.py` (locate/generate cmake+meson,
+  Bear/compiledb for Makefiles, validate, group, filter), `ParseRequest`
+  extension, unified arg-builder consumed by both flag sites, cache-key
+  extension, config knobs, fallback + tally events, tests, GT re-bless.
+- **Phase 2 (deferred):** Bazel `aquery` converter; optional
+  `compile_flags.txt` consumption (clangd's single-flag-list convention);
+  possible built-in `make -n` output parser to lift the Bear dependency;
+  C-language accuracy.
+
+## 11. Testing plan
+
+- `tests/python/test_compile_db.py`: hand-written DBs (both `arguments` and
+  `command` forms), path resolution, flag filter, grouping (two files, two
+  define-sets → two groups, no cross-leak), representative group for
+  header-only packages, fallback on invalid JSON / missing tool / no
+  matching entries.
+- Public-API parse test: a mini package whose header exposes a symbol under
+  `#ifdef FEATURE`; assert the symbol appears with the DB and not with
+  heuristic flags — proving defines actually reach libclang through the
+  public session entry (no `_`-poking).
+- Cache behavior: changing the DB changes the effective flags hash → next run
+  re-parses (observable through public parse output), unchanged DB replays
+  warm.
+- Generation: tiny real CMake and Meson fixture projects, `skipif` no
+  `cmake`/`meson` on PATH (same pattern as the existing libclang skips).
+- `ParseRequest` contract: fields are plain strings/ints; survives deep-copy.
+- e2e3: one fixture exercised through the generated-DB path end to end, plus
+  the usual cold/warm sweep and GT re-bless.
+
+## 12. Open questions (from review)
+
+1. Scratch dir location — `<cache_dir>/compile-db/<package_id>/` (outside the
+   indexed tree) as proposed, or inside `package_root` like many tools do?
+2. Default timeout 180s and group cap 256 — sensible?
+3. Phase-1 fixture for the end-to-end generated-DB path: `fmt` (CMake, real
+   targets) or `pybind11` (CMake) — preference?
+4. Should discovered (committed) DBs be preferred over generating a fresh one,
+   as proposed in §3? (Cheap and authoritative, but a stale committed DB can
+   diverge from a freshly generated one.)
