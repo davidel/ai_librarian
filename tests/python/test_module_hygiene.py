@@ -113,8 +113,7 @@ def test_no_global_statements():
       if isinstance(node, ast.Global):
         offenders.append(f"{path.name}:{node.lineno} "
                          f"global {', '.join(node.names)}")
-  assert not offenders, "module state rebound via global:\n" + "\n".join(
-      offenders)
+  assert not offenders, "module state rebound via global:\n" + "\n".join(offenders)
 
 
 def test_module_level_mutable_names_are_uppercase():

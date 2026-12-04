@@ -117,11 +117,9 @@ def test_umbrella_candidates_namesake_when_graph_silent(tmp_path):
   # Include graph silent (no file references package siblings): the
   # package-namesake root header (stem == the package directory name)
   # leads the covering plan.
-  _write(tmp_path / "pybind11", "pybind11.h",
-         "int pybind11_fn() { return 1; }\n")
+  _write(tmp_path / "pybind11", "pybind11.h", "int pybind11_fn() { return 1; }\n")
   _write(tmp_path / "pybind11", "lonely.h", "#include <vector>\n")
-  plan = umbrella_candidates(str(tmp_path / "pybind11"),
-                             ["pybind11.h", "lonely.h"])
+  plan = umbrella_candidates(str(tmp_path / "pybind11"), ["pybind11.h", "lonely.h"])
   assert plan[0] == "pybind11.h"
 
 
@@ -132,8 +130,8 @@ def test_umbrella_candidates_includers_outrank_popular_target(tmp_path):
   _write(tmp_path, "pybind11.h", "int pybind11_fn() { return 1; }\n")
   _write(tmp_path, "detail/easy.h", '#include "pybind11.h"\n')
   _write(tmp_path, "detail/init.h", '#include "pybind11.h"\n')
-  plan = umbrella_candidates(
-      str(tmp_path), ["pybind11.h", "detail/easy.h", "detail/init.h"])
+  plan = umbrella_candidates(str(tmp_path),
+                             ["pybind11.h", "detail/easy.h", "detail/init.h"])
   assert set(plan[:2]) == {"detail/easy.h", "detail/init.h"}
   assert plan[2] == "pybind11.h"
 
