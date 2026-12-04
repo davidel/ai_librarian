@@ -331,14 +331,31 @@ KIND_MAP = {
     "CLASS_TEMPLATE": ("struct", True),
     "FUNCTION_DECL": ("function", True),
     "CXX_METHOD": ("method", True),
+    # Out-of-line ctor/dtor definitions (``X::~X() {}`` in a .cc) are
+    # separate cursor kinds; without them every destructor/constructor
+    # vanished from the walk and header-declared classes lost their
+    # special members to whatever header spelled them first.
+    "CONSTRUCTOR": ("method", True),
+    "DESTRUCTOR": ("method", True),
     "FUNCTION_TEMPLATE": ("function", True),
     "VAR_DECL": ("global", False),
     "TYPEDEF_DECL": ("global", False),
     "NAMESPACE_ALIAS": ("global", False),
     "TYPE_ALIAS_DECL": ("global", False),
+    # Named enums land as "global" like typedefs (no dedicated symbol
+    # kind); the empty-spelling guard drops anonymous ``enum { ... }``.
+    # Enumerators (ENUM_CONSTANT_DECL) stay unemitted on purpose —
+    # per-constant rows would flood the store with low-value noise.
+    "ENUM_DECL": ("global", True),
+    # ``using std::any;`` style using-declarations introduce a name and
+    # carry a symbol. Using-*directives* (``using namespace std;``) are
+    # a different cursor kind (USING_DIRECTIVE) and stay unmapped.
+    "USING_DECLARATION": ("global", False),
 }
 # Kinds that only qualify parents; never emitted as their own symbol.
-SKIP_KINDS = {"NAMESPACE", "TRANSLATION_UNIT", "USING_DECL"}
+# (No "USING_DECL": libclang has no such cursor kind — using-declarations
+# are USING_DECLARATION and mapped above; directives are USING_DIRECTIVE.)
+SKIP_KINDS = {"NAMESPACE", "TRANSLATION_UNIT"}
 
 
 def qualified_name(cursor):

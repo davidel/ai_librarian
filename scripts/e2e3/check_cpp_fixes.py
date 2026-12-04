@@ -34,11 +34,15 @@ FMT_WS = os.path.join(CACHE, "fmt", "include", "fmt")
 
 # Pre-cascade known-limits baseline on fmt @ 50ba042c (macro-openers and
 # extern "C" under preproc conditionals leave tree-sitter ERROR or no
-# discovery targets; base.h is a pure include shim).
+# discovery targets; base.h is a pure include shim). Counts re-blessed
+# for the walker fixes: ENUM_DECL/CONSTRUCTOR/DESTRUCTOR/USING_DECLARATION
+# now emit, and the definition-preferring fold re-attributes shared ids
+# (totals shift on both routes; blocked route only via the shared walk
+# tables it stubs through).
 BLOCKED_ZERO_SYMBOLS = {"args.h", "base.h", "color.h", "fmt-c.h", "format.h"}
 BLOCKED_TOTAL = 891
 CASCADE_ZERO_SYMBOLS = {"base.h"}
-CASCADE_TOTAL = 2111
+CASCADE_TOTAL = 2345
 RESCUED_MIN = 13
 CALL_EVIDENCE_MIN = 300
 FMT_PREFIX_MIN = 0.90

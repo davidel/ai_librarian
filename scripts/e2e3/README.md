@@ -42,21 +42,23 @@ deliberately NOT declared in `pyproject.toml`:
 Everything else (pyyaml, pytest, the editable install) is already part
 of the environment used to develop the project.
 
-## Blessed baselines (2026-12-03, local main)
+## Blessed baselines (2026-12-04, walker-fix commit)
 
-Numbers below are frozen from verified `--fresh` (cold) runs on the
-commits that landed the corresponding parsing changes; warm-run
-timings are indicative and hardware-dependent.
+Numbers below are frozen from verified `--fresh` (cold) runs — index
+store AND clang-session AST cache both dropped — on the commit that
+landed the walker fixes (enum/ctor/dtor emission, definition-preferring
+attribution). Warm-run timings are indicative and hardware-dependent.
 
 | Fixture       | Checks | Symbols | Edges | Cold run (`--fresh`) | Warm run | sha       |
 |---------------|--------|---------|-------|---------------------|----------|-----------|
-| attrs         | 47/47  | —       | 100   | 7.8s                | ~1.6s    | cfc9a33b8 |
-| fmt           | 40/40  | 2111    | 122   | 66.8s               | ~14.7s   | 50ba042c2 |
-| nlohmann-json | 28/28  | 984     | 9     | 47.1s               | ~22.5s   | 9cca280a4 |
-| requests      | 35/35  | 1000    | 304   | 11.6s               | ~3.0s    | 021dc729f |
-| httpx         | 36/36  | 412     | 26    | 30.6s               | ~14.3s   | 26d48e067 |
-| pydantic      | 41/41  | 1622    | 118   | ~93s                | ~54.5s   | 63bb6f491 |
-| pybind11      | 37/37  | 1795    | 37    | 76.8s               | ~30.9s   | a2e59f0e7 |
+| attrs         | 47/47  | 250     | 100   | 0.2s                | 0.1s     | cfc9a33b8 |
+| fmt           | 40/40  | 3464    | 1081  | 7.0s                | 3.0s     | 50ba042c2 |
+| nlohmann-json | 28/28  | 2003    | 820   | 4.4s                | 2.0s     | 9cca280a4 |
+| requests      | 35/35  | 1000    | 304   | 0.3s                | 0.1s     | 021dc729f |
+| httpx         | 36/36  | 2459    | 662   | 0.7s                | 0.2s     | 26d48e067 |
+| pydantic      | 41/41  | 909     | 271   | 0.8s                | 0.2s     | 63bb6f491 |
+| pybind11      | 36/36  | 2612    | 366   | 9.4s                | 5.5s     | a2e59f0e7 |
+| abseil-cpp    | 18/18  | 32323   | 5568  | 208.1s              | 77.3s    | 255c84dad |
 
 Notes:
 
@@ -64,10 +66,14 @@ Notes:
   pure Python and stable across commits, and its ground truth pins the
   per-file minima that matter. Freeze them in the table only when the
   attrs ground truth starts asserting a total.
-- fmt cold vs warm: 2111 symbols, 122 unique edges both times, and the
+- fmt cold vs warm: 3464 symbols / 1081 edges both ways, and the
   store-level `dep_tree_hash` is bit-identical across the runs
-  (34132626…94019fe), so the pipeline is deterministic and idempotent.
-  On the warm run 2099 of 2111 symbols were skipped as fresh.
+  (6e5b58a2…5cff7c9), so the pipeline is deterministic and idempotent.
+  The abseil fixture adds the load-bearing case for the session fold:
+  its definition-preference keys are persisted as a cache side file and
+  replayed on warm runs (never re-derived from re-opened ASTs, where
+  lazy body deserialization can flip is_definition()), so cold and
+  warm dep_tree_hash match bit-for-bit there too (d076b439…efec34d6a7).
 - nlohmann-json exercises the cascade on a second macro-namespace
   shape (`NLOHMANN_JSON_NAMESPACE_BEGIN` = namespace + inline version
   namespace). Its structural parse does not total-loss, so rescue

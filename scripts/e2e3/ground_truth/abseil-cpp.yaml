@@ -7,8 +7,25 @@ workspace: .
 # covering session parse. Curated on the full cascade (structural
 # parser + libclang rescue for macro-opened namespaces) on abseil-cpp
 # @ 255c84da. Notable shapes:
-#  - absl/base/policy_checks.h / optimization*.h are macro/config-only
+#  - absl/base/policy_checks.h / optimization.h are macro/config-only
 #    shims (zero symbols by design) when the run exposes them.
+#  - symbolize.cc / stacktrace.cc are 44-line .inc dispatchers: every
+#    body they carry lives in platform-conditional .inc includes
+#    (ABSL_INTERNAL_HAVE_ELF_SYMBOLIZE and friends are build-system
+#    macros, undefined under flag-less session parses), so the TU
+#    yields zero symbols on this platform matrix — explained, not a
+#    bug. crc32_x86_arm_combined_simd.h / crc_memcpy_x86_arm_combined.cc
+#    are guarded by baseline-x86-64-undefined SIMD macros; win32_waiter
+#    by _WIN32.
+#  - The walker emits enums (ENUM_DECL), constructors and destructors
+#    (CONSTRUCTOR/DESTRUCTOR), and class-scope USING_DECLARATIONs, and
+#    re-attributes friend/forward-declaration rows to the defining row
+#    (_fold_definitions): ::absl::Mutex carries mutex.h (its real
+#    definition), not the friend decl in per_thread_sem.h.
+#  - Namespace-scope using-decls (`using std::any;`) produce no cursor
+#    on this toolchain's libclang (class-scope usings do emit); the
+#    structural parser treats all usings as verbatim evidence by
+#    design, so those files keep only the <any> closure symbols.
 #  - Symbol counts dwarf the other fixtures (hundreds of headers); the
 #    single-session extractor is the reason this parses in seconds
 #    instead of the O(files x closure) minutes of the per-file path.
@@ -39,10 +56,50 @@ prune:
   - time_zone_lookup.cc    # <CoreFoundation/...>, <fuchsia/...>, <zircon/...>
 
 # --- parse health ---
-# Many absl/base headers are preprocessor-only shims: real code, zero
-# symbols (see the warnings the first full run surfaced). Threshold
-# set from the blessed corpus.
-parse_error_threshold: 40
+# parse_error_threshold=31 covers exactly the allowlist below: every
+# zero-symbol file is named in `allowed_zero_symbols` (fmt's rig
+# convention: the allowlist enumerates WHICH files may parse empty,
+# the threshold tolerates HOW MANY). All 31 were verified one by one
+# on this toolchain: preprocessor shims
+# (config/options/policy_checks/optimization/port/nullability...),
+# platform-conditional stubs (win32_waiter by _WIN32; crc SIMD by
+# baseline-x86-64-undefined macros; tsan/scheduling/stacktrace by
+# feature macros), .inc dispatchers (symbolize.cc), TU-includes whose
+# only symbols attribute to their defining headers (the log/ headers;
+# vlog_is_on.h), and never-included publish-only headers.
+parse_error_threshold: 31
+allowed_zero_symbols:
+  - absl/base/config.h
+  - absl/base/internal/dynamic_annotations.h
+  - absl/base/internal/exception_testing.h
+  - absl/base/internal/per_thread_tls.h
+  - absl/base/internal/pretty_function.h
+  - absl/base/internal/tsan_mutex_interface.h
+  - absl/base/internal/unscaledcycleclock_config.h
+  - absl/base/nullability.h
+  - absl/base/optimization.h
+  - absl/base/options.h
+  - absl/base/policy_checks.h
+  - absl/base/port.h
+  - absl/crc/internal/crc32_x86_arm_combined_simd.h
+  - absl/crc/internal/crc_memcpy_x86_arm_combined.cc
+  - absl/debugging/internal/stacktrace_config.h
+  - absl/debugging/symbolize.cc
+  - absl/flags/config.h
+  - absl/log/absl_check.h
+  - absl/log/absl_log.h
+  - absl/log/absl_vlog_is_on.h
+  - absl/log/check.h
+  - absl/log/flags.h
+  - absl/log/internal/check_impl.h
+  - absl/log/internal/log_impl.h
+  - absl/log/internal/strip.h
+  - absl/log/log.h
+  - absl/log/vlog_is_on.h
+  - absl/random/internal/platform.h
+  - absl/synchronization/internal/win32_waiter.cc
+  - absl/synchronization/internal/win32_waiter.h
+  - ci/absl_alternate_options.h
 
 # --- walk ---
 expected_files_present:
@@ -62,9 +119,11 @@ headline_symbols:
 
 # --- import gate ---
 # abseil's own headers are written "absl/..." from the repo root, so
-# they resolve INTERNAL; the C++ std library stays KNOWN.
+# they resolve INTERNAL; the C++ std library stays KNOWN. Keys are the
+# written spelling (quotes stripped) — the same form as fmt's
+# quoted-include keys — not the angle-bracket lane form.
 import_verdicts:
-  cpp:<absl/strings/str_cat.h>: INTERNAL
+  cpp:absl/strings/str_cat.h: INTERNAL
   cpp:<string_view>: KNOWN
 
 # --- graph ---

@@ -112,7 +112,9 @@ def test_parse_package_cache_dir_survives_a_reload_and_leaves_no_tmp_files(
                           name.startswith(".events-") or name.startswith(".wrapper-"))
   assert leftover_names == []
   # The cache layout is one subdirectory per plan key; artifacts are
-  # the events marker, the per-batch ASTs, and the persisted wrappers.
+  # the events marker, the definition-preference keys side file
+  # (replayed, never re-derived on reload), the per-batch ASTs, and
+  # the persisted wrappers.
   plan_keys = os.listdir(cache_dir)
   assert len(plan_keys) == 1
   artifact_names = set(os.listdir(os.path.join(cache_dir, plan_keys[0])))
@@ -123,7 +125,7 @@ def test_parse_package_cache_dir_survives_a_reload_and_leaves_no_tmp_files(
   wrappers = {
       name for name in artifact_names if name.startswith("__ai_librarian_session_")
   }
-  assert artifact_names == {"events"} | batches | wrappers
+  assert artifact_names == {"events", "def_keys"} | batches | wrappers
   assert len(batches) == first.tus_parsed
   assert os.path.exists(os.path.join(cache_dir, plan_keys[0], "events"))
   assert os.path.exists(

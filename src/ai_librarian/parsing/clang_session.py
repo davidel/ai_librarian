@@ -123,6 +123,11 @@ class ClangSession:
   def _reload_cached(self, ast_dir, symbols, events, package_root):
     """Reload a full prior session: per-batch ASTs + events side file.
 
+    Symbols and resolve events reload from the ASTs / events file;
+    definition-preference keys do NOT: they are replayed from the
+    ``def_keys`` side file by the caller, because is_definition() on a
+    lazily deserialized AST can disagree with the original parse.
+
     Returns False when any batch AST is missing — the events side file
     is only trusted when the whole plan's ASTs are present (a crash
     between the two writes falls through to a fresh parse).
@@ -239,12 +244,16 @@ class ClangSession:
       os.makedirs(ast_dir, exist_ok=True)
     work_dir = tempfile.mkdtemp(prefix="ailib-session-")
     events_path = os.path.join(ast_dir or work_dir, "events")
+    def_keys_path = os.path.join(ast_dir or work_dir, "def_keys")
     try:
       symbols, events = [], []
       covered = set()
       seen_events = set()
       tus_parsed = 0
-      if ast_dir and os.path.exists(events_path):
+      # (symbol_id, file, span) of walked definition rows — the
+      # definition-preference signal for _fold_definitions.
+      def_keys = set()
+      if ast_dir and os.path.exists(events_path) and os.path.exists(def_keys_path):
         # Reload path: the persisted events side file already carries
         # the full extraction of the SAME covering plan; symbols reload
         # from the per-batch ASTs. When the ASTs are missing or stale
@@ -252,8 +261,13 @@ class ClangSession:
         # full parse. Written spellings are re-derived above, so the
         # reload outcome is complete without touching the ASTs.
         if self._reload_cached(ast_dir, symbols, events, root):
+          # def_keys are replayed from the side file, NOT re-derived
+          # from the saved ASTs: libclang deserializes function bodies
+          # lazily, so is_definition() on a re-opened AST can differ
+          # from the full parse (abseil warm/cold dep_tree_hash drift).
+          def_keys.update(_read_def_keys(def_keys_path))
           return ParseOutcome(
-              symbols=_dedup(symbols),
+              symbols=_fold_definitions(_dedup(symbols), def_keys),
               resolve_events=events,
               imports_by_file={
                   rel: sorted(spells) for rel, spells in imports_by_file.items()
@@ -314,7 +328,7 @@ class ClangSession:
           continue  # wrapper TU never loaded: try the next batch
         seen_ids = {}
         before = len(symbols)
-        walk_symbols(tu.cursor, symbols, seen_ids, root)
+        walk_symbols(tu.cursor, symbols, seen_ids, root, def_keys)
         for symbol in symbols[before:]:
           covered.add(symbol.relative_path)
         # Directive scans need the includer's text — including files
@@ -348,9 +362,10 @@ class ClangSession:
       if ast_dir:
         try:
           _write_events(events_path, events)
+          _write_def_keys(def_keys_path, def_keys)
         except Exception:  # pragma: no cover - cache is best-effort
           pass
-      return ParseOutcome(symbols=_dedup(symbols),
+      return ParseOutcome(symbols=_fold_definitions(_dedup(symbols), def_keys),
                           resolve_events=events,
                           imports_by_file={
                               rel: sorted(set_) for rel, set_ in imports_by_file.items()
@@ -468,7 +483,7 @@ def umbrella_candidates(package_root, files, texts_by_rel=None):
   return candidates
 
 
-def walk_symbols(cursor, out, seen_ids, package_root):
+def walk_symbols(cursor, out, seen_ids, package_root, def_keys=None):
   """Pre-order extraction with multi-file attribution.
 
   Backend-walk semantics: the same ``_KIND_MAP`` / ``_SKIP_KINDS`` /
@@ -477,19 +492,24 @@ def walk_symbols(cursor, out, seen_ids, package_root):
   attribution to the *defining* file, mapped package-root-relative.
   Cursors outside the package root contribute no symbols — the same
   exclusion the backend's file filter applied.
+
+  ``def_keys`` (optional) collects ``(symbol_id, rel, start)`` for
+  cursor rows backed by a real definition — the fold signal that lets
+  ``_dedup`` attribute a shared symbol to its defining file instead of
+  the lexically-first declaration.
   """
   # Explicit stack, not ``walk_preorder``: package closures nest
   # template instantiations deep enough to overflow Python's recursion
-  # limit through nested generators — and the failed ctypes visitor
-  # callback silently drops the subtree it was visiting.
+  # limit through fresh closures — the failed ctypes visitor callback
+  # silently drops the subtree it was visiting.
   stack = [cursor]
   while stack:
     c = stack.pop()
-    _walk_one(c, out, seen_ids, package_root)
+    _walk_one(c, out, seen_ids, package_root, def_keys)
     stack.extend(reversed(list(c.get_children())))
 
 
-def _walk_one(c, out, seen_ids, package_root):
+def _walk_one(c, out, seen_ids, package_root, def_keys=None):
   """Map one cursor into ExtractedSymbol (backend-walk semantics)."""
   from ai_librarian.models import ExtractedSymbol
 
@@ -513,6 +533,14 @@ def _walk_one(c, out, seen_ids, package_root):
   # std templates are attributed to the instantiating header.
   if qname.startswith("std::"):
     return
+  # Definition-preference signal for the USR fold in _fold_defs: a
+  # friend/forward declaration spells the same qualified name (same
+  # symbol_id) as the definition, and without the fold the
+  # lexically-first file wins attribution while the real definition
+  # gets suffixed #2/#3 by the overload disambiguator. The walk keeps
+  # function bodies, so is_definition() is exact here — unlike the
+  # per-file backend, which strips bodies at parse time.
+  is_def = bool(c.is_definition())
   parent_ref = c.semantic_parent
   parent_id = None
   if ckind == "method":
@@ -525,6 +553,8 @@ def _walk_one(c, out, seen_ids, package_root):
   symbol_id = ExtractedSymbol.make_symbol_id("", qname)
   seen_ids[(kind, str(c.get_usr()))] = symbol_id
   is_callable = ckind in ("function", "method")
+  if is_def and def_keys is not None:
+    def_keys.add((symbol_id, rel, start))
   body_calls = ()
   if is_callable and c.is_definition():
     body_calls = collect_calls(c)
@@ -716,7 +746,7 @@ def _dedup(symbols):
   """Collapse the same cursor seen through several wrapper closures.
 
   Records are identical per (symbol_id, file, span); a later parse may
-  upgrade a declaration to a definition, so prefer ``has_body``.
+  upgrade a declaration row to a definition row, so prefer ``has_body``.
   Deterministic output order: (relative_path, symbol_id, start_line).
   """
   best = {}
@@ -727,6 +757,44 @@ def _dedup(symbols):
       best[key] = symbol
   return sorted(best.values(),
                 key=lambda s: (s.relative_path, s.symbol_id, s.start_line))
+
+
+def _fold_definitions(symbols, def_keys):
+  """Re-attribute shared ids to their defining row.
+
+  Friend/forward declarations spell the same qualified name as the
+  definition — same symbol_id, same USR hash, different row — and
+  disambiguate_overloads would then hand the bare id to the
+  lexically-first file (abseil: the ``friend class absl::Mutex`` in
+  per_thread_sem.h beat mutex.h's real definition). The walk flagged
+  the defining rows in ``def_keys``; rows are grouped by
+  (symbol_id, ast_hash) so genuinely distinct overloads (different
+  USRs) stay separate and keep their overload numbering.
+
+  Rows of a group win in this order: walked definition (def_keys),
+  ``has_body``, then lexically-first. Deterministic output order:
+  (relative_path, symbol_id, start_line).
+  """
+  if not def_keys:
+    return symbols
+  def_rows = set(def_keys)
+  groups = {}
+  for symbol in symbols:
+    groups.setdefault((symbol.symbol_id, symbol.ast_hash), []).append(symbol)
+  out = []
+  for rows in groups.values():
+    if len(rows) == 1:
+      out.append(rows[0])
+      continue
+    ordered = sorted(rows,
+                     key=lambda s: (
+                         (s.symbol_id, s.relative_path, s.start_line) not in def_rows,
+                         not s.has_body,
+                         s.relative_path,
+                         s.start_line,
+                     ))
+    out.append(ordered[0])
+  return sorted(out, key=lambda s: (s.relative_path, s.symbol_id, s.start_line))
 
 
 def _read_events(events_path):
@@ -783,3 +851,26 @@ def _write_events(events_path, events):
       event.resolved_path or "",
   ]) + "\n" for event in events)
   _write_atomic(events_path, payload, prefix=".events-")
+
+
+def _read_def_keys(def_keys_path):
+  """Read persisted definition-preference keys (see _write_def_keys)."""
+  keys = set()
+  with open(def_keys_path, encoding="utf-8") as handle:
+    for line in handle:
+      symbol_id, rel, span = line.rstrip("\n").split("\t")
+      keys.add((symbol_id, rel, int(span)))
+  return keys
+
+
+def _write_def_keys(def_keys_path, def_keys):
+  """Persist definition-preference keys atomically (one key per line).
+
+  ``def_keys`` are written only after the events file, and the reload
+  path requires BOTH files before trusting the ASTs: a torn write of
+  this file alone degrades the next run to a full re-parse, never to a
+  replay without the fold signal.
+  """
+  payload = "".join(
+      f"{symbol_id}\t{rel}\t{span}\n" for symbol_id, rel, span in sorted(def_keys))
+  _write_atomic(def_keys_path, payload, prefix=".defkeys-")
