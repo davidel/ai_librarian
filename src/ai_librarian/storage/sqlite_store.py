@@ -258,6 +258,7 @@ class SQLiteIndexStore(IndexStore):
 
   # ------------------------------------------------------- text search ---
   def _search_text(self, query, limit=10):
+    """Full-text search over indexed symbol text (FTS5), returns up to `limit` hits."""
     tokens = re.sub(r"[^\w ]+", " ", query).split()
     if not tokens:
       return []
@@ -277,6 +278,7 @@ class SQLiteIndexStore(IndexStore):
     return [{"symbol_id": r[0], "score": -r[1]} for r in rows]
 
   def _search_vector(self, embedding, limit=10):
+    """Vector (semantic) search over symbol embeddings, up to `limit` hits."""
     vec_json = json.dumps(embedding)
     with self._conn_lock:
       rows = self._conn.execute(
@@ -291,6 +293,7 @@ class SQLiteIndexStore(IndexStore):
     return _ConnectionTransaction(self)
 
   def close(self):
+    """Close the underlying SQLite connection."""
     with self._conn_lock:
       self._conn.close()
 
@@ -300,6 +303,15 @@ class SQLiteIndexStore(IndexStore):
     Writes the KV record (`symbol:<id>`), the FTS5 row, the vec0 row,
     and any filestamp keys in a single SQLite transaction, so a crash
     mid-write can never leave a symbol half-searchable.
+
+    Args:
+      symbol: `ExtractedSymbol` record to persist.
+      dependencies: callee `symbol_id`s for the dependency table.
+      embedding: embedding vector, or None to skip vector indexing.
+      filestamps: iterable of `(key, stamp_dict)` KV filestamp records.
+
+    Raises:
+      EmbeddingDimensionError: if `embedding` width mismatches `embedding_dimension`.
     """
     record = symbol.to_dict()
     params_desc = "; ".join(str(v) for v in (symbol.parameters_desc or {}).values())
