@@ -5,106 +5,201 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 
 Give your AI coding agent a librarian: a durable, searchable index of
-your private code, so it stops reinventing utilities that already
-exist.
+your private code so it stops reinventing wheels that already exist.
 
-## Why
+## The problem
 
-LLMs know `numpy`, PyTorch, C++ `std` — that's in the training data.
-They don't know your internal monorepo or your in-house RPC client.
-Asked to parse a proprietary log format, the model reinvents the
-utility, badly, and you own a divergent second implementation.
+LLMs know `numpy`, PyTorch, and the C++ standard library — that's in
+their training data. They don't know your internal monorepo, your
+in-house RPC client, or the weird log parser your team wrote three
+years ago. Asked to work with proprietary code, the model guesses,
+hallucinates, or reinvents the utility badly. You end up with a second,
+divergent implementation you now own.
 
-Pasting raw files into the context doesn't fix it. The agent would
-still have to read hundreds of files to learn that
-`yourpkg.io.load_parquet` exists, and it pays for that reading on
-every task. What the agent needs is pre-digested knowledge: built
-once, queried cheaply, forever.
+Pasting raw files into the chat doesn't fix it. The agent still has to
+read hundreds of files to discover that `yourpkg.io.load_parquet`
+exists — and it pays that reading cost on every single task.
 
-## What it does
+What the agent needs is pre-digested knowledge: built once, queried
+cheaply, available forever.
 
-**Index time:** walk the repository, parse every file with tree-sitter,
-and record one durable entry per symbol: qualified name, signature,
-line coordinates, resolved call dependencies. On top of that skeleton
-an LLM writes a one-line summary, a description and domain keywords
-per symbol. Everything load-bearing (content hashes, symbol ids,
-invalidation rules) is deterministic; only the prose is LLM-authored,
-and a content hash decides whether it gets regenerated.
+## What ai_librarian does
 
-**Query time:** the agent asks in natural language and gets back a
-handful of compact metadata cards, no source text. Retrieval is
-hybrid, full-text plus embeddings, with LLM-assisted query rewriting
-and reranking; every LLM stage degrades to plain retrieval if the LLM
-is absent or failing.
+ai_librarian builds a searchable index of your codebase. It reads your
+repositories, parses every file, and records each symbol — functions,
+classes, methods, their signatures, where they live, and what they
+call. An LLM then writes a plain-English summary for each symbol so
+your agent can understand what something does without reading the
+source.
 
-The agent-facing contract is two tools:
+Later, your agent asks questions in natural language and gets back a
+small handful of compact metadata cards — no walls of source code.
+Search is hybrid (full-text plus vector embeddings) with optional
+LLM-assisted rewriting and reranking. If the LLM is down or missing,
+search still works — it just falls back to plain retrieval.
 
-- `search_library` — natural language in, metadata cards out. A few
-  dozen tokens per candidate; enough to decide relevance.
-- `fetch_symbol_source` — one `symbol_id` in, one symbol's source out:
-  local file text when a source root is configured, otherwise a
-  GitHub/GitLab viewer URL, otherwise an explicit `unavailable`. The
-  agent pays for source code only for the symbol it chose.
+The agent gets two tools:
 
-Ships as a Python library, a CLI, and an MCP server (stdio) exposing
-those two tools. Storage is one SQLite file (FTS5, vectors, symbol
-graph); no services to run.
+- **`search_library`** — ask in plain English, get back ranked
+  metadata cards (symbol name, signature, summary, where it's defined).
+  A few dozen tokens per candidate — enough to decide if it's relevant.
+- **`fetch_symbol_source`** — give it a symbol ID, get the actual source
+  code: local file text when a source root is configured, a GitHub or
+  GitLab viewer URL with line numbers, or an explicit "unavailable."
+  Your agent pays for source code only for the symbol it actually
+  chooses.
 
-### Status
+Everything lives in a single SQLite file (with full-text search and
+vector embeddings). No services to run, no infrastructure to manage.
 
-Pre-1.0. Indexing (including `auto-index` with dependency-package
-discovery and the websearch lane for unresolvable imports), the query
-pipeline, source fetching, the MCP server and the CLI all work and are
-covered by CI on every push. What remains is tracked in the
-[roadmap](docs/roadmap.md). C++ acceleration exists only if profiling
-ever shows the Python path is too slow (tree-sitter and sqlite-vec
-already run in compiled C underneath).
-
-## Using it
-
-> The CLI is still stabilizing; a proper example-driven usage guide
-> will land once it does.
+## Install
 
 ```Shell
-# Serving mode (read/query the index, MCP server):
 pip install git+https://github.com/davidel/ai_librarian.git
-# MCP server support:
+```
+
+If you want the MCP server (to connect to an AI coding agent):
+
+```Shell
 pip install 'ai-librarian[mcp] @ git+https://github.com/davidel/ai_librarian.git'
-# Indexing setup (building indexes, incl. real C/C++ flags): pip
-# carries the python-ish tooling; system-natured tools follow the
-# OS package path (pyproject.toml cannot name apt packages):
+```
+
+If you want to build indexes (includes C/C++ parsing tooling):
+
+```Shell
 pip install 'ai-librarian[index] @ git+https://github.com/davidel/ai_librarian.git'
 sudo apt-get install -y gcc clang make cmake meson ninja-build
-# Bazel workspaces additionally need bazelisk (→ bazel) plus the
-# bazel-compile-commands converter.
-# Development install (everything above + test tooling):
+```
+
+For Bazel workspaces you'll also need `bazelisk` (provides `bazel`)
+and the `bazel-compile-commands` converter.
+
+For a development install (everything plus test tooling):
+
+```Shell
 pip install -e '.[dev]'
 ```
 
-Point it at an LLM with a config file (YAML), see
-[`config.example.yaml`](config.example.yaml) for the knobs. Precedence:
-CLI flags, then `AI_LIBRARIAN_*` env vars, then the file, then
-defaults.
+## Configure
+
+ai_librarian is configured with a YAML file. See
+[`config.example.yaml`](config.example.yaml) for all the knobs with
+comments. Setting precedence is: CLI flags, then `AI_LIBRARIAN_*`
+environment variables, then the config file, then built-in defaults.
 
 ```Shell
 export AI_LIBRARIAN_CONFIG=~/etc/ai_librarian.toml
+```
+
+At minimum you'll want to point it at an LLM. The config defines
+providers (OpenAI-compatible endpoints) and model profiles. Two profiles
+are used:
+
+- **`indexer_llm`** — for writing symbol summaries at index time. You
+  want a strong model here (it writes the documentation your agent
+  will rely on).
+- **`query_llm`** — for rewriting and reranking searches at query time.
+  A fast local model (like Ollama) is usually plenty.
+
+Example snippet:
+
+```yaml
+providers:
+  openrouter:
+    base_url: "https://openrouter.ai/api/v1"
+    api_key_env: "OPENROUTER_API_KEY"
+
+llm:
+  indexer_llm:
+    model: "openrouter:z-ai/glm-5.3-flash:floor,llama3.1:8b"
+    temperature: 0.2
+    max_tokens: 4096
+  query_llm:
+    model: "llama3.1:8b"
+    base_url: "http://localhost:11434/v1"
+```
+
+Models are specified as a comma-separated stack — entries are tried
+left to right. If one fails it cools off and the primary is retried
+later. So the example above tries OpenRouter first, falls back to a
+local Ollama model if needed.
+
+The index store lives at `index_store_uri` (default:
+`~/.ai_librarian/index.db`) — a single SQLite file. Nothing else to
+run.
+
+## Index your code
+
+Point ai_librarian at a library and let it build the index:
+
+```Shell
 ai-librarian auto-index ~/code/mylib
 ```
 
-Search from the shell:
+`auto-index` walks the package, parses everything, and — importantly —
+follows external dependencies it discovers along the way, indexing
+those too until it reaches a fixpoint (or a cap you set).
+
+If you just want to index a single package without dependency
+discovery:
+
+```Shell
+ai-librarian index ~/code/mylib
+```
+
+Indexing is resilient. If a symbol summary fails to generate, that
+symbol is deferred and the run continues. Structural records (names,
+signatures, call edges) are always saved, so full-text search keeps
+working even if some LLM-authored summaries are missing. At the end
+you get a tally of what succeeded and what was deferred.
+
+### C++ compilation flags
+
+For C/C++ code, ai_librarian needs real compiler flags to parse
+accurately. It looks for a `compile_commands.json` (from CMake, Meson,
+or Bazel) next to your package. If it can't find one, it can try to
+generate one by running your project's build tools in a scratch
+directory. You can control this with the `compile_commands` setting
+in your config — `auto` (the default), a path to a specific database,
+or `off` to skip compile-db generation and use heuristic flags only.
+
+## Search
+
+Once you have an index, search it from the shell:
 
 ```Shell
 ai-librarian search "parse a binary log record with a checksum"
 ai-librarian search "read parquet with column pruning" --limit 5 --json
+```
+
+Results are metadata cards — symbol name, qualified name, signature,
+summary, and where it's defined. No source text, so the results stay
+compact and cheap to read.
+
+Exit codes: `0` = success, `1` = refused (empty index or unknown
+symbol), `2` = invalid query.
+
+To fetch the actual source for a symbol you found:
+
+```Shell
 ai-librarian fetch-source mypkg.io.load_parquet --with-deps
 ```
 
-Exit codes for query commands: `0` success, `1` refused (empty index
-or unknown `symbol_id`), `2` invalid query. `--json` prints the same
-documents the MCP tools return, so the two surfaces cannot drift.
+This returns the source text (from a configured local source root), a
+viewer URL with line anchors (GitHub `#L5-L8`, GitLab `#L5-8`), or
+`unavailable` if it can't be located.
 
-To expose it to a coding agent, run the MCP server (`ai-librarian-mcp`;
-stdio, same config, logs to stderr) and register it with your client:
+## Connect to your AI coding agent
+
+ai_librarian speaks MCP (Model Context Protocol) over stdio — the
+transport every MCP client uses. Run the server:
+
+```Shell
+ai-librarian-mcp
+```
+
+Then register it with your client (example for Claude Code, Cursor,
+etc.):
 
 ```JSON
 {
@@ -117,130 +212,94 @@ stdio, same config, logs to stderr) and register it with your client:
 }
 ```
 
-The agent then gets `search_library(query, limit, rewrite, rerank)`
-and `fetch_symbol_source(symbol_id, include_internal_deps)`, the same
-knobs as the CLI subcommands.
+The agent then gets two tools:
 
-## Architecture
+- `search_library(query, limit, rewrite, rerank)` — natural language
+  search over your indexed code.
+- `fetch_symbol_source(symbol_id, include_internal_deps)` — get the
+  source for a specific symbol.
 
-All components live under `src/ai_librarian/`.
+The MCP server logs to stderr only, so the stdio stream stays clean
+for the protocol.
 
-`parsing/` holds the tree-sitter adapters. Each extracts symbols
-(qualified names, signatures, line ranges), resolved calls and
-imports, and computes the `normalized_hash`: a hash over a
-serialization with comments, whitespace and docstrings stripped.
-Reformatting a file never invalidates the index; a semantic edit
-always does.
+## Handling private or external APIs
 
-`storage/` is SQLite via `open_index_store()`: packages and symbols
-(coordinates plus `normalized_hash`), the dependency graph, FTS5
-full-text over summaries/keywords/signatures, and a `vec0` vector
-table. A package is `<protocol>:<relative_path>`; a symbol is anchored
-to its `(package, file, line range)`. `:memory:` mode exists for
-tests.
+When indexing finds imports it can't resolve locally (external
+libraries, internal packages not yet indexed), ai_librarian has a
+websearch lane. It looks up the unknown APIs on the public web and
+injects what it finds into the summarize prompts, so the index knows
+something about external symbols too.
 
-`llm/` is the gateway. One OpenAI-compatible profile serves every
-stage. A model stack is tried in order on transport failure, with
-per-entry cool-off and automatic re-promotion of the primary once it
-recovers; a token bucket spaces calls; `chat_json` retries malformed
-JSON with the validator's complaint fed back. At query time a missing
-or failing LLM degrades to plain retrieval rather than an error.
+By default it uses keyless search engines (DuckDuckGo, Yahoo), so it
+works out of the box. You can opt in to keyed backends (Tavily, Brave,
+Google, Serper, SerpAPI, Brightdata) or a self-hosted SearXNG instance
+by adding them to the `backends` list and setting the corresponding
+API key environment variables. All lookups are cached per package, so
+re-indexing doesn't repeat the network calls.
 
-`indexer/` is the `IndexPipeline`: walk, stamp, parse, hash, then
-install specs and per-symbol summaries through the gateway, persisting
-as it goes. Failures are counted and skipped, never raised mid-run;
-the run's exit code reflects the tally. An unresolvable external
-import does not necessarily fail the run anymore: a usage pre-scan
-(`indexer/usage.py`) sends light usage to the websearch lane and
-queues an advisory reindex for whole-library usage.
+If you'd rather never do web I/O, set `policy = "never"` in the
+`[websearch]` config section.
 
-`websearch/` describes unresolvable imports from public docs. One
-search plus a top-hit fetch per package, the digest injected into the
-summarize prompts; every lookup failure degrades to a warning. The
-default backend chain is keyless (DuckDuckGo, Yahoo); Tavily, Brave,
-Google, Serper, SerpAPI, Brightdata and a self-hosted SearXNG are
-opt-in through the `[websearch]` config section, and `policy =
-"never"` restores the old fail-fast. Findings are cached as a
-per-package side record, so re-indexes skip the network.
+## Keeping keys out of sandboxed environments
 
-`query/` is `SearchEngine` and `SourceFetcher`. The engine rewrites
-the query (LLM, skippable), recalls per sub-query from FTS5 and the
-vector table with LLM keyword smoothing, fuses with reciprocal rank
-(k=60), and reranks the top pool, validating that the result is a
-strict permutation of the candidates. Results carry metadata only.
-The fetcher maps a symbol's coordinates through user-declared
-`source_lookup_paths` to local text, a viewer URL (`#L5-L8` GitHub,
-`#L5-8` GitLab anchors) or `unavailable`; multi-root ambiguity follows
-the match policy (`auto`, `first_match`, `ask`).
+If your indexer or agent runs somewhere you don't fully trust, use
+[`tools/superproxy/`](tools/superproxy/README.md). It's a small proxy
+that holds the API keys (OpenRouter, OpenAI, Serper, Tavily, Brave)
+and injects them into requests. The sandbox talks to the proxy; the
+proxy talks to the providers. Keys never enter the sandbox.
 
-`service.py` is the wiring shared by the CLI and the MCP server:
-config discovery, store and gateway construction, the query pair. One
-wiring for both surfaces.
+## How it works under the hood
 
-`mcp/` is the stdio server exposing exactly the two tools; the `mcp`
-package is an optional extra, imported lazily. Logs go to stderr only,
-so the stdio stream stays protocol-clean, and tool errors come back
-as tool errors rather than crashes.
+You don't need to read this to use ai_librarian, but it helps if
+something behaves unexpectedly.
 
-`cli.py` is the `ai-librarian` entry point: `index`, `auto-index`,
-`search`, `fetch-source`, `mcp`.
+**Index time:** walk sources → parse with tree-sitter → compute a
+content hash → write symbol records → generate summaries with the LLM
+→ store in SQLite. Failures are skipped and tallied, never fatal
+mid-run. The exit code reflects the final tally.
 
-`tools/superproxy/` is a small proxy, separate from the package, that
-holds the API keys for OpenRouter, OpenAI, Serper, Tavily and Brave
-and injects them into requests. Use it when the indexer or an agent
-runs somewhere you don't fully trust: the sandbox talks to the proxy,
-the proxy talks to the providers, and the keys never enter the
-sandbox. See [tools/superproxy/README.md](tools/superproxy/README.md).
+**Query time:** your question → optional LLM rewrite → hybrid recall
+(full-text + vector search) → reciprocal rank fusion → optional LLM
+rerank → metadata cards back to you. Every LLM stage degrades
+gracefully to plain retrieval.
 
-Data paths end to end:
+**Fetch:** symbol ID → file coordinates → look up in configured
+source roots → local text, viewer URL, or unavailable.
 
-```Text
-Index time:  walk sources → parse (tree-sitter) → normalized_hash
-             → install spec + summaries (LLM) → SQLite
-             (skip+warn+tally on failures; tally decides the exit code)
+The `symbol_id` is the qualified name inside its package, prefixed
+with `::` for package root — for example `mypkg.io.load_parquet` or
+`::main`. C++ overloads that share coordinates get `#2`, `#3`, etc.
+suffixes so call edges always point at the right symbol.
 
-Query time:  intent → rewrite (LLM, skippable) → hybrid recall (FTS5 + vec0)
-             → RRF fusion → rerank (LLM, permutation-validated)
-             → metadata cards (no source text)
-
-Fetch:       symbol_id → coordinates → source roots
-             → local text | viewer URL | unavailable
-```
-
-The `symbol_id` contract: `<qualified_name>` inside its package,
-prefixed `::` for the package root, e.g. `mypkg.io.load_parquet` or
-`::main`. C++ overloads that collide on the same coordinates are
-disambiguated positionally (the first keeps the bare id, later ones
-gain `#2`, `#3`, ...), so call edges recorded at index time keep
-pointing at the right symbol without rewriting.
-
-Observability: logging is stderr-first (mandatory for MCP stdio) with
+Observability: logging goes to stderr (required for MCP stdio) with
 extended levels (`SPAM`, `VERBOSE`, `DEBUG0..3`) and per-module
-overrides. Write-side failures follow skip+warn+tally; read-side
-refusals are user-input errors with explicit exit codes `1`/`2`.
+overrides.
 
 ## Development
 
-The code and this README are the source of truth for how the system
-works; [`docs/roadmap.md`](docs/roadmap.md) tracks what remains to be
-done.
+If you want to hack on ai_librarian itself:
 
-House rules:
-
-- Python is formatted with `yapf` (Google style, 2-space indent, see
-  `.style.yapf`), C++ with `clang-format` (Google style).
-- `ruff` stays clean; lint-suppressing comments need a justification,
-  not a blanket `# noqa`.
-- Tests exercise the public API only, no `_`-prefixed internals.
-- Design decisions are recorded in commit messages, not in code
-  comments alone.
+- Python is formatted with `yapf` (Google style, 2-space indent — see
+  `.style.yapf`). C/C++ uses `clang-format` (Google style).
+- `ruff` must stay clean. Lint-suppressing comments need a reason — no
+  blanket `# noqa`.
+- Tests use only the public API, never `_`-prefixed internals.
+- Design decisions live in commit messages, not just code comments.
 
 ```Shell
-yapf --diff --recursive src tests      # check formatting
-ruff check src tests                   # lint
-pytest tests/python/                   # Python suite
+yapf --diff --recursive src tests   # check formatting
+ruff check src tests                # lint
+pytest tests/python/                # Python test suite
+```
+
+For C++ tooling (optional):
+
+```Shell
 cmake -S . -B build && cmake --build build && ctest --test-dir build
 ```
+
+The code and this README are the source of truth for how the system
+works. Remaining work is tracked in [`docs/roadmap.md`](docs/roadmap.md).
 
 ## License
 
