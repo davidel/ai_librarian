@@ -476,8 +476,7 @@ def _entry_rel(entry, package_root):
   root = os.path.realpath(package_root)
   raw = entry["file"]
   directory = entry["directory"] or root
-  path = raw if os.path.isabs(raw) else os.path.normpath(
-      os.path.join(directory, raw))
+  path = raw if os.path.isabs(raw) else os.path.normpath(os.path.join(directory, raw))
   if not os.path.exists(path) and not os.path.isabs(raw):
     reanchored = os.path.normpath(os.path.join(root, raw))
     if os.path.exists(reanchored):

@@ -230,8 +230,8 @@ def test_parse_package_flag_groups_cover_whole_package(clang, tmp_path):
   _write(tmp_path, "other.h", "int other_fn() { return 2; }\n")
   outcome = clang.parse_package(
       str(tmp_path),
-      flag_groups=((("-DWITH_DB_FLAG=1",), ("defined.h",)), (
-          ("", ), ())), )
+      flag_groups=((("-DWITH_DB_FLAG=1",), ("defined.h",)), (("",), ())),
+  )
   names = {s.qualified_name for s in outcome.symbols}
   assert "defined_fn" in names
   assert "other_fn" in names
@@ -242,10 +242,8 @@ def test_parse_package_flag_groups_none_matches_heuristic(clang, tmp_path):
   _write(tmp_path, "beta.h", '#include "alpha.h"\nint beta_fn() { return 2; }\n')
   plain = clang.parse_package(str(tmp_path))
   heuristic = clang.parse_package(str(tmp_path), flag_groups=None)
-  assert {s.qualified_name for s in plain.symbols} == {
-      s.qualified_name
-      for s in heuristic.symbols
-  }
+  assert {s.qualified_name for s in plain.symbols
+         } == {s.qualified_name for s in heuristic.symbols}
   assert heuristic.tus_parsed == plain.tus_parsed
 
 
@@ -254,15 +252,15 @@ def test_parse_package_flag_groups_reparse_on_flag_change(clang, tmp_path):
   # different DB must re-parse (cold), then stay warm unchanged.
   _write(tmp_path, "alpha.h", "int alpha_fn() { return 1; }\n")
   cache_dir = tmp_path.parent / f"{tmp_path.name}-astcache"
-  first = clang.parse_package(
-      str(tmp_path), cache_dir=str(cache_dir),
-      flag_groups=((("-DFIRST=1",), ()),))
+  first = clang.parse_package(str(tmp_path),
+                              cache_dir=str(cache_dir),
+                              flag_groups=((("-DFIRST=1",), ()),))
   assert first.tus_parsed >= 1
-  same = clang.parse_package(
-      str(tmp_path), cache_dir=str(cache_dir),
-      flag_groups=((("-DFIRST=1",), ()),))
+  same = clang.parse_package(str(tmp_path),
+                             cache_dir=str(cache_dir),
+                             flag_groups=((("-DFIRST=1",), ()),))
   assert same.tus_parsed == 0  # warm: unchanged flags replay ASTs
-  changed = clang.parse_package(
-      str(tmp_path), cache_dir=str(cache_dir),
-      flag_groups=((("-DSECOND=1",), ()),))
+  changed = clang.parse_package(str(tmp_path),
+                                cache_dir=str(cache_dir),
+                                flag_groups=((("-DSECOND=1",), ()),))
   assert changed.tus_parsed >= 1  # flag change -> cold re-parse

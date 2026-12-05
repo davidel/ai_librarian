@@ -485,24 +485,21 @@ class IndexPipeline:
     entries, source = resolve_flag_source(
         package_root,
         mode=mode,
-        timeout_s=(self._compile_db_timeout_s
-                   if self._compile_db_timeout_s is not None else
-                   DEFAULT_GENERATE_TIMEOUT_S),
+        timeout_s=(self._compile_db_timeout_s if self._compile_db_timeout_s is not None
+                   else DEFAULT_GENERATE_TIMEOUT_S),
         max_groups=(self._compile_db_max_groups
-                    if self._compile_db_max_groups is not None else
-                    DEFAULT_MAX_GROUPS),
+                    if self._compile_db_max_groups is not None else DEFAULT_MAX_GROUPS),
         generate=None)
     if entries is None:
       self._flag_source = "heuristic"
-      _LOG.info("compile-db unavailable for %s: heuristic flags",
-                package_root)
+      _LOG.info("compile-db unavailable for %s: heuristic flags", package_root)
       return None
     self._flag_source = source
     self._flag_groups = build_flag_groups(
-        entries, package_root,
+        entries,
+        package_root,
         max_groups=(self._compile_db_max_groups
-                    if self._compile_db_max_groups is not None else
-                    DEFAULT_MAX_GROUPS))
+                    if self._compile_db_max_groups is not None else DEFAULT_MAX_GROUPS))
     _LOG.info("compile-db %s for %s", source, package_root)
     return self._flag_groups
 

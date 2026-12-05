@@ -269,9 +269,9 @@ def _run_pipeline(gt, db_path):
   # requires providers to land in the SAME store before their
   # consumers; waves only apply to auto-index, not this rig.
   pool_size = int(os.environ.get("INDEXER_PARSE_POOL_SIZE", "1"))
-  pool = ParseWorkerPool(
-      size=pool_size,
-      idle_timeout_s=float(os.environ.get("INDEXER_PARSE_IDLE_TIMEOUT_S", "120")))
+  pool = ParseWorkerPool(size=pool_size,
+                         idle_timeout_s=float(
+                             os.environ.get("INDEXER_PARSE_IDLE_TIMEOUT_S", "120")))
   try:
     # Providers first (deps-first invariant): a dep's sources live
     # under the shared CACHE (or a pruned BUILD copy), so the

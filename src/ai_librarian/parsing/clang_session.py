@@ -317,8 +317,7 @@ class ClangSession:
           wrapper_dir = ast_dir or work_dir
           wrapper_path = os.path.join(wrapper_dir, _wrapper_name(includer_rel))
           _write_atomic(wrapper_path, wrapper_source, prefix=".wrapper-")
-          tu = self._parse_wrapper(index, wrapper_path,
-                                   _wrapper_args(root, flags))
+          tu = self._parse_wrapper(index, wrapper_path, _wrapper_args(root, flags))
           tus_parsed += 1
           fatal = any(d.severity >= cindex.Diagnostic.Error
                       for d in tu.diagnostics
@@ -346,8 +345,7 @@ class ClangSession:
             seen_events.add(key)
             events.append(event)
             if event.resolved_path:
-              rel = os.path.relpath(event.resolved_path,
-                                    root).replace(os.sep, "/")
+              rel = os.path.relpath(event.resolved_path, root).replace(os.sep, "/")
               if not rel.startswith(".."):
                 covered.add(rel)
           if ast_dir:
@@ -774,8 +772,8 @@ def _partition_plan(plan, flag_groups):
   grouped = {}
   for rel in plan:
     grouped.setdefault(files_flags.get(rel, fallback_flags), []).append(rel)
-  return [(flags, grouped[flags])
-          for flags in sorted(grouped, key=lambda item: (item,))]
+  return [(flags, grouped[flags]) for flags in sorted(grouped, key=lambda item: (item,))
+         ]
 
 
 def _batches(plan, covered, chunk=_BATCH_SIZE):
@@ -803,8 +801,10 @@ def _cache_key(package_root, covering_plan, cache_dir, flag_groups=None):
   import clang
 
   version = getattr(clang, "__version__", "unknown")
-  blob = "|".join([os.path.realpath(package_root), version,
-                   "|".join(covering_plan), repr(flag_groups or ())])
+  blob = "|".join([
+      os.path.realpath(package_root), version, "|".join(covering_plan),
+      repr(flag_groups or ())
+  ])
   return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:32]
 
 
