@@ -35,10 +35,17 @@ ResolveEvent = namedtuple("ResolveEvent", ["spelling", "includer", "resolved_pat
 #: ``texts_by_rel`` the optional structural-pass text snapshot driving
 #: the umbrella include-graph scan without disk re-reads; ``cache_dir``
 #: the optional AST persistence directory. Paths and strings only.
+#:
+#: ``flag_groups`` carries the resolved compile_commands.json flags as
+#: ``(flags_tuple, files_tuple)`` pairs (plain data across the spawn
+#: boundary): a file listed in a pair parses with those flags; files in
+#: the empty-files pair use the representative/fallback set; files in
+#: no pair fall back to the session's heuristic wrapper flags.
+#: ``None`` keeps the heuristic flags for every file.
 ParseRequest = namedtuple(
     "ParseRequest",
-    ["package_root", "files", "texts_by_rel", "cache_dir"],
-    defaults=[None, None],
+    ["package_root", "files", "texts_by_rel", "cache_dir", "flag_groups"],
+    defaults=[None, None, None],
 )
 
 #: Why the child produced no outcome.

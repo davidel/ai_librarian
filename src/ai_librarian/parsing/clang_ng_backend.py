@@ -109,16 +109,29 @@ class ClangBackend:
       self._system_include_dirs = tuple(_probe_system_include_dirs())
     return self._system_include_dirs
 
-  def parse_tu(self, tu_path, wrapper_name, content, include_root=None):
-    """Build a wrapper-TU for one header; returns the clang TranslationUnit."""
+  def parse_tu(self,
+               tu_path,
+               wrapper_name,
+               content,
+               include_root=None,
+               extra_flags=None):
+    """Build a wrapper-TU for one header; returns the clang TranslationUnit.
+
+    ``extra_flags`` (compile_commands.json semantic flags, doc §5)
+    extend the heuristic wrapper argv; a DB-provided ``-std`` replaces
+    the heuristic ``-std=c++17`` (clang keeps the last ``-std``).
+    """
     from clang import cindex
 
     wrapper = f'#include "{tu_path}"\n'
+    flags = list(extra_flags or ())
+    if not any(flag == "-std" or flag.startswith("-std=") for flag in flags):
+      flags.insert(0, "-std=c++17")
     try:
       return self.index().parse(
           wrapper_name,
           args=[
-              "-std=c++17",
+              *flags,
               f"-I{os.path.dirname(tu_path) or '.'}",
               # Angle-bracket includes (`<nlohmann/detail/...>`) resolve
               # against the package root, not the file's own directory;
@@ -136,7 +149,7 @@ class ClangBackend:
     except cindex.TranslationUnitLoadError as exc:
       raise ClangUnavailable(f"TU load failed for {tu_path}: {exc}") from exc
 
-  def parse_file(self, file_path, content, package_root=None):
+  def parse_file(self, file_path, content, package_root=None, extra_flags=None):
     """Extract symbols from one C++ header via libclang (wrapper TU).
 
     Args:
@@ -144,6 +157,8 @@ class ClangBackend:
         caller passes ``package_root``).
       content: Source text of the header.
       package_root: Absolute package root for relative-path mapping.
+      extra_flags: compile_commands.json semantic flags for this file
+        (the per-file rescue ladder's share of the doc §5 unification).
 
     Returns:
       ParseResult with ``backend="libclang"``.
@@ -155,7 +170,11 @@ class ClangBackend:
     if not os.path.exists(real):
       raise ClangUnavailable(f"file vanished: {file_path}")
     root = os.path.realpath(package_root) if package_root else os.path.dirname(real)
-    tu = self.parse_tu(real, _wrapper_name(real), content, include_root=root)
+    tu = self.parse_tu(real,
+                       _wrapper_name(real),
+                       content,
+                       include_root=root,
+                       extra_flags=extra_flags)
     symbols = []
     self.walk_symbols(tu.cursor, symbols, real, root)
     imports = _scan_imports(content)

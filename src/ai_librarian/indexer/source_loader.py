@@ -102,6 +102,10 @@ _IGNORED_DIRS = frozenset([
     ".mypy_cache",
     ".hypothesis",
     ".ruff_cache",
+    # compile_commands.json configure scratch (parsing/compile_db.py):
+    # normally removed after generation, but a crashed run must never
+    # leak cmake configure artifacts into the index or the tree hash.
+    ".compile-db-scratch",
 ])
 
 #: Git metacharacters that make a `.gitignore` line a *pattern* rather

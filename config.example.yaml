@@ -78,6 +78,23 @@ indexer:
   max_workers: 4
   parse_idle_timeout_s: 120
   parse_pool_size: 1
+  # Where real compiler flags come from (compile_commands.json).
+  # "auto": use an explicit path if set, else discover a DB next to the
+  # package (root, build/, one level up), else run the project's own
+  # build tool inside <package>/.compile-db-scratch to write one (180s
+  # wall-clock budget), else fall back to heuristic wrapper flags.
+  # Generators: cmake, meson, and Bazel via the kiron1
+  # `bazel-compile-commands` converter (needs that binary plus a bazel
+  # binary on PATH; packages at its GitHub releases). "off": heuristic
+  # flags only, no build tool is ever run. An absolute path pins one
+  # specific database file.
+  compile_commands: auto
+  # Wall-clock budget for one configure run (cmake/meson/bazel
+  # converter), seconds.
+  compile_db_timeout_s: 180
+  # Safety cap on distinct flag-groups per package; at the cap the
+  # tail merges into the largest group.
+  compile_db_max_groups: 600
 
 # Storage
 index_store_uri: "sqlite://~/.ai_librarian/index.db"

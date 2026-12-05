@@ -347,6 +347,26 @@ def test_spawned_child_parses_a_real_package(tmp_path):
   assert outcome.tus_parsed >= 1
 
 
+def test_spawned_child_honors_flag_groups_across_the_wire(tmp_path):
+  if not _clang_available():
+    pytest.skip("libclang unavailable")
+  root = tmp_path / "tinylib"
+  root.mkdir()
+  (root / "gated.h").write_text("#ifdef VIA_WIRE\n"
+                                "int gated_fn() { return 1; }\n"
+                                "#endif\n")
+  request = ParseRequest(package_root=str(root),
+                         files=None,
+                         texts_by_rel=None,
+                         cache_dir=None,
+                         flag_groups=((("-DVIA_WIRE=1",), ()),))
+  executor = ParseExecutor(idle_timeout_s=60)
+  reply = executor.run(request)
+  assert reply.failure is None, reply.failure
+  names = {s.qualified_name for s in reply.outcome.symbols}
+  assert "gated_fn" in names
+
+
 def test_serve_returns_outcome_for_existing_package(tmp_path):
   if not _clang_available():
     pytest.skip("libclang unavailable")

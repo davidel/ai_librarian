@@ -140,6 +140,9 @@ def _index_one(target,
         max_workers=config.indexer["max_workers"],
         deferred_retry_rounds=config.indexer["deferred_retry_rounds"],
         parse_idle_timeout_s=config.indexer["parse_idle_timeout_s"],
+        compile_commands=config.indexer["compile_commands"],
+        compile_db_timeout_s=config.indexer["compile_db_timeout_s"],
+        compile_db_max_groups=config.indexer["compile_db_max_groups"],
         parse_pool=parse_pool)
     stats = pipeline.run()
     _LOG.info("indexed %s: %s symbols, %s llm calls, %s websearch calls",

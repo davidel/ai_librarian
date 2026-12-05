@@ -527,6 +527,9 @@ def test_indexer_knobs_defaults_override_and_validation():
       "max_workers": 4,
       "parse_idle_timeout_s": 120.0,
       "parse_pool_size": 1,
+      "compile_commands": "auto",
+      "compile_db_timeout_s": 180,
+      "compile_db_max_groups": 600,
   }
   # Partial YAML override keeps the unset siblings at their defaults.
   config = load_config(environ={}, overrides={"indexer": {"max_workers": 8,}})
@@ -535,6 +538,9 @@ def test_indexer_knobs_defaults_override_and_validation():
       "max_workers": 8,
       "parse_idle_timeout_s": 120.0,
       "parse_pool_size": 1,
+      "compile_commands": "auto",
+      "compile_db_timeout_s": 180,
+      "compile_db_max_groups": 600,
   }
   # Parse-idle watchdog override: seconds of silence, positive float.
   config = load_config(environ={}, overrides={"indexer": {"parse_idle_timeout_s": 60}})
@@ -553,6 +559,44 @@ def test_indexer_knobs_defaults_override_and_validation():
     load_config(environ={}, overrides={"indexer": {"parse_idle_timeout_s": 0}})
   with pytest.raises(ConfigError, match="parse_pool_size must be a positive"):
     load_config(environ={}, overrides={"indexer": {"parse_pool_size": 0}})
+
+
+def test_compile_commands_knobs_defaults_override_and_validation():
+  # Defaults: auto mode, 180s configure budget, 600-group cap.
+  config = load_config(environ={})
+  assert config.indexer["compile_commands"] == "auto"
+  assert config.indexer["compile_db_timeout_s"] == 180
+  assert config.indexer["compile_db_max_groups"] == 600
+  # YAML override: pinned explicit DB path.
+  config = load_config(
+      environ={},
+      overrides={"indexer": {
+          "compile_commands": "/opt/db/compile_commands.json"
+      }})
+  assert config.indexer["compile_commands"] == "/opt/db/compile_commands.json"
+  # YAML override: off disables discovery and generation entirely.
+  config = load_config(environ={}, overrides={"indexer": {"compile_commands": "off"}})
+  assert config.indexer["compile_commands"] == "off"
+  # Budget and cap override.
+  config = load_config(
+      environ={},
+      overrides={"indexer": {
+          "compile_db_timeout_s": 60,
+          "compile_db_max_groups": 512
+      }})
+  assert config.indexer["compile_db_timeout_s"] == 60
+  assert config.indexer["compile_db_max_groups"] == 512
+  # Import-time env defaults (the lowest-precedence layer).
+  import ai_librarian.config as config_module
+  assert config_module.INDEXER_COMPILE_DB_TIMEOUT_S == 180
+  assert config_module.INDEXER_COMPILE_DB_MAX_GROUPS == 600
+  # Validation: mode value, budget, and cap are all loud.
+  with pytest.raises(ConfigError, match="compile_commands must be"):
+    load_config(environ={}, overrides={"indexer": {"compile_commands": "yes"}})
+  with pytest.raises(ConfigError, match="compile_db_timeout_s must be a positive"):
+    load_config(environ={}, overrides={"indexer": {"compile_db_timeout_s": 0}})
+  with pytest.raises(ConfigError, match="compile_db_max_groups must be a positive"):
+    load_config(environ={}, overrides={"indexer": {"compile_db_max_groups": 0}})
 
 
 def test_query_knobs_defaults_override_and_validation():

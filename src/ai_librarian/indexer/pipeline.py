@@ -87,6 +87,12 @@ from ai_librarian.parsing.base import (
     get_adapter,
     languages,
 )
+from ai_librarian.parsing.compile_db import (
+    DEFAULT_GENERATE_TIMEOUT_S,
+    DEFAULT_MAX_GROUPS,
+    build_flag_groups,
+    resolve_flag_source,
+)
 from ai_librarian.parsing.executor import ParseExecutor
 from ai_librarian.parsing.proto import ParseRequest
 from ai_librarian.parsing.registry import (
@@ -330,6 +336,9 @@ class IndexPipeline:
                web_searcher=None,
                fetch_url_fn=None,
                clang_session=None,
+               compile_commands=None,
+               compile_db_timeout_s=None,
+               compile_db_max_groups=None,
                max_summary_chars=300,
                max_context_lines=15,
                parse_idle_timeout_s=120,
@@ -354,6 +363,13 @@ class IndexPipeline:
     self._websearch_config = websearch_config
     self._web_searcher = web_searcher
     self._fetch_url_fn = fetch_url_fn
+    #: compile_commands.json resolution (docs/USE_COMPILE_COMMANDS.md):
+    #: resolved once per run, lazily on first C++ parse.
+    self._compile_commands = compile_commands
+    self._compile_db_timeout_s = compile_db_timeout_s
+    self._compile_db_max_groups = compile_db_max_groups
+    self._flag_groups = None
+    self._flag_source = None
     self._file_texts = {}
     self._module_headers = {}
     self._summaries = {}
@@ -451,6 +467,45 @@ class IndexPipeline:
       return None
     return dirs or None
 
+  def _flag_groups_for(self, package_root):
+    """Resolved flag_groups for one package, or ``None`` (heuristic).
+
+    Resolved once per run and cached. Every resolution failure —
+    missing tool, configure crash, unusable DB — is soft (the resolver
+    returns ``None``) and the heuristic wrapper flags stay in charge,
+    exactly as before this feature. The configured mode strings come
+    from `config.py` (`compile_commands`: "auto"/"off"/path).
+    """
+    if self._flag_source is not None:
+      return self._flag_groups
+    mode = self._compile_commands or "auto"
+    if mode == "off":
+      self._flag_source = "off"
+      return None
+    entries, source = resolve_flag_source(
+        package_root,
+        mode=mode,
+        timeout_s=(self._compile_db_timeout_s
+                   if self._compile_db_timeout_s is not None else
+                   DEFAULT_GENERATE_TIMEOUT_S),
+        max_groups=(self._compile_db_max_groups
+                    if self._compile_db_max_groups is not None else
+                    DEFAULT_MAX_GROUPS),
+        generate=None)
+    if entries is None:
+      self._flag_source = "heuristic"
+      _LOG.info("compile-db unavailable for %s: heuristic flags",
+                package_root)
+      return None
+    self._flag_source = source
+    self._flag_groups = build_flag_groups(
+        entries, package_root,
+        max_groups=(self._compile_db_max_groups
+                    if self._compile_db_max_groups is not None else
+                    DEFAULT_MAX_GROUPS))
+    _LOG.info("compile-db %s for %s", source, package_root)
+    return self._flag_groups
+
   def _session_parse(self):
     """One isolated clang parse over the whole workspace; outcome|None.
 
@@ -479,6 +534,7 @@ class IndexPipeline:
         files=cpp_files,
         texts_by_rel=None,
         cache_dir=self._session_cache_dir,
+        flag_groups=self._flag_groups_for(workspace),
     )
     try:
       reply = ParseExecutor(idle_timeout_s=self._parse_idle_timeout_s).run(request)
@@ -525,14 +581,13 @@ class IndexPipeline:
     session pass already produced the run's verdict evidence, and the
     old per-file backend never fed the run's event ledger either.
     """
-    rel = os.path.relpath(target,
-                          package_root) if package_root else os.path.basename(target)
-    rel = rel.replace(os.sep, "/")
-    request = ParseRequest(package_root=os.path.realpath(package_root or
-                                                         os.path.dirname(target)),
+    real_root = os.path.realpath(package_root or os.path.dirname(target))
+    rel = os.path.relpath(target, real_root).replace(os.sep, "/")
+    request = ParseRequest(package_root=real_root,
                            files=[rel],
                            texts_by_rel={rel: content},
-                           cache_dir=self._session_cache_dir)
+                           cache_dir=self._session_cache_dir,
+                           flag_groups=self._flag_groups_for(real_root))
     reply = self._run_parse(request)
     if reply.failure is not None:
       return None

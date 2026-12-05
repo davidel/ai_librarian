@@ -89,6 +89,12 @@ INDEXER_DEFERRED_RETRY_ROUNDS = _env_int("INDEXER_DEFERRED_RETRY_ROUNDS", 2)
 INDEXER_MAX_WORKERS = _env_int("INDEXER_MAX_WORKERS", 4)
 INDEXER_PARSE_IDLE_TIMEOUT_S = _env_float("INDEXER_PARSE_IDLE_TIMEOUT_S", 120.0)
 INDEXER_PARSE_POOL_SIZE = _env_int("INDEXER_PARSE_POOL_SIZE", 1)
+# compile_commands.json flag source (docs/USE_COMPILE_COMMANDS.md §8):
+# "auto" resolves explicit → discovered → generated → heuristic; "off"
+# keeps the heuristic wrapper flags; a path pins one DB file.
+INDEXER_COMPILE_COMMANDS = _env_str("INDEXER_COMPILE_COMMANDS", "auto")
+INDEXER_COMPILE_DB_TIMEOUT_S = _env_int("INDEXER_COMPILE_DB_TIMEOUT_S", 180)
+INDEXER_COMPILE_DB_MAX_GROUPS = _env_int("INDEXER_COMPILE_DB_MAX_GROUPS", 600)
 
 ENV_PREFIX = "AI_LIBRARIAN_"
 
@@ -175,6 +181,11 @@ DEFAULTS = {
         "max_workers": INDEXER_MAX_WORKERS,
         "parse_idle_timeout_s": INDEXER_PARSE_IDLE_TIMEOUT_S,
         "parse_pool_size": INDEXER_PARSE_POOL_SIZE,
+        # compile_commands.json flag source (docs/USE_COMPILE_COMMANDS.md
+        # §8): "auto" | "off" | explicit DB path.
+        "compile_commands": INDEXER_COMPILE_COMMANDS,
+        "compile_db_timeout_s": INDEXER_COMPILE_DB_TIMEOUT_S,
+        "compile_db_max_groups": INDEXER_COMPILE_DB_MAX_GROUPS,
     },
     "websearch": {
         # "fallback": index locally when possible, else websearch the
@@ -898,11 +909,37 @@ def _materialize_indexer(raw_indexer, config):
       "indexer.parse_pool_size")
   if pool_size < 1:
     raise ConfigError("The indexer.parse_pool_size must be a positive integer")
+  compile_commands = _as_str(
+      raw_indexer.get("compile_commands", DEFAULTS["indexer"]["compile_commands"]),
+      "indexer.compile_commands")
+  if not compile_commands:
+    compile_commands = "auto"
+  if (compile_commands not in ("auto", "off") and not compile_commands.startswith("/")):
+    raise ConfigError(
+        "The indexer.compile_commands must be 'auto', 'off' or an absolute "
+        f"path, got {compile_commands!r}")
+  compile_db_timeout_s = _as_int(
+      raw_indexer.get("compile_db_timeout_s",
+                      DEFAULTS["indexer"]["compile_db_timeout_s"]),
+      "indexer.compile_db_timeout_s")
+  if compile_db_timeout_s <= 0:
+    raise ConfigError("The indexer.compile_db_timeout_s must be a positive "
+                      "integer")
+  compile_db_max_groups = _as_int(
+      raw_indexer.get("compile_db_max_groups",
+                      DEFAULTS["indexer"]["compile_db_max_groups"]),
+      "indexer.compile_db_max_groups")
+  if compile_db_max_groups < 1:
+    raise ConfigError("The indexer.compile_db_max_groups must be a positive "
+                      "integer")
   config.indexer = {
       "deferred_retry_rounds": rounds,
       "max_workers": workers,
       "parse_idle_timeout_s": idle_s,
       "parse_pool_size": pool_size,
+      "compile_commands": compile_commands,
+      "compile_db_timeout_s": compile_db_timeout_s,
+      "compile_db_max_groups": compile_db_max_groups,
   }
 
 

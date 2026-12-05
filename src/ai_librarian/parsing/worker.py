@@ -72,6 +72,7 @@ def _run(request, conn):
       texts_by_rel=request.texts_by_rel,
       cache_dir=request.cache_dir,
       progress=heartbeat,
+      flag_groups=request.flag_groups,
   )
 
 

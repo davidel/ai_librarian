@@ -30,6 +30,7 @@ from ai_librarian.llm.prompts import SUMMARY_PROMPT, summary_budgets
 from ai_librarian.llm.transport import FakeLLM, TransportError
 from ai_librarian.models import CallEdge, PackageRecord
 from ai_librarian.parsing.base import ModuleHeader
+from ai_librarian.parsing.clang_session import ClangSession
 from ai_librarian.storage.sqlite_store import SQLiteIndexStore
 
 __all__ = []
@@ -917,3 +918,52 @@ def test_cpp_overloads_persist_with_distinct_ids(store, tmp_path):
   secondary = store.get("symbol", "::math::clamp#2")
   assert secondary is not None
   assert secondary["qualified_name"] == "math::clamp#2"
+
+
+def test_cpp_session_parse_carries_flag_groups(store, tmp_path, monkeypatch):
+  # The pipeline resolves the DB once per run and passes the wire form
+  # on the session ParseRequest; heuristic mode (resolver -> None) and
+  # "off" both keep flag_groups=None (backward compatible).
+  import ai_librarian.indexer.pipeline as pipeline_module
+  root = os.path.join(str(tmp_path), "ws")
+  _write(root, "a.cpp", "int a_fn() { return 1; }\n")
+  package = _package(package_id="local:fg", name="fg", language="cpp")
+  transport = FakeLLM(model="m1")
+  gateway = _gateway(transport)
+  _queue_summaries(transport, 4)
+  captured = {}
+
+  real = pipeline_module.ParseExecutor
+
+  class _CaptureExecutor(real):
+
+    def run(self, request):
+      captured["request"] = request
+      return super().run(request)
+
+  monkeypatch.setattr(pipeline_module, "ParseExecutor", _CaptureExecutor)
+  monkeypatch.setattr(
+      pipeline_module, "resolve_flag_source", lambda *args, **kwargs: ([{
+          "directory": root,
+          "arguments": ["clang++", "-DFROM_DB=1", "-c", "a.cpp"],
+          "file": "a.cpp",
+      }], "discovered:test"))
+  IndexPipeline(store, gateway, package, str(tmp_path),
+                clang_session=ClangSession()).run()
+  request = captured["request"]
+  assert request.flag_groups is not None
+  flags = dict((files, group_flags) for group_flags, files in request.flag_groups)
+  assert flags.get(()) == ("-DFROM_DB=1",)  # representative group
+
+
+def test_cpp_session_parse_off_mode_keeps_heuristic(store, tmp_path):
+  root = os.path.join(str(tmp_path), "ws")
+  _write(root, "a.cpp", "int a_fn() { return 1; }\n")
+  package = _package(package_id="local:fgoff", name="fgoff", language="cpp")
+  transport = FakeLLM(model="m1")
+  gateway = _gateway(transport)
+  _queue_summaries(transport, 4)
+  IndexPipeline(store, gateway, package, str(tmp_path), compile_commands="off").run()
+  # No compile-db scratch ever appears in the workspace with mode=off.
+  assert not os.path.exists(os.path.join(root, ".compile-db-scratch"))
+  assert store.get("symbol", "::a_fn") is not None
