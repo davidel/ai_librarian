@@ -73,6 +73,7 @@ def _run(request, conn):
       cache_dir=request.cache_dir,
       progress=heartbeat,
       flag_groups=request.flag_groups,
+      flags_schema=request.flags_schema,
   )
 
 

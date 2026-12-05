@@ -264,3 +264,36 @@ def test_parse_package_flag_groups_reparse_on_flag_change(clang, tmp_path):
                                 cache_dir=str(cache_dir),
                                 flag_groups=((("-DSECOND=1",), ()),))
   assert changed.tus_parsed >= 1  # flag change -> cold re-parse
+
+
+def test_parse_package_flags_schema_partitions_the_cache(clang, tmp_path):
+  # The schema tag is a cache key component of its own: identical flags
+  # under "cdb-v1" parse cold into their own partition and leave the
+  # untagged entry untouched (no global invalidation), and a warm
+  # reload within the same schema replays instead of reparsing.
+  _write(tmp_path, "alpha.h", "int alpha_fn() { return 1; }\n")
+  cache_dir = tmp_path.parent / f"{tmp_path.name}-astcache"
+  groups = ((("-DFROM_DB=1",), ()),)
+  untagged = clang.parse_package(str(tmp_path),
+                                 cache_dir=str(cache_dir),
+                                 flag_groups=groups)
+  assert untagged.tus_parsed >= 1
+  untagged_keys = set(os.listdir(cache_dir))
+  assert len(untagged_keys) == 1
+  tagged = clang.parse_package(str(tmp_path),
+                               cache_dir=str(cache_dir),
+                               flag_groups=groups,
+                               flags_schema="cdb-v1")
+  assert tagged.tus_parsed >= 1  # cold: new partition, no stale replay
+  tagged_keys = set(os.listdir(cache_dir))
+  assert len(tagged_keys) == 2
+  assert untagged_keys <= tagged_keys  # heuristic entry still intact
+  warm = clang.parse_package(str(tmp_path),
+                             cache_dir=str(cache_dir),
+                             flag_groups=groups,
+                             flags_schema="cdb-v1")
+  assert warm.tus_parsed == 0
+  assert {s.qualified_name for s in warm.symbols
+         } == {s.qualified_name for s in tagged.symbols}
+  assert [e.spelling for e in warm.resolve_events
+         ] == [e.spelling for e in tagged.resolve_events]

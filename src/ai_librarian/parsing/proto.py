@@ -42,10 +42,18 @@ ResolveEvent = namedtuple("ResolveEvent", ["spelling", "includer", "resolved_pat
 #: the empty-files pair use the representative/fallback set; files in
 #: no pair fall back to the session's heuristic wrapper flags.
 #: ``None`` keeps the heuristic flags for every file.
+#:
+#: ``flags_schema`` partitions the clang cache: ``None`` = heuristic
+#: wrapper flags (schema tag omitted so existing heuristic cache
+#: entries stay valid), ``"cdb-v1"`` = flags from compile_commands.json
+#: v1 semantics. Bumping the tag invalidates only the DB-flag caches.
 ParseRequest = namedtuple(
     "ParseRequest",
-    ["package_root", "files", "texts_by_rel", "cache_dir", "flag_groups"],
-    defaults=[None, None, None],
+    [
+        "package_root", "files", "texts_by_rel", "cache_dir", "flag_groups",
+        "flags_schema"
+    ],
+    defaults=[None, None, None, None],
 )
 
 #: Why the child produced no outcome.

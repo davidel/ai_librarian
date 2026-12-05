@@ -550,12 +550,17 @@ class IndexPipeline:
     if self._clang_session is None:
       return None
     workspace = os.path.realpath(self._workspace)
+    flag_groups = self._flag_groups_for(workspace)
     request = ParseRequest(
         package_root=workspace,
         files=cpp_files,
         texts_by_rel=None,
         cache_dir=self._session_cache_dir,
-        flag_groups=self._flag_groups_for(workspace),
+        flag_groups=flag_groups,
+        # DB flags parse under the cdb-v1 cache schema so a future
+        # flag-semantics bump invalidates only those caches (heuristic
+        # keys stay byte-identical, warm caches keep hitting).
+        flags_schema="cdb-v1" if flag_groups is not None else None,
     )
     try:
       reply = ParseExecutor(idle_timeout_s=self._parse_idle_timeout_s).run(request)
@@ -604,11 +609,13 @@ class IndexPipeline:
     """
     real_root = os.path.realpath(package_root or os.path.dirname(target))
     rel = os.path.relpath(target, real_root).replace(os.sep, "/")
+    flag_groups = self._flag_groups_for(real_root)
     request = ParseRequest(package_root=real_root,
                            files=[rel],
                            texts_by_rel={rel: content},
                            cache_dir=self._session_cache_dir,
-                           flag_groups=self._flag_groups_for(real_root))
+                           flag_groups=flag_groups,
+                           flags_schema="cdb-v1" if flag_groups is not None else None)
     reply = self._run_parse(request)
     if reply.failure is not None:
       return None

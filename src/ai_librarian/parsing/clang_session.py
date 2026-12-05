@@ -160,7 +160,8 @@ class ClangSession:
                     texts_by_rel=None,
                     cache_dir=None,
                     progress=None,
-                    flag_groups=None):
+                    flag_groups=None,
+                    flags_schema=None):
     """Single-session extraction over the package closure.
 
     Args:
@@ -176,6 +177,11 @@ class ClangSession:
         the session walks ``package_root`` for C++ sources itself
         (headers and translation units — a ``.cpp`` is itself an
         includer whose unresolved spellings are verdict evidence).
+      flags_schema: Optional cache-schema tag for DB-flag parses
+        (``"cdb-v1"``); folded into the AST cache key so a future
+        schema bump invalidates only compile-commands caches. ``None``
+        (heuristic flags) leaves the key byte-identical to the
+        pre-flags session, so existing warm caches keep hitting.
       texts_by_rel: Optional ``{rel_path: source text}`` snapshot from
         the structural pass (every package file was read exactly once);
         drives the include-graph umbrella scan without re-reading disk.
@@ -247,7 +253,7 @@ class ClangSession:
     # is one partition with no extra flags — plan order and batching
     # stay exactly as they were.
     partitions = _partition_plan(plan, flag_groups)
-    plan_key = _cache_key(root, plan, cache_dir, flag_groups)
+    plan_key = _cache_key(root, plan, cache_dir, flag_groups, flags_schema)
     # Wrappers are themselves C++ sources — they must never live where
     # a workspace walk can see them. Persisted artifacts (per-batch
     # ASTs, the events side file) go to cache_dir; wrappers always go
@@ -790,7 +796,11 @@ def _batches(plan, covered, chunk=_BATCH_SIZE):
     yield batch
 
 
-def _cache_key(package_root, covering_plan, cache_dir, flag_groups=None):
+def _cache_key(package_root,
+               covering_plan,
+               cache_dir,
+               flag_groups=None,
+               flags_schema=None):
   """AST-cache filename stem: clang version + plan + flags fingerprint.
 
   Flags participate once they become data (docs/USE_COMPILE_COMMANDS.md
@@ -801,10 +811,15 @@ def _cache_key(package_root, covering_plan, cache_dir, flag_groups=None):
   import clang
 
   version = getattr(clang, "__version__", "unknown")
+  # ``flags_schema`` partitions the cache without churning it: None
+  # (heuristic flags) omits the tag so existing heuristic entries keep
+  # hitting; a bump ("cdb-v1" → "cdb-v2", …) invalidates only the
+  # compile-commands caches.
+  schema_part = f"|flags_schema={flags_schema}" if flags_schema else ""
   blob = "|".join([
       os.path.realpath(package_root), version, "|".join(covering_plan),
       repr(flag_groups or ())
-  ])
+  ]) + schema_part
   return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:32]
 
 

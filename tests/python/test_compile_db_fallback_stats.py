@@ -14,6 +14,8 @@ from ai_librarian.indexer.pipeline import IndexPipeline
 from ai_librarian.llm.transport import FakeLLM
 from ai_librarian.models import PackageRecord
 from ai_librarian.parsing.clang_session import ClangSession
+from ai_librarian.parsing.executor import ParseExecutor
+from ai_librarian.parsing.proto import ParseRequest
 from ai_librarian.storage.sqlite_store import SQLiteIndexStore
 
 __all__ = []
@@ -134,6 +136,93 @@ def test_run_reports_flag_source_discovered(store, tmp_path):
   assert stats["flag_source"].startswith("discovered:")
   assert stats["compile_db_fallbacks"] == []
   assert store.get("symbol", "::a_fn") is not None
+
+
+def test_parse_request_flags_schema_wire_field():
+  """The wire contract carries the schema tag: positional construction
+  stays valid (defaults), and the worker hop forwards it."""
+  request = ParseRequest(package_root="/ws",
+                         files=["a.cpp"],
+                         texts_by_rel=None,
+                         cache_dir=None,
+                         flag_groups=(("-", ()),),
+                         flags_schema="cdb-v1")
+  assert request.flags_schema == "cdb-v1"
+  # Defaults keep every pre-existing construction form valid.
+  assert ParseRequest(package_root="/ws", files=["a.cpp"]).flags_schema is None
+  assert ParseRequest(package_root="/ws",
+                      files=["a.cpp"],
+                      texts_by_rel=None,
+                      cache_dir=None,
+                      flag_groups=None).flags_schema is None
+
+
+def test_run_tags_db_flag_request_with_schema(store, tmp_path, monkeypatch):
+  """Pipeline-level: a request whose flags came from the DB carries
+  flags_schema="cdb-v1"; heuristic mode leaves it None."""
+  import ai_librarian.indexer.pipeline as pipeline_module
+  root = os.path.join(str(tmp_path), "ws")
+  _write(root, "a.cpp", "int a_fn() { return 1; }\n")
+  package = _package("local:fgschema", "fgschema")
+  transport = FakeLLM(model="m1")
+  gateway = _gateway(transport)
+  _queue_summaries(transport, 4)
+  captured = {}
+
+  class _CaptureExecutor(ParseExecutor):
+    """Public-subclass capture of the session ParseRequest."""
+
+    def run(self, request):
+      captured["request"] = request
+      return super().run(request)
+
+  monkeypatch.setattr(pipeline_module, "ParseExecutor", _CaptureExecutor)
+  _write(
+      str(tmp_path), "compile_commands.json",
+      json.dumps([{
+          "directory": str(tmp_path),
+          "arguments": ["clang++", "-DFROM_DB=1", "-c", "ws/a.cpp"],
+          "file": "ws/a.cpp",
+      }]))
+  IndexPipeline(store,
+                gateway,
+                package,
+                str(tmp_path),
+                compile_commands="auto",
+                clang_session=ClangSession()).run()
+  request = captured["request"]
+  assert request.flag_groups is not None
+  assert request.flags_schema == "cdb-v1"
+
+
+def test_run_heuristic_request_has_no_schema(store, tmp_path, monkeypatch):
+  """Heuristic mode (resolver → None): flags_schema stays None."""
+  import ai_librarian.indexer.pipeline as pipeline_module
+  root = os.path.join(str(tmp_path), "ws")
+  _write(root, "a.cpp", "int a_fn() { return 1; }\n")
+  package = _package("local:fgnoschema", "fgnoschema")
+  transport = FakeLLM(model="m1")
+  gateway = _gateway(transport)
+  _queue_summaries(transport, 4)
+  captured = {}
+
+  class _CaptureExecutor(ParseExecutor):
+    """Public-subclass capture of the session ParseRequest."""
+
+    def run(self, request):
+      captured["request"] = request
+      return super().run(request)
+
+  monkeypatch.setattr(pipeline_module, "ParseExecutor", _CaptureExecutor)
+  IndexPipeline(store,
+                gateway,
+                package,
+                str(tmp_path),
+                compile_commands="auto",
+                clang_session=ClangSession()).run()
+  request = captured["request"]
+  assert request.flag_groups is None
+  assert request.flags_schema is None
 
 
 if __name__ == "__main__":  # pragma: no cover
