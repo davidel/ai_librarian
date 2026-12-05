@@ -436,7 +436,7 @@ ProviderSpecBase = namedtuple(
 )
 
 
-class ProviderSpec:
+class ProviderSpec(ProviderSpecBase):
   """`[providers.<name>]` registry entry. Read-only record."""
   pass
 
