@@ -1,8 +1,9 @@
 # Adopting `compile_commands.json` as the default flag source
 
 Status: **IMPLEMENTED (phase 1) — parent-side resolution, wire contract,
-session/rescue consumption, config surface, e2e verified on fmt +
-pybind11.**
+session/rescue consumption, config surface, fallback tally (§4),
+flag-schema cache partitioning (§7), e2e verified on fmt + pybind11
+(generated DBs) and a Bazel `rules_cc` workspace (§7b).**
 
 ## 1. Background
 
@@ -106,9 +107,21 @@ Generation rules:
 - **Failure is soft.** Missing tool on PATH, nonzero exit, invalid JSON, empty
   DB, or zero entries matching our file list → clean up the scratch dir and
   fall back to heuristic flags. Indexing never hard-fails because of the DB
-  path; every fallback records a tally event
-  (`compile-db-fallback`, with the reason) so the run log says *why* a
-  package got heuristic flags.
+  path; every fallback records a tally event so the run log says *why* a
+  package got heuristic flags. Implemented reason set
+  (`parsing/compile_db.py`): `load-failed` (DB unreadable/invalid),
+  `no-entries` (DB produced but nothing anchors this package),
+  `generate-failed` (no generator, tool failure, unusable output), and
+  `groups-capped` (the §5 group budget merged smaller flag-sets). The
+  resolver reports at most one cause per call — the final stage's outcome,
+  since a bad explicit path masks everything behind it and a missing
+  discovered DB is expected when generation runs.
+  `IndexPipeline.run()` reports the `(reason, detail)` pairs as
+  `compile_db_fallbacks` plus the winning `flag_source`; the CLI re-warns
+  them on the run summary and, with
+  `indexer.compile_db_fallback_fatal: true`, escalates them into a tally
+  failure (exit 1) for deployments that must never index with guessed
+  flags. Default is warn-only.
 - **Offline rule respected.** Generation runs only local build tools; it never
   fetches anything. Projects whose configure step genuinely requires network
   fail configure → fallback. That is honest.
@@ -130,8 +143,9 @@ deliver.
   real flags parse together; files needing `-DFOO` never leak defines into
   files compiled without it. Group count is expected to be small (include
   dirs vary per target; abseil-scale projects land in the low dozens). A
-  configurable safety cap (default 256) guards against pathological DBs; at
-  the cap, extra groups merge into the largest group and the merge is logged.
+  configurable safety cap (default 600) guards against pathological DBs; at
+  the cap, extra groups merge into the largest group and the merge is logged
+  (a `groups-capped` degradation event, §4).
 - **Flag filtering.** From each entry we keep the *semantic* flags — `-D`,
   `-U`, `-I`, `-isystem`, `-iquote`, `-include`, `-std=`, `-target`,
   `-nostdinc`, `-nostdinc++`, `-nostdinc` variants, `-fno-*` (other than our
@@ -176,12 +190,16 @@ already carries.
 
 ## 7. Cache invalidation
 
-`_cache_key` gains two components:
+As implemented, `_cache_key` mixes the canonical flag-groups repr, plus an
+optional schema tag supplied on the request:
 
-- a schema tag `"cdb-v1"` (invalidates every pre-existing AST cache once, by
-  design — flags semantics changed);
-- a hash of the effective group mapping
-  (`sorted((file, canonical_flags) per file)`), so editing the DB (or
+- `ParseRequest.flags_schema` — `"cdb-v1"` when the request's flags came
+  from a compile db, `None` for heuristic/off parses. The tag is folded
+  into the key **only when set**: heuristic keys stay byte-identical to
+  the pre-flags session, so existing warm caches keep hitting, and a
+  future schema bump (`"cdb-v1"` → `"cdb-v2"`) invalidates only the
+  compile-commands caches instead of churning every AST cache on disk;
+- the flag-groups themselves (`repr(flag_groups)`), so editing the DB (or
   regenerating after a build-definition change) re-parses instead of
   replaying stale ASTs.
 
@@ -226,8 +244,9 @@ fixtures that get a DB).
   the heuristic flags could not see.
 - `check_cpp_fixes.py --scenario cascade` total_symbols now reads 2324
   vs the stale `CASCADE_TOTAL=2345` bless — reproduced identically on
-  pre-change main (environment/toolchain drift, NOT this change; the
-  GT re-bless remains an open task tracked in the README e2e3 table).
+  pre-change main (environment/toolchain drift, NOT this change). The
+  re-bless lands with this doc alignment and is recorded in the README
+  e2e3 table (see `check_cpp_fixes.py`).
 
 ## 8. Config surface
 
@@ -235,13 +254,16 @@ fixtures that get a DB).
 indexer:
   compile_commands: auto      # auto | off | /path/to/compile_commands.json
   compile_db_timeout_s: 180   # generation wall-clock budget
-  compile_db_max_groups: 256  # grouping safety cap
+  compile_db_max_groups: 600  # grouping safety cap
+  compile_db_fallback_fatal: false  # escalate §4 fallbacks to exit 1
 ```
 
 Follows the existing `config.py` patterns (env overrides, `overrides_from_specs`,
 `config.example.yaml` update). Default is `auto` — the feature is on by
 default, per review decision; heuristic fallback keeps every current fixture
-working even on machines without build tools.
+working even on machines without build tools. The group cap default ships
+at 600 (env `INDEXER_COMPILE_DB_MAX_GROUPS`), matching the code default
+documented in §8 of the example config.
 
 ## 9. Risks and limitations
 
@@ -298,13 +320,17 @@ working even on machines without build tools.
 - e2e3: one fixture exercised through the generated-DB path end to end, plus
   the usual cold/warm sweep and GT re-bless.
 
-## 12. Open questions (from review)
+## 12. Open questions (from review) — resolved
 
-1. Scratch dir location — `<cache_dir>/compile-db/<package_id>/` (outside the
-   indexed tree) as proposed, or inside `package_root` like many tools do?
-2. Default timeout 180s and group cap 256 — sensible?
-3. Phase-1 fixture for the end-to-end generated-DB path: `fmt` (CMake, real
-   targets) or `pybind11` (CMake) — preference?
-4. Should discovered (committed) DBs be preferred over generating a fresh one,
-   as proposed in §3? (Cheap and authoritative, but a stale committed DB can
-   diverge from a freshly generated one.)
+1. Scratch dir location — resolved: inside `package_root`
+   (`.compile-db-scratch/`, walked-around by the source loader), since
+   `_entry_rel` re-anchors generated scratch paths onto the package
+   root anyway.
+2. Default timeout 180s and group cap — resolved: shipped 180s /
+   600 groups (cap raised after the fmt/pybind11 sweeps showed low
+   dozens of groups are normal and headroom is cheap).
+3. Phase-1 fixtures — resolved: both (`fmt` CMake generated, `pybind11`
+   CMake generated, plus a Bazel `rules_cc` workspace in §7b).
+4. Discovered DBs over freshly generated ones — resolved: yes, per §3
+   precedence; a stale discovered DB beats a generation cost, and the
+   fingerprint gate (§4) governs regeneration only for generated DBs.
