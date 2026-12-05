@@ -24,19 +24,31 @@ dependencies = [
   "tree-sitter>=0.22",
   "tree-sitter-python>=0.23",
   "tree-sitter-cpp>=0.23",
-  # Semantic C++ backend (real preprocessor): rescues macro-heavy
-  # headers (FMT_BEGIN_NAMESPACE-style namespace-opening macros) that
-  # the structural tree-sitter parse cannot recover. Ships a
-  # statically-linked libclang per platform (~30MB wheel).
-  "libclang-ng>=22.1",
 ]
 
 [project.optional-dependencies]
+# Indexing-setup extras: everything pip can provide for an indexing
+# job. System-natured tools (gcc, clang, make, cmake, meson, ninja,
+# bazel) follow the OS-package path instead — provisioned by CI
+# (.github/workflows/ci.yml apt step) and documented in the README
+# install block; pyproject.toml cannot name apt packages. Serving mode
+# ("read the index": query pipeline, MCP server) needs none of these.
+index = [
+  # Semantic C++ backend (real preprocessor): rescues macro-heavy
+  # headers (FMT_BEGIN_NAMESPACE-style namespace-opening macros) that
+  # the structural tree-sitter parse cannot recover. Ships a
+  # statically-linked libclang per platform (~30MB wheel). Lazy-loaded
+  # in the spawned parse child only, so serving installs stay light.
+  "libclang-ng>=22.1",
+  # Cross-validation reference for the Makefile dry-run generator
+  # (tests/python/test_make_db.py); that test skips when absent.
+  "compiledb>=0.10",
+]
 mcp = ["mcp>=2.3"]
 # dev includes every optional extra so a plain `pip install -e .[dev]`
 # yields a complete test environment (mcp-server tests import the SDK
 # unconditionally).
-dev = ["pytest>=8.0", "ruff>=0.4", "yapf>=0.40", "ai-librarian[mcp]"]
+dev = ["pytest>=8.0", "ruff>=0.4", "yapf>=0.40", "ai-librarian[mcp,index]"]
 # Umbrella extra for CI: installs the project with every optional
 # feature enabled. New extras must be added here to reach CI.
 all = ["ai-librarian[mcp,dev]"]

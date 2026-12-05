@@ -19,7 +19,17 @@ jobs:
       # a bazel binary exercise the Bazel flag-source path in CI: the
       # unit tests soft-fail without them, and the e2e3-style checks can
       # run the real converter against a tiny workspace.
-      - name: Install toolchain
+      # System-natured indexing tools (gcc, clang, make, cmake, meson,
+      # ninja) follow the OS-package path — the pip `index` extra
+      # carries only python-ish tooling (libclang-ng, compiledb). make
+      # is preinstalled on ubuntu runners; listing it explicitly so a
+      # runner-image change can never silently skip the real-make tests.
+      - name: Install indexing toolchain (system packages)
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y gcc clang make cmake meson ninja
+      - name: Install toolchain (python packages)
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[all]"
@@ -38,6 +48,16 @@ jobs:
             "https://github.com/bazelbuild/bazelisk/releases/download/v1.19.0/bazelisk-linux-amd64"
           sudo chmod +x /usr/local/bin/bazelisk
           sudo ln -sf /usr/local/bin/bazelisk /usr/local/bin/bazel
+      # Last provisioning step: every indexing tool (system-natured via
+      # apt/curl above, python-ish via pip) must now resolve on PATH —
+      # provisioning drift fails loudly here, never as a silent skip
+      # deep in the suite.
+      - name: Verify indexing toolchain present
+        run: |
+          set -euo pipefail
+          for tool in gcc clang make cmake meson ninja compiledb bazel; do
+            command -v "$tool"
+          done
       - name: Verify dependency tree
         run: python -m pip check
       - name: ruff check

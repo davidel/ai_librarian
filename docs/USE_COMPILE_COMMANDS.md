@@ -1,9 +1,10 @@
 # Adopting `compile_commands.json` as the default flag source
 
-Status: **IMPLEMENTED (phase 1) — parent-side resolution, wire contract,
+Status: **IMPLEMENTED (phases 1–3) — parent-side resolution, wire contract,
 session/rescue consumption, config surface, fallback tally (§4),
 flag-schema cache partitioning (§7), e2e verified on fmt + pybind11
-(generated DBs) and a Bazel `rules_cc` workspace (§7b).**
+(generated DBs) and a Bazel `rules_cc` workspace (§7b), Makefile
+projects via the built-in dry-run generator (§4).**
 
 ## 1. Background
 
@@ -92,7 +93,7 @@ limitation (§9).
 | `CMakeLists.txt` | `cmake` | `cmake -S <root> -B <scratch> -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_BUILD_TYPE=None` | Copy the generated `build/compile_commands.json` out of the scratch dir. Generator must be Makefiles/Ninja (default `Unix Makefiles`). Configure-only, no build step. |
 | `meson.build` | `meson` | `meson setup <scratch>` | Meson writes `compile_commands.json` at the build dir root natively. |
 | `MODULE.bazel` / `WORKSPACE` / `WORKSPACE.bazel` | `bazel-compile-commands` (kiron1) | `bazel-compile-commands -o <scratch>/compile_commands.json` | The converter (apt .deb or GitHub release; MIT) wraps bazel's `aquery` jsonproto: proto parsing, tree artifacts, execroot symlink resolution — we do not shell to bazel directly. It still needs a `bazel` binary on PATH and runs the analysis phase (can fetch external deps; minutes-scale). Entries are execroot-anchored; `_entry_rel`/`_anchor_directory` re-anchor them onto the workspace via the converter's own execroot symlinks. Config-sensitivity caveat: flags reflect the *default* build configuration; `--config` modes are not probed (phase-2 knob). |
-| `Makefile` (no CMake/Meson/Bazel) | `bear` or `compiledb` | `bear -- make -k` (or `compiledb make`) | Requires a real build, not a dry run. Only attempted if the tool is on PATH. Without it → heuristic fallback (a raw `make -n` output parser is fragile; not in phase 1). |
+| `Makefile` (no CMake/Meson/Bazel) | GNU make (built-in dry-run generator) | `make -Bnkw -j1 --print-directory` | Phase-3 `make_db.generate_make_db`: parses make's dry-run stdout — every recipe printed with variables expanded, none executed, zero build artifacts. Stack of `Entering/Leaving directory` markers gives each entry its `directory` (recursive `$(MAKE)` lines execute even under `-n` and inherit `-nw`, so subdirectories resolve); a leading `cd` scopes its line only; a TU token not consumed by `-o`/`-MF/-MT/-MJ` becomes the entry `file`. Limits: literal (non-`$(MAKE)`) submake lines are printed, not run — their TUs are missed; expansion-time `$(shell ...)` executes (inherent to `-n`, same for compiledb); `LC_ALL=C` is pinned because the directory markers are localized. Validated against `compiledb -n` (same mechanism, cross-check in `tests/python/test_make_db.py`, skipped when compiledb is absent). Any failure (no make, timeout, rc≠0 with no usable output) is soft → `generate-failed`. |
 
 Generation rules:
 
@@ -292,10 +293,16 @@ documented in §8 of the example config.
   Bear/compiledb for Makefiles, validate, group, filter), `ParseRequest`
   extension, unified arg-builder consumed by both flag sites, cache-key
   extension, config knobs, fallback + tally events, tests, GT re-bless.
-- **Phase 2 (deferred):** Bazel `aquery` converter; optional
-  `compile_flags.txt` consumption (clangd's single-flag-list convention);
-  possible built-in `make -n` output parser to lift the Bear dependency;
-  C-language accuracy.
+- **Phase 3 (this change):** built-in Make dry-run generator (`make_db.py`)
+  replaces the Bear/compiledb requirement for Makefile projects — no build
+  is ever run; validated against `compiledb -n` in CI. Indexing-setup
+  packaging: the pip `index` extra carries the python-ish tooling
+  (`libclang-ng`, `compiledb`); system-natured tools (gcc, clang, make,
+  cmake, meson, ninja; bazelisk for Bazel workspaces) follow the
+  OS-package path, provisioned explicitly in CI and the README.
+- **Deferred:** optional `compile_flags.txt` consumption (clangd's
+  single-flag-list convention); Bazel `--config` probing; C-language
+  accuracy.
 
 ## 11. Testing plan
 

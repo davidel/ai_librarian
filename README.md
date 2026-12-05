@@ -66,10 +66,18 @@ already run in compiled C underneath).
 > will land once it does.
 
 ```Shell
+# Serving mode (read/query the index, MCP server):
 pip install git+https://github.com/davidel/ai_librarian.git
 # MCP server support:
 pip install 'ai-librarian[mcp] @ git+https://github.com/davidel/ai_librarian.git'
-# Development install:
+# Indexing setup (building indexes, incl. real C/C++ flags): pip
+# carries the python-ish tooling; system-natured tools follow the
+# OS package path (pyproject.toml cannot name apt packages):
+pip install 'ai-librarian[index] @ git+https://github.com/davidel/ai_librarian.git'
+sudo apt-get install -y gcc clang make cmake meson ninja
+# Bazel workspaces additionally need bazelisk (→ bazel) plus the
+# bazel-compile-commands converter; see docs/USE_COMPILE_COMMANDS.md.
+# Development install (everything above + test tooling):
 pip install -e '.[dev]'
 ```
 

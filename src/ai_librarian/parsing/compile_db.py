@@ -21,6 +21,8 @@ import shlex
 import shutil
 import subprocess
 
+from ai_librarian.parsing import make_db as _make_db
+
 _LOG = logging.getLogger("ai_librarian.parsing.compile_db")
 
 #: Where generated DBs park when no committed one was found (Q1
@@ -45,6 +47,11 @@ DEFAULT_MAX_GROUPS = 600
 #: cannot balloon the parent's memory.
 MAX_OUTPUT_BYTES = 1 << 20
 
+#: Marker for the make sentinels: not an argv template but a dispatch
+#: key consumed by `generate_compile_db` (the make generator has no
+#: configure command — it runs make's dry run in the package root).
+_MAKE_GENERATOR = object()
+
 #: Build-definition files that trigger which configure generator, in
 #: preference order. Both present → cmake (more complete databases).
 #: The bazel row runs `bazel-compile-commands` (kiron1's converter —
@@ -67,9 +74,14 @@ _GENERATORS = (
                    f"{SCRATCH_DIR_NAME}/{DB_FILE_NAME}")),
     ("WORKSPACE.bazel", ("bazel-compile-commands", "-o",
                          f"{SCRATCH_DIR_NAME}/{DB_FILE_NAME}")),
-    ("Makefile", None),  # no Make generator in phase 1: raw `make -n`
-    ("makefile", None),  # parsing is fragile (see doc §4)
-    ("GNUmakefile", None),
+    # Makefile projects dispatch to the make dry-run generator
+    # (make_db.generate_make_db): `make -Bnkw -j1 --print-directory`
+    # expands every recipe without executing one, and the parser
+    # lowers the stream into DB entries. Same failure contract as the
+    # configure generators — all soft, `generate-failed` on failure.
+    ("Makefile", _MAKE_GENERATOR),
+    ("makefile", _MAKE_GENERATOR),
+    ("GNUmakefile", _MAKE_GENERATOR),
 )
 
 #: Files whose content feeds `fingerprint_build_defs`.
@@ -189,13 +201,17 @@ def fingerprint_build_defs(package_root):
 
 
 def _generator_command(package_root):
-  """First matching configure argv for the package, or ``None``."""
+  """First matching configure argv for the package, or ``None``.
+
+  Returns the `_MAKE_GENERATOR` marker when a make sentinel matches —
+  `generate_compile_db` dispatches that to `make_db.generate_make_db`.
+  """
   for sentinel, argv in _GENERATORS:
     if not os.path.exists(os.path.join(package_root, sentinel)):
       continue
-    if argv is None:
-      _LOG.info("no compile-db generator for %s (Makefile)", package_root)
-      return None
+    if argv is _MAKE_GENERATOR:
+      _LOG.info("make project detected (%s): make dry-run generator", sentinel)
+      return _MAKE_GENERATOR
     # The argv templates may embed SCRATCH_DIR_NAME / DB_FILE_NAME.
     return [
         part.format(SCRATCH_DIR_NAME=SCRATCH_DIR_NAME, DB_FILE_NAME=DB_FILE_NAME)
@@ -238,15 +254,17 @@ def _cap(stderr):
 
 def generate_compile_db(package_root,
                         timeout_s=DEFAULT_GENERATE_TIMEOUT_S,
-                        runner=None):
+                        runner=None,
+                        make_runner=None):
   """Produce `<package_root>/compile_commands.json`; path or ``None``.
 
-  Runs the project's own configure (cmake or meson, `_GENERATORS`)
-  out-of-source inside `<package_root>/.compile-db-scratch`, then moves
-  the freshly written DB to the package root — discovery-first (Q4)
-  makes that both the artifact and its cache. Every failure mode is
-  soft: missing tool, nonzero exit, timeout, invalid/empty JSON, or a
-  DB with no entry for a package file all return ``None`` (and leave
+  Runs the project's own configure (cmake, meson, or the make dry-run
+  generator, `_GENERATORS`) out-of-source inside
+  `<package_root>/.compile-db-scratch`, then moves the freshly written
+  DB to the package root — discovery-first (Q4) makes that both the
+  artifact and its cache. Every failure mode is soft: missing tool,
+  nonzero exit, timeout, invalid/empty JSON, or a DB with no entry for
+  a package file all return ``None`` (and leave
   any previous DB untouched). The scratch dir is always removed, also
   on the failure paths, so configure side effects never linger in the
   indexed tree.
@@ -257,11 +275,23 @@ def generate_compile_db(package_root,
     runner: injectable `(argv, cwd, timeout_s) -> (returncode|None,
       stderr bytes)`; ``None`` uses the real subprocess (tests inject
       fakes; ``returncode None`` encodes a timeout).
+    make_runner: the make-generator equivalent — `(argv, cwd,
+      timeout_s) -> (stdout bytes|None, stderr bytes|None, reason|None)`;
+      ``None`` uses the real subprocess. The make generator is
+      stdout-driven, hence the distinct seam.
   """
   root = os.path.realpath(package_root)
   argv = _generator_command(root)
   if argv is None:
     return None
+  if argv is _MAKE_GENERATOR:
+    # The make dry-run generator has no configure step: it runs
+    # `make -Bnkw -j1 --print-directory` in the package root and lowers
+    # the printed stream into DB entries — nothing executes, nothing is
+    # built, no scratch dir to create or clean up. The DB lands at
+    # <root>/compile_commands.json, so the next run discovers it (the
+    # same run-to-run cache behavior as the cmake/meson path).
+    return _make_db.generate_make_db(root, timeout_s, runner=make_runner)
   scratch = os.path.join(root, SCRATCH_DIR_NAME)
   try:
     os.makedirs(scratch)  # must not pre-exist: stale state would poison it
