@@ -1,6 +1,8 @@
 # Adopting `compile_commands.json` as the default flag source
 
-Status: **PROPOSAL — plan under review, nothing implemented yet.**
+Status: **IMPLEMENTED (phase 1) — parent-side resolution, wire contract,
+session/rescue consumption, config surface, e2e verified on fmt +
+pybind11.**
 
 ## 1. Background
 
@@ -88,8 +90,8 @@ limitation (§9).
 | --- | --- | --- | --- |
 | `CMakeLists.txt` | `cmake` | `cmake -S <root> -B <scratch> -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_BUILD_TYPE=None` | Copy the generated `build/compile_commands.json` out of the scratch dir. Generator must be Makefiles/Ninja (default `Unix Makefiles`). Configure-only, no build step. |
 | `meson.build` | `meson` | `meson setup <scratch>` | Meson writes `compile_commands.json` at the build dir root natively. |
-| `BUILD` / `WORKSPACE`/`MODULE.bazel` | *phase 2* | `bazel aquery` + converter | Deferred; see §10. Falls back to heuristic in phase 1. |
-| `Makefile` (no CMake/Meson) | `bear` or `compiledb` | `bear -- make -k` (or `compiledb make`) | Requires a real build, not a dry run. Only attempted if the tool is on PATH. Without it → heuristic fallback (a raw `make -n` output parser is fragile; not in phase 1). |
+| `MODULE.bazel` / `WORKSPACE` / `WORKSPACE.bazel` | `bazel-compile-commands` (kiron1) | `bazel-compile-commands -o <scratch>/compile_commands.json` | The converter (apt .deb or GitHub release; MIT) wraps bazel's `aquery` jsonproto: proto parsing, tree artifacts, execroot symlink resolution — we do not shell to bazel directly. It still needs a `bazel` binary on PATH and runs the analysis phase (can fetch external deps; minutes-scale). Entries are execroot-anchored; `_entry_rel`/`_anchor_directory` re-anchor them onto the workspace via the converter's own execroot symlinks. Config-sensitivity caveat: flags reflect the *default* build configuration; `--config` modes are not probed (phase-2 knob). |
+| `Makefile` (no CMake/Meson/Bazel) | `bear` or `compiledb` | `bear -- make -k` (or `compiledb make`) | Requires a real build, not a dry run. Only attempted if the tool is on PATH. Without it → heuristic fallback (a raw `make -n` output parser is fragile; not in phase 1). |
 
 Generation rules:
 
@@ -186,6 +188,46 @@ already carries.
 Warm runs on unchanged DBs are unaffected. The README e2e3 table must be
 re-blessed after this lands (flags change → real parse behavior changes on
 fixtures that get a DB).
+
+## 7b. Bazel verification record (2026-12-05)
+
+- Generator row: `MODULE.bazel` / `WORKSPACE` / `WORKSPACE.bazel` →
+  `bazel-compile-commands -o <scratch>/compile_commands.json`
+  (kiron1 converter v0.22.4; fingerprint now covers `MODULE.bazel`,
+  `WORKSPACE*`, `BUILD*`, `*.bzl`).
+- Live-validated on a minimal `rules_cc` workspace (bazel 9 + converter
+  .deb installed in-container): DB generated, execroot-relative
+  entries re-anchored, and the define-gated `greet()` symbol surfaces
+  through the libclang rescue path with DB flags (heuristic flags: 0
+  symbols for that header).
+- Container/CI prerequisites: `bazel-compile-commands` .deb (pinned,
+  sha256-verified in `.github/workflows/ci.yml`) + a bazel binary
+  (bazelisk). Without either, the row soft-falls back exactly like a
+  missing cmake/meson.
+- Known caveats: flags reflect bazel's default configuration
+  (`--config` modes not probed); `bazel-out/` generated-header include
+  dirs may dangle when only the analysis (no build) ran — `_entry_rel`
+  re-anchoring keeps the DB usable via the workspace `-I` layout.
+
+## 7a. Phase-1 verification record (2026-12-05)
+
+- Real generated DBs: fmt (52 entries, 0.4s cmake) and pybind11 (56
+  entries; needs `python3-dev`, which the container now has). Scratch
+  paths are rewritten to the package root before the DB persists
+  (`_rewrite_scratch_paths`), so no generated entry dangles after the
+  configure dir is removed.
+- Representative-group refinement over the doc §5 heuristic: the
+  fallback flag-set comes from the TU with the shallowest
+  package-relative path (the package's core), because the most-common
+  set alone can be an outlier (fmt: gtest test TUs outnumber src/).
+- Session parse on the fixtures: fmt 10,003 → 16,900 symbols (+69%),
+  pybind11 4,201 → 5,147 (+22%) vs heuristic flags; the gains are the
+  config-gated headers (`FMT_HEADER_ONLY`, pybind11's `PYBIND11_...`)
+  the heuristic flags could not see.
+- `check_cpp_fixes.py --scenario cascade` total_symbols now reads 2324
+  vs the stale `CASCADE_TOTAL=2345` bless — reproduced identically on
+  pre-change main (environment/toolchain drift, NOT this change; the
+  GT re-bless remains an open task tracked in the README e2e3 table).
 
 ## 8. Config surface
 
