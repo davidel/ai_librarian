@@ -113,7 +113,7 @@ __all__ = [
     "IMPORT_EXTERNAL_UNRESOLVABLE",
 ]
 
-_LOG = logging.getLogger("ai_librarian.indexer.pipeline")
+_LOG = logging.getLogger(__name__)
 
 
 def module_context_block(header, cap=15):

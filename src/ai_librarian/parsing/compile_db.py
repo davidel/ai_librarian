@@ -23,7 +23,7 @@ import subprocess
 
 from ai_librarian.parsing import make_db as _make_db
 
-_LOG = logging.getLogger("ai_librarian.parsing.compile_db")
+_LOG = logging.getLogger(__name__)
 
 #: Where generated DBs park when no committed one was found (Q1
 #: decision: inside the package root, so the next run *discovers* it

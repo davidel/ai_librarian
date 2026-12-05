@@ -25,7 +25,7 @@ from ai_librarian.websearch.http import HttpTransportError, browser_headers
 
 __all__ = ["FetchError", "fetch_url"]
 
-_LOG = logging.getLogger("ai_librarian.websearch")
+_LOG = logging.getLogger(__name__)
 
 _MAX_REDIRECT_HOPS = 4
 _OCR_MAX_PAGES = 5

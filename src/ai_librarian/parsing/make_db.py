@@ -30,7 +30,7 @@ import re
 import shlex
 import subprocess
 
-_LOG = logging.getLogger("ai_librarian.parsing.make_db")
+_LOG = logging.getLogger(__name__)
 
 #: Re-entry point from `compile_db.resolve_flag_source` (precedence:
 #: explicit > discovered > generated). `resolve_flag_source(...,

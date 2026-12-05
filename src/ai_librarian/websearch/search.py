@@ -40,7 +40,7 @@ __all__ = [
     "format_for_llm",
 ]
 
-_LOG = logging.getLogger("ai_librarian.websearch")
+_LOG = logging.getLogger(__name__)
 
 # Cap on provider-body context embedded into error messages: enough to
 # carry BrightData's error reason (e.g. "captcha or protection page
