@@ -440,6 +440,7 @@ class ProviderSpec:
   """`[providers.<name>]` registry entry. Read-only record."""
   pass
 
+
 class Config:
   """Resolved runtime configuration.
 
