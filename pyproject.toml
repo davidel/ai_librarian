@@ -26,6 +26,11 @@ dependencies = [
   "tree-sitter-cpp>=0.23",
 ]
 
+[project.urls]
+Homepage = "https://github.com/davidel/ai_librarian"
+Repository = "https://github.com/davidel/ai_librarian"
+Issues = "https://github.com/davidel/ai_librarian/issues"
+
 [project.optional-dependencies]
 # Indexing-setup extras: everything pip can provide for an indexing
 # job. System-natured tools (gcc, clang, make, cmake, meson, ninja,
