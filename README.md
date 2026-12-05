@@ -74,7 +74,7 @@ pip install 'ai-librarian[mcp] @ git+https://github.com/davidel/ai_librarian.git
 # carries the python-ish tooling; system-natured tools follow the
 # OS package path (pyproject.toml cannot name apt packages):
 pip install 'ai-librarian[index] @ git+https://github.com/davidel/ai_librarian.git'
-sudo apt-get install -y gcc clang make cmake meson ninja
+sudo apt-get install -y gcc clang make cmake meson ninja-build
 # Bazel workspaces additionally need bazelisk (→ bazel) plus the
 # bazel-compile-commands converter.
 # Development install (everything above + test tooling):
