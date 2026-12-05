@@ -222,6 +222,11 @@ DEFAULTS = {
 
 
 def _as_bool(value, name):
+  """Parse `value` as a bool for config field `name`.
+
+  Accepts Python bools and strings ("1/true/yes/on", "0/false/no/off/"").
+  Raises ConfigError on unparseable input.
+  """
   if isinstance(value, bool):
     return value
   if isinstance(value, str):
@@ -234,6 +239,11 @@ def _as_bool(value, name):
 
 
 def _as_float(value, name):
+  """Parse `value` as a float for config field `name`.
+
+  Rejects bool (subclass of int but not a real number here). Raises
+  ConfigError on unparseable input.
+  """
   if isinstance(value, bool):
     raise ConfigError(f"Config field {name} must be a number")
   if isinstance(value, (int, float)):
@@ -247,6 +257,11 @@ def _as_float(value, name):
 
 
 def _as_int(value, name):
+  """Parse `value` as an int for config field `name`.
+
+  Rejects bool. Accepts float only when it represents a whole number.
+  Raises ConfigError on unparseable input.
+  """
   if isinstance(value, bool):
     raise ConfigError(f"Config field {name} must be an integer")
   if isinstance(value, int):
@@ -262,12 +277,14 @@ def _as_int(value, name):
 
 
 def _as_str(value, name):
+  """Return `value` if it is a str, else raise ConfigError for field `name`."""
   if not isinstance(value, str):
     raise ConfigError(f"Config field {name} must be a string, got {value!r}")
   return value
 
 
 def _require(name, value):
+  """Return `value` if non-empty, else raise ConfigError for field `name`."""
   if value is None or value == "":
     raise ConfigError(f"Config field {name} is required")
   return value
@@ -301,6 +318,7 @@ class LlmProfile:
                max_tool_rounds=None,
                embedding=None,
                embedding_stack=None):
+    """Create one LLM profile with resolved transport fields."""
     self.name = name
     self.model = _require("model", _as_str(model, "model"))
     self.stack = list(stack)
@@ -341,10 +359,12 @@ class LlmProfile:
 
   @property
   def embedding_dimension(self):
+    """Embedding dimension for the profile's embedding lane."""
     raw = self.embedding.get("dimension", EMBEDDING_DIMENSION)
     return _as_int(raw, "embedding.dimension")
 
   def to_dict(self):
+    """Serialize LlmProfile to a plain dict."""
     return {
         "name": self.name,
         "model": self.model,
@@ -363,6 +383,7 @@ class LlmProfile:
     }
 
   def redacted_dict(self):
+    """Return to_dict minus the API key."""
     raw = self.to_dict()
     raw["api_key"] = "***" if raw["api_key"] else None
     raw["embedding"] = dict(raw["embedding"])
@@ -415,15 +436,21 @@ ProviderSpecBase = namedtuple(
 )
 
 
-class ProviderSpec(ProviderSpecBase):
+class ProviderSpec:
   """`[providers.<name>]` registry entry. Read-only record."""
   pass
 
-
 class Config:
-  """Resolved runtime configuration."""
+  """Resolved runtime configuration.
+
+  Holds all resolved knobs for one process: providers, LLM profiles,
+  index store URI, source lookup paths, embedding dimension, websearch
+  policy, and failure tally. Built once by `load_config` and shared
+  across the CLI, MCP server, indexer, and query layers.
+  """
 
   def __init__(self):
+    """Create an empty Config; populated by `_materialize`."""
     self.providers = {}
     self.profiles = {}
     self.index_store_uri = DEFAULTS["index_store_uri"]
@@ -458,6 +485,7 @@ class Config:
 
 
 def _env_api_key(api_key_env, environ):
+  """Read an API key from `environ[api_key_env]`; returns None if unset."""
   if not api_key_env:
     return None
   return environ.get(api_key_env)
@@ -602,6 +630,7 @@ def _resolve_embedding_lane(profile_raw, name, providers, profile_rpm, profile_t
 
 
 def _load_provider_registry(raw_providers):
+  """Build a {name: Provider} map from raw provider specs."""
   providers = {}
   for name, raw in (raw_providers or {}).items():
     if not isinstance(raw, dict):
@@ -626,6 +655,7 @@ def _load_provider_registry(raw_providers):
 
 
 def _read_config_file(path):
+  """Load a TOML/YAML config file into a dict; empty dict if missing."""
   with open(path) as handle:
     text = handle.read()
   if path.endswith((".yaml", ".yml")):
@@ -641,6 +671,7 @@ def _read_config_file(path):
 
 
 def _deep_merge(base, overlay):
+  """Recursively merge `overlay` into `base`; scalars replaced."""
   for key, value in overlay.items():
     if isinstance(value, dict) and isinstance(base.get(key), dict):
       _deep_merge(base[key], value)
@@ -649,6 +680,7 @@ def _deep_merge(base, overlay):
 
 
 def _env_overrides_tree(environ):
+  """Flatten `AI_LIBRARIAN_*` env vars into a nested config dict."""
   tree = {}
   for key in sorted(environ):
     if not key.startswith(ENV_PREFIX) or key == "AI_LIBRARIAN_CONFIG":
@@ -664,6 +696,7 @@ def _env_overrides_tree(environ):
 
 
 def _materialize_env_tree(tree):
+  """Flatten nested env-override tree into a leaf-value dict."""
   out = {}
   for key, value in tree.items():
     if key == "__value__":
@@ -698,6 +731,7 @@ def _env_list_value(text):
 
 
 def _validate_known_keys(raw):
+  """Reject any config keys not in the allowed schema."""
   unknown_top = set(raw) - set(TOP_LEVEL_FIELDS)
   if unknown_top:
     raise ConfigError(
@@ -731,6 +765,7 @@ def _client_flavor(raw, name):
 
 
 def _materialize_profile(name, raw, providers, environ):
+  """Build one `LlmProfile` from raw config + providers + environ."""
   entries_meta = _parse_stack(raw.get("model"), f"llm.{name}.model", providers)
   profile_client = _client_flavor(raw, name)
   profile_api_version = raw.get("api_version")
@@ -811,6 +846,7 @@ def _materialize_profile(name, raw, providers, environ):
 
 
 def _materialize(raw, environ):
+  """Build `Config` from raw dict, providers, and env overrides."""
   config = Config()
   config.providers = _load_provider_registry(raw.get("providers"))
   raw_llm = raw.get("llm", {})

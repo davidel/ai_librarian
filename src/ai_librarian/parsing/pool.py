@@ -54,6 +54,12 @@ class _PoolWorker:
   """
 
   def __init__(self, idle_timeout_s, spawner):
+    """Create a worker backed by a spawned child.
+
+    Args:
+      idle_timeout_s: per-request idle watchdog in seconds.
+      spawner: optional ``(request, conn) -> process`` callable for tests.
+    """
     self._idle_timeout_s = idle_timeout_s
     self._spawner = spawner
     self._process = None
@@ -122,13 +128,13 @@ class _PoolWorker:
     self._conn = parent_conn
 
   def _close_pipe(self):
+    """Close the pipe to the child, if open. Never raises."""
     if self._conn is not None:
       try:
         self._conn.close()
       except Exception:  # noqa: BLE001 — cleanup must never raise
         pass
       self._conn = None
-
 
 class ParseWorkerPool:
   """M persistent spawned parse children behind a lease protocol.

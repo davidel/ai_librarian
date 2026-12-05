@@ -102,6 +102,12 @@ def _add_levels():
 
 
 def _resolve_level(name):
+  """Resolve a level name/int alias to a logging level int.
+
+  Accepts standard names (info, debug...), extended names (spam,
+  verbose, debug0..debug3), aliases, or a raw int. Raises
+  ValueError on unrecognized input.
+  """
   key = str(name).strip().lower()
   if key in _LEVEL_ALIASES:
     return _LEVEL_ALIASES[key]
@@ -120,15 +126,23 @@ class Formatter(logging.Formatter):
   """
 
   def __init__(self, emit_extra=None):
+    """Create a compact-header formatter.
+
+    Args:
+      emit_extra: optional list of LogRecord attribute names appended
+        to each header (alog semantics), e.g. ["funcName"].
+    """
     super().__init__()
     self.emit_extra = list(emit_extra or ())
 
   def format(self, record):
+    """Render one log record as `LEVELYYMMDD HH:MM:SS.ffffff;PID;MODULE[;EXTRA]: message`."""
     header = self.make_header(record)
     message = (record.msg % record.args) if record.args else record.msg
     return "\n".join(f"{header}: {ln}" for ln in message.split("\n"))
 
   def formatTime(self, record, datefmt=None):
+    """Return `YYYYMMDD HH:MM:SS.ffffff` for `record`."""
     if datefmt:
       return time.strftime(datefmt, time.localtime(record.created))
     tstr = time.strftime("%Y%m%d %H:%M:%S", time.localtime(record.created))
@@ -136,6 +150,7 @@ class Formatter(logging.Formatter):
     return f"{tstr}.{usecs:06.0f}"
 
   def make_header(self, record):
+    """Build the compact header prefix for `record`."""
     lid = _SHORT_LEVEL_IDS.get(record.levelno, record.levelname[:2])
     header = f"{lid}{self.formatTime(record)};{os.getpid()};{record.module}"
     if self.emit_extra:
@@ -195,11 +210,21 @@ class FailureTally:
   """
 
   def __init__(self, logger=None):
+    """Create a failure tally ledger.
+
+    Args:
+      logger: logger for recording failures; defaults to module logger.
+    """
     self.logger = logger or logging.getLogger(__name__)
     self.failures = {}
     self._lock = threading.Lock()
 
   def record(self, what, detail):
+    """Record a failure under `what` category with `detail`.
+
+    Thread-safe. Logs at ERROR level so the failure is visible even
+    under `--log_level error`.
+    """
     with self._lock:
       self.failures.setdefault(what, []).append(detail)
     # ERROR, not WARNING: anything recorded here flips the process exit
@@ -210,7 +235,9 @@ class FailureTally:
 
   @property
   def total(self):
+    """Total number of recorded failure entries across all categories."""
     return sum(len(v) for v in self.failures.values())
 
   def exit_code(self):
+    """Return 1 if any failures were recorded, else 0."""
     return 1 if self.failures else 0

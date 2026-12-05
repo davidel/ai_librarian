@@ -557,6 +557,7 @@ def _add_config_override_args(sub):
 
 
 def _build_parsers():
+  """Build the argparse CLI with all subcommands and shared options."""
   parser = argparse.ArgumentParser(
       prog="ai_librarian",
       description="Index internal/private code libraries for AI agents.")
@@ -610,8 +611,11 @@ def _build_parsers():
 
 
 def main(argv=None):
-  parser = _build_parsers()
-  known = parser.parse_args(argv)
+  """CLI entrypoint: parse args, wire services, run the requested subcommand.
+
+  Returns the process exit code (0 on success, non-zero on failure).
+  """
+  known = _build_parsers().parse_args(argv)
   setup_logging(log_level=known.log_level,
                 log_file=known.log_file,
                 log_mod_levels=known.log_mod_levels)

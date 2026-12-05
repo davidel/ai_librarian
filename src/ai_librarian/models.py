@@ -41,6 +41,15 @@ def _require_tuple_span(name, value):
 
 
 def _validate_string_list(name, value):
+  """Validate `value` as a list of str, normalizing None to [].
+
+  Args:
+    name: field name used in error messages.
+    value: the value to validate, or None to return [].
+
+  Returns:
+    A list of str (copy of the input if already a list).
+  """
   if value is None:
     return []
   if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
@@ -49,6 +58,20 @@ def _validate_string_list(name, value):
 
 
 def _require_type(name, value, expected, allow_none=False):
+  """Type-check `value` against `expected`, returning None if allowed.
+
+  Args:
+    name: field name used in error messages.
+    value: the value to validate.
+    expected: the expected type or tuple of types.
+    allow_none: if True, None is accepted and returned as-is.
+
+  Returns:
+    `value` if valid (or None when allow_none and value is None).
+
+  Raises:
+    TypeError: if `value` is not of `expected` type.
+  """
   if value is None and allow_none:
     return None
   if not isinstance(value, expected):
@@ -153,10 +176,12 @@ class InstallSpec(InstallSpecBase):
     return self
 
   def to_dict(self):
+    """Serialize InstallSpec to a plain dict."""
     return dict(self._asdict())
 
   @classmethod
   def from_dict(cls, raw):
+    """Deserialize InstallSpec from a plain dict."""
     if not isinstance(raw, dict):
       raise TypeError("InstallSpec.from_dict expects a dict")
     return cls(**raw)
@@ -181,6 +206,7 @@ class PackageRecord(PackageRecordBase):
   LANGUAGES = ("python", "cpp")
 
   def _check_language(self, language):
+    """Validate `language` against registered language tags."""
     tags = _language_tags()
     if tags and language not in tags:
       raise ValueError(f"PackageRecord.language must be one of {tags!r}; "
@@ -198,6 +224,19 @@ class PackageRecord(PackageRecordBase):
       repo_subpath="",
       install_spec=None,
   ):
+    """Create a portable package identity record.
+
+    Args:
+      package_id: Stable ``{protocol}:{relative_path}`` id.
+      name: Human-readable package name.
+      version: Resolved version string.
+      language: One of the registered language tags.
+      origin_type: One of ORIGIN_TYPES.
+      root_folder_name: Directory name at the package root.
+      repo_url: Normalized remote URL (None for local packages).
+      repo_subpath: Subpath within the repo (default "").
+      install_spec: Resolved InstallSpec or None.
+    """
     if origin_type not in cls.ORIGIN_TYPES:
       raise ValueError(f"PackageRecord.origin_type must be one of {cls.ORIGIN_TYPES!r}")
     cls._check_language(cls, language)
@@ -216,6 +255,7 @@ class PackageRecord(PackageRecordBase):
     return self
 
   def to_dict(self):
+    """Serialize PackageRecord to a plain dict."""
     raw = dict(self._asdict())
     if raw["install_spec"] is not None:
       raw["install_spec"] = raw["install_spec"].to_dict()
@@ -223,6 +263,7 @@ class PackageRecord(PackageRecordBase):
 
   @classmethod
   def from_dict(cls, raw):
+    """Deserialize PackageRecord from a plain dict."""
     if not isinstance(raw, dict):
       raise TypeError("PackageRecord.from_dict expects a dict")
     raw = dict(raw)

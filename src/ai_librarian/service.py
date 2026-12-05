@@ -146,6 +146,11 @@ def websearch_services(config):
   max_chars = settings["fetch_max_chars"]
 
   def fetch(url):
+    """Fetch and extract text from `url` through the SSRF guard.
+
+    Returns the extracted plain text, or raises FetchError on any
+    acquisition/extraction failure.
+    """
     return fetch_url(http, url, max_chars=max_chars)
 
   return searcher, fetch

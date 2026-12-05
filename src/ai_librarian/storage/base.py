@@ -24,6 +24,13 @@ CAP_ATOMIC_MULTI_KEY = "atomic_multi_key"
 
 
 class Capability:
+  """Capability flag values declared by an IndexStore backend.
+
+  Backends list the optional features they support in `CAPABILITIES`.
+  Consumers check `CAP_FEATURE in store.CAPABILITIES` before calling
+  the corresponding method; unsupported calls raise
+  `UnsupportedCapabilityError`.
+  """
   TEXT_SEARCH = CAP_TEXT_SEARCH
   VECTOR_SEARCH = CAP_VECTOR_SEARCH
   ATOMIC_MULTI_KEY = CAP_ATOMIC_MULTI_KEY
@@ -109,6 +116,7 @@ class IndexStore:
 
 
 def _require_capability(store, name):
+  """Raise `UnsupportedCapabilityError` if `store` lacks `name`."""
   if name not in store.CAPABILITIES:
     raise UnsupportedCapabilityError(
         f"The backend {type(store).__name__} does not support {name}")
