@@ -530,6 +530,7 @@ def test_indexer_knobs_defaults_override_and_validation():
       "compile_commands": "auto",
       "compile_db_timeout_s": 180,
       "compile_db_max_groups": 600,
+      "compile_db_fallback_fatal": False,
   }
   # Partial YAML override keeps the unset siblings at their defaults.
   config = load_config(environ={}, overrides={"indexer": {"max_workers": 8,}})
@@ -541,6 +542,7 @@ def test_indexer_knobs_defaults_override_and_validation():
       "compile_commands": "auto",
       "compile_db_timeout_s": 180,
       "compile_db_max_groups": 600,
+      "compile_db_fallback_fatal": False,
   }
   # Parse-idle watchdog override: seconds of silence, positive float.
   config = load_config(environ={}, overrides={"indexer": {"parse_idle_timeout_s": 60}})
@@ -590,6 +592,18 @@ def test_compile_commands_knobs_defaults_override_and_validation():
   import ai_librarian.config as config_module
   assert config_module.INDEXER_COMPILE_DB_TIMEOUT_S == 180
   assert config_module.INDEXER_COMPILE_DB_MAX_GROUPS == 600
+  # Fallback escalation switch: bool parsed from config; unknown keys
+  # and non-bool values are loud.
+  config = load_config(environ={},
+                       overrides={"indexer": {
+                           "compile_db_fallback_fatal": True
+                       }})
+  assert config.indexer["compile_db_fallback_fatal"] is True
+  with pytest.raises(ConfigError, match="compile_db_fallback_fatal"):
+    load_config(environ={},
+                overrides={"indexer": {
+                    "compile_db_fallback_fatal": "lots"
+                }})
   # Validation: mode value, budget, and cap are all loud.
   with pytest.raises(ConfigError, match="compile_commands must be"):
     load_config(environ={}, overrides={"indexer": {"compile_commands": "yes"}})

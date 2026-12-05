@@ -174,6 +174,93 @@ def test_index_local_path_indexes_and_persists(tmp_path, monkeypatch):
   store.close()
 
 
+class _FallbackPipelineStub:
+  """Public-API pipeline double: real signature, canned run stats.
+
+  Lets the CLI's compile-db fallback escalation loop be exercised
+  hermetically (no clang session) while every other stage — source
+  loading, install-spec LLM call, store, tally — runs for real.
+  """
+
+  def __init__(self, *args, **kwargs):
+    pass
+
+  def run(self):
+    return {
+        "symbols": 2,
+        "llm_calls": 1,
+        "websearch_calls": 0,
+        "compile_db_fallbacks": [("generate-failed", "ws/root")],
+        "flag_source": "heuristic",
+    }
+
+
+def _patch_cli_fatal(monkeypatch, transport, db_path, roots, fatal):
+  """`_patch_cli` plus a fatal-or-not `indexer.compile_db_fallback_fatal`."""
+  import ai_librarian.cli as cli
+  from ai_librarian.config import load_config as real_load_config
+
+  def fake_open_store(config):
+    return SQLiteIndexStore(uri=db_path, embedding_dimension=FakeLLM.FAKE_DIM)
+
+  def fake_open_gateway(config):
+    from ai_librarian.llm.gateway import LLMGateway
+    profile = config.llm_profile("indexer_llm")
+    profile.embedding["dimension"] = FakeLLM.FAKE_DIM
+    return LLMGateway(profile,
+                      transports=[transport],
+                      retry_min_wait_s=0.1,
+                      retry_max_wait_s=1.0)
+
+  monkeypatch.setattr(cli, "_open_store", fake_open_store)
+  monkeypatch.setattr(cli, "_open_gateway", fake_open_gateway)
+  monkeypatch.setattr(
+      cli, "load_config",
+      lambda *a, **kw: real_load_config(environ={},
+                                        overrides={
+                                            "llm": {
+                                                "indexer_llm": {
+                                                    "model": "m1"
+                                                },
+                                            },
+                                            "source_lookup_paths": [roots],
+                                            "indexer": {
+                                                "compile_db_fallback_fatal": fatal,
+                                            },
+                                        }))
+  monkeypatch.setattr(cli, "IndexPipeline", _FallbackPipelineStub)
+
+
+def test_index_tallies_compile_db_fallback_when_fatal(tmp_path, monkeypatch):
+  """compile-db fallback + indexer.compile_db_fallback_fatal=true: the
+  degradation is escalated into a tally failure (exit code 1), for
+  deployments that must never index with guessed flags."""
+  roots = str(tmp_path / "A" / "B")
+  os.makedirs(roots)
+  lib = _make_lib(roots, "mylib")
+  db = str(tmp_path / "index.db")
+  transport = FakeLLM(model="m1")
+  transport.queue("m1", json.dumps(dict(_INSTALL_SPEC)))
+  _patch_cli_fatal(monkeypatch, transport, db, roots, fatal=True)
+  code = main(["--log_level", "error", "index", lib])
+  assert code == 1  # FailureTally: escalated compile-db fallback
+
+
+def test_index_compile_db_fallback_warn_only_by_default(tmp_path, monkeypatch):
+  """Default (fatal=false, doc §4): the same degradation is warned at
+  point of occurrence and on the run summary, but the run exits 0 — a
+  heuristic fallback is an honest degradation, not a failure."""
+  roots = str(tmp_path / "A" / "B")
+  os.makedirs(roots)
+  lib = _make_lib(roots, "mylib")
+  db = str(tmp_path / "index.db")
+  transport = FakeLLM(model="m1")
+  transport.queue("m1", json.dumps(dict(_INSTALL_SPEC)))
+  _patch_cli_fatal(monkeypatch, transport, db, roots, fatal=False)
+  code = main(["--log_level", "error", "index", lib])
+  assert code == 0
+
+
 def test_index_llm_failure_exits_2_with_deferred(tmp_path, monkeypatch):
   """Summaries failing mid-run must not lose the parsed package: exit
   2 (completed with deferrals), structural rows and the package

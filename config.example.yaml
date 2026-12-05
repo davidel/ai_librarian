@@ -95,6 +95,11 @@ indexer:
   # Safety cap on distinct flag-groups per package; at the cap the
   # tail merges into the largest group.
   compile_db_max_groups: 600
+  # What a compile-db → heuristic fallback means for the run: "false"
+  # (default, doc §4) warns and keeps going — a fallback is an honest
+  # degradation; "true" escalates it into a tally failure (exit 1),
+  # for deployments that must never index with guessed flags.
+  compile_db_fallback_fatal: false
 
 # Storage
 index_store_uri: "sqlite://~/.ai_librarian/index.db"

@@ -370,6 +370,11 @@ class IndexPipeline:
     self._compile_db_max_groups = compile_db_max_groups
     self._flag_groups = None
     self._flag_source = None
+    #: compile-db → heuristic degradations, one `(reason, detail)` pair
+    #: per docs/USE_COMPILE_COMMANDS.md §4 ("every fallback records a
+    #: tally event with the reason"); surfaced in the run stats for the
+    #: CLI's failure tally.
+    self.compile_db_fallbacks = []
     self._file_texts = {}
     self._module_headers = {}
     self._summaries = {}
@@ -444,6 +449,12 @@ class IndexPipeline:
         # zero symbols (tree-sitter ERROR nodes), so empty results can
         # never be silently conflated with clean parses.
         "parse_errors": dict(self.parse_errors),
+        # Doc §4 tally events: `(reason, detail)` pairs for every
+        # compile-db → heuristic degradation this run recorded, plus the
+        # winning flag source ("discovered:…", "generated:…", "heuristic",
+        # "off") so the run summary states where flags came from.
+        "compile_db_fallbacks": list(self.compile_db_fallbacks),
+        "flag_source": self._flag_source,
     })
     _LOG.info("indexed %s: %s symbols, %s llm calls, %s fresh skips, "
               "%s deferred", self._package.package_id, stats["symbols"],
@@ -467,6 +478,17 @@ class IndexPipeline:
       return None
     return dirs or None
 
+  def _record_flag_degradation(self, reason, detail):
+    """One compile-db → heuristic degradation (doc §4 tally event).
+
+    Appended to `compile_db_fallbacks` (surfaced via run stats) and
+    warned at point of occurrence, so the run log says *why* a
+    package got heuristic flags without flipping the exit code.
+    """
+    self.compile_db_fallbacks.append((reason, detail))
+    _LOG.warning("compile-db-fallback[%s] for %s: %s", reason, self._package.package_id,
+                 detail)
+
   def _flag_groups_for(self, package_root):
     """Resolved flag_groups for one package, or ``None`` (heuristic).
 
@@ -485,6 +507,7 @@ class IndexPipeline:
     entries, source = resolve_flag_source(
         package_root,
         mode=mode,
+        on_degradation=self._record_flag_degradation,
         timeout_s=(self._compile_db_timeout_s if self._compile_db_timeout_s is not None
                    else DEFAULT_GENERATE_TIMEOUT_S),
         max_groups=(self._compile_db_max_groups
@@ -499,7 +522,8 @@ class IndexPipeline:
         entries,
         package_root,
         max_groups=(self._compile_db_max_groups
-                    if self._compile_db_max_groups is not None else DEFAULT_MAX_GROUPS))
+                    if self._compile_db_max_groups is not None else DEFAULT_MAX_GROUPS),
+        on_degradation=self._record_flag_degradation)
     _LOG.info("compile-db %s for %s", source, package_root)
     return self._flag_groups
 

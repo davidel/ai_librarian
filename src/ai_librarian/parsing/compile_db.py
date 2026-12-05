@@ -495,7 +495,10 @@ def _usable(entries, package_root):
   return any(_entry_rel(entry, package_root) for entry in entries)
 
 
-def group_entries(entries, package_root, max_groups=DEFAULT_MAX_GROUPS):
+def group_entries(entries,
+                  package_root,
+                  max_groups=DEFAULT_MAX_GROUPS,
+                  on_degradation=None):
   """File -> canonical flags map plus the fallback (representative) set.
 
   Every package TU with a DB entry maps to its filtered flags. The
@@ -533,6 +536,9 @@ def group_entries(entries, package_root, max_groups=DEFAULT_MAX_GROUPS):
     merged = len(ordered) - cap
     _LOG.warning("compile-db groups capped at %d (merged %d into the largest)", cap,
                  merged)
+    if on_degradation is not None:
+      on_degradation("groups-capped",
+                     f"{merged} groups merged into the largest beyond cap {cap}")
     largest_flags, largest_files = ordered[0]
     for flags, files in ordered[cap:]:
       largest_files.update(files)
@@ -559,16 +565,33 @@ def group_entries(entries, package_root, max_groups=DEFAULT_MAX_GROUPS):
   return file_flags, fallback
 
 
-def build_flag_groups(entries, package_root, max_groups=DEFAULT_MAX_GROUPS):
+def build_flag_groups(entries,
+                      package_root,
+                      max_groups=DEFAULT_MAX_GROUPS,
+                      on_degradation=None):
   """Wire form for `ParseRequest.flag_groups`, or ``None`` without DB.
 
   A tuple of ``(flags_tuple, files_tuple)`` pairs; a pair with empty
   ``files`` is the fallback group: "every file not listed elsewhere
   parses with these flags". All elements are plain strings, so the
   value crosses the process boundary untouched.
+
+  ``on_degradation(reason, detail)`` — same contract as
+  `resolve_flag_source`; ``groups-capped`` fires when `max_groups`
+  merged smaller flag-strings into the representative set (§4 budgets).
+  Note the empty-case distinction: a DB with entries but no usable
+  anchors yields ``None`` silently — that path is the *resolver's*
+  ``no-entries`` event, not a cap event.
   """
-  file_flags, fallback = group_entries(entries, package_root, max_groups)
+  file_flags, fallback = group_entries(entries,
+                                       package_root,
+                                       max_groups,
+                                       on_degradation=on_degradation)
   if not file_flags or fallback is None:
+    # Defensive: `resolve_flag_source` pre-validates usability, so this
+    # is reachable only via direct calls with foreign entries.
+    if on_degradation is not None:
+      on_degradation("no-entries", f"entries={len(entries)}")
     return None
   pairs = []
   grouped = set()
@@ -586,35 +609,74 @@ def resolve_flag_source(package_root,
                         mode="auto",
                         timeout_s=DEFAULT_GENERATE_TIMEOUT_S,
                         max_groups=DEFAULT_MAX_GROUPS,
-                        generate=None):
+                        generate=None,
+                        on_degradation=None):
   """Precedence resolver: `(entries, source_name)` or `(None, None)`.
 
   Order (doc §3, Q4 decision): explicit configured path → discovered
   DB (`<root>`, `<root>/build`, one level up) → generated DB → none.
   A configured explicit path that fails to load logs a warning and
   falls through to discovery, so a typo never hard-fails indexing.
+
+  ``on_degradation(reason, detail)`` — optional callback, invoked once
+  at most per call with a stable machine reason so the caller can tally
+  the *why* (docs/USE_COMPILE_COMMANDS.md §4) without changing the
+  return shape: ``load-failed`` (DB unreadable/invalid), ``no-entries``
+  (DB produced but nothing anchors this package), ``generate-failed``
+  (no generator, tool failure, or unusable output). ``groups-capped``
+  fires separately via `build_flag_groups` when the group budget merged
+  smaller flag-sets.
   """
   root = os.path.realpath(package_root)
   if mode == "off":
     return None, None
+  degrade = on_degradation or (lambda reason, detail: None)
+
+  def _stage(entries, path):
+    """Outcome of one candidate DB: `(entries)` when usable, else the
+    `(reason, detail)` describing why it cannot serve this package."""
+    if entries is None:
+      return None, ("load-failed", path)
+    if not _usable(entries, root):
+      return None, ("no-entries", path)
+    return entries, None
+
+  explicit_miss = None
   if mode not in (None, "auto", ""):
-    entries = load_compile_db(mode)
-    if entries and _usable(entries, root):
+    entries, miss = _stage(load_compile_db(mode), mode)
+    if entries is not None:
       return entries, f"explicit:{mode}"
+    explicit_miss = miss
     _LOG.warning("configured compile_commands %s unusable for %s", mode, root)
+  discovery_miss = None
   for candidate in (
       os.path.join(root, DB_FILE_NAME),
       os.path.join(root, "build", DB_FILE_NAME),
       os.path.join(os.path.dirname(root), DB_FILE_NAME),
   ):
-    entries = load_compile_db(candidate)
-    if entries and _usable(entries, root):
+    entries, miss = _stage(load_compile_db(candidate), candidate)
+    if entries is not None:
       return entries, f"discovered:{candidate}"
+    if miss is not None and discovery_miss is None:
+      discovery_miss = miss
+  generation_miss = ("generate-failed", root)
   if mode == "auto":
     produce = generate or generate_compile_db
     produced = produce(root, timeout_s=timeout_s)
     if produced:
-      entries = load_compile_db(produced)
-      if entries and _usable(entries, root):
+      entries, miss = _stage(load_compile_db(produced), produced)
+      if entries is not None:
         return entries, f"generated:{produced}"
+      generation_miss = miss
+  # A run that rescues itself downstream never reports the earlier
+  # miss. The reported cause is the *final* stage's outcome: a bad
+  # explicit path masks everything behind it, and in "auto" mode a
+  # missing discovered DB is expected (that is why generation runs),
+  # so the generation attempt's outcome is the honest cause.
+  if explicit_miss is not None:
+    degrade(*explicit_miss)
+  elif mode == "auto":
+    degrade(*generation_miss)
+  elif discovery_miss is not None:
+    degrade(*discovery_miss)
   return None, None

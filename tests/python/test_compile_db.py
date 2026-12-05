@@ -414,5 +414,132 @@ def test_resolve_flag_source_unusable_db_falls_through(tmp_path):
   assert compile_db.resolve_flag_source(str(tmp_path), mode="auto") == (None, None)
 
 
+# ------------------------------------------------- degradation reporting
+
+
+def _record(reasons):
+  return lambda reason, detail: reasons.append((reason, detail))
+
+
+def test_resolve_flag_source_no_degradation_on_success(tmp_path):
+  _write(tmp_path, "a.cpp", "int a_fn() { return 1; }\n")
+  _db(tmp_path, [{
+      "directory": str(tmp_path),
+      "arguments": ["clang++", "-c", "a.cpp"],
+      "file": "a.cpp",
+  }])
+  reasons = []
+  entries, source = compile_db.resolve_flag_source(str(tmp_path),
+                                                   mode="auto",
+                                                   on_degradation=_record(reasons))
+  assert source == f"discovered:{os.path.join(str(tmp_path), 'compile_commands.json')}"
+  assert reasons == []
+
+
+def test_resolve_flag_source_generate_failed_reported(tmp_path):
+  reasons = []
+  entries, source = compile_db.resolve_flag_source(
+      str(tmp_path),
+      mode="auto",
+      generate=lambda root, timeout_s: None,
+      on_degradation=_record(reasons))
+  assert (entries, source) == (None, None)
+  assert reasons == [("generate-failed", os.path.realpath(str(tmp_path)))]
+
+
+def test_resolve_flag_source_no_entries_reported_for_foreign_output(tmp_path):
+  scratch = os.path.join(tmp_path, compile_db.SCRATCH_DIR_NAME)
+  produced = os.path.join(scratch, "compile_commands.json")
+
+  def fake_generate(root, timeout_s):
+    os.makedirs(scratch, exist_ok=True)
+    _db(scratch, [{
+        "directory": "/elsewhere",
+        "arguments": ["clang++", "-c", "foreign.cpp"],
+        "file": "foreign.cpp",
+    }])
+    return produced
+
+  reasons = []
+  entries, source = compile_db.resolve_flag_source(str(tmp_path),
+                                                   mode="auto",
+                                                   generate=fake_generate,
+                                                   on_degradation=_record(reasons))
+  assert (entries, source) == (None, None)
+  assert reasons == [("no-entries", produced)]
+
+
+def test_resolve_flag_source_load_failed_reported_for_broken_explicit(tmp_path):
+  broken = _write(tmp_path, "broken.json", "{not json")
+  reasons = []
+  entries, source = compile_db.resolve_flag_source(str(tmp_path),
+                                                   mode=broken,
+                                                   on_degradation=_record(reasons))
+  assert (entries, source) == (None, None)
+  assert reasons == [("load-failed", broken)]
+
+
+def test_resolve_flag_source_discovery_miss_without_generator(tmp_path):
+  # mode="auto" with no build-definition files (no generator): nothing
+  # was produced, so the generation stage reports `generate-failed`
+  # (a missing discovered DB is the expected no-DB baseline, not a
+  # degradation worth reporting on its own).
+  _write(tmp_path, "a.cpp", "int a_fn() { return 1; }\n")
+  reasons = []
+  entries, source = compile_db.resolve_flag_source(
+      str(tmp_path),
+      mode="auto",
+      generate=lambda root, timeout_s: None,
+      on_degradation=_record(reasons))
+  assert (entries, source) == (None, None)
+  assert reasons == [("generate-failed", os.path.realpath(str(tmp_path)))]
+
+
+def test_resolve_flag_source_no_degradation_callback_is_optional(tmp_path):
+  _write(tmp_path, "a.cpp", "int a_fn() { return 1; }\n")
+  _db(tmp_path, [{
+      "directory": str(tmp_path),
+      "arguments": ["clang++", "-c", "a.cpp"],
+      "file": "a.cpp",
+  }])
+  entries, source = compile_db.resolve_flag_source(str(tmp_path), mode="auto")
+  assert source.startswith("discovered:")
+
+
+def test_build_flag_groups_reports_groups_capped(tmp_path):
+  entries = _entries_for(tmp_path, [(f"f{i}.cpp", [f"-DFLAG{i}=1"]) for i in range(6)])
+  reasons = []
+  groups = compile_db.build_flag_groups(entries,
+                                        str(tmp_path),
+                                        max_groups=2,
+                                        on_degradation=_record(reasons))
+  assert groups is not None  # capped, not failed
+  assert len(groups) == 3  # two file groups + the representative
+  assert reasons == [("groups-capped", "4 groups merged into the largest beyond cap 2")]
+
+
+def test_build_flag_groups_no_degradation_within_budget(tmp_path):
+  entries = _entries_for(tmp_path, [("a.cpp", ["-DA=1"]), ("b.cpp", ["-DB=1"])])
+  reasons = []
+  groups = compile_db.build_flag_groups(entries,
+                                        str(tmp_path),
+                                        on_degradation=_record(reasons))
+  assert groups is not None
+  assert reasons == []
+
+
+def test_build_flag_groups_reports_no_entries_for_foreign_db(tmp_path):
+  entries = [{
+      "directory": "/elsewhere",
+      "arguments": ["clang++", "-c", "foreign.cpp"],
+      "file": "foreign.cpp",
+  }]
+  reasons = []
+  assert compile_db.build_flag_groups(entries,
+                                      str(tmp_path),
+                                      on_degradation=_record(reasons)) is None
+  assert reasons == [("no-entries", "entries=1")]
+
+
 if __name__ == "__main__":  # pragma: no cover
   raise SystemExit(pytest.main([__file__]))

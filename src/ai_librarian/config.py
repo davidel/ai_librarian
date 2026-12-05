@@ -95,6 +95,12 @@ INDEXER_PARSE_POOL_SIZE = _env_int("INDEXER_PARSE_POOL_SIZE", 1)
 INDEXER_COMPILE_COMMANDS = _env_str("INDEXER_COMPILE_COMMANDS", "auto")
 INDEXER_COMPILE_DB_TIMEOUT_S = _env_int("INDEXER_COMPILE_DB_TIMEOUT_S", 180)
 INDEXER_COMPILE_DB_MAX_GROUPS = _env_int("INDEXER_COMPILE_DB_MAX_GROUPS", 600)
+# Doc §4: heuristic fallback is the documented degradation (warn-only).
+# Opt-in `true` escalates a compile-db fallback into a tally failure
+# (exit code 1) for deployments that must never silently index with
+# guessed flags.
+INDEXER_COMPILE_DB_FALLBACK_FATAL = _env_str("INDEXER_COMPILE_DB_FALLBACK_FATAL",
+                                             "false")
 
 ENV_PREFIX = "AI_LIBRARIAN_"
 
@@ -186,6 +192,8 @@ DEFAULTS = {
         "compile_commands": INDEXER_COMPILE_COMMANDS,
         "compile_db_timeout_s": INDEXER_COMPILE_DB_TIMEOUT_S,
         "compile_db_max_groups": INDEXER_COMPILE_DB_MAX_GROUPS,
+        # Doc §4 escalation switch (string parsed in _materialize).
+        "compile_db_fallback_fatal": INDEXER_COMPILE_DB_FALLBACK_FATAL,
     },
     "websearch": {
         # "fallback": index locally when possible, else websearch the
@@ -932,6 +940,10 @@ def _materialize_indexer(raw_indexer, config):
   if compile_db_max_groups < 1:
     raise ConfigError("The indexer.compile_db_max_groups must be a positive "
                       "integer")
+  compile_db_fallback_fatal = _as_bool(
+      raw_indexer.get("compile_db_fallback_fatal",
+                      DEFAULTS["indexer"]["compile_db_fallback_fatal"]),
+      "indexer.compile_db_fallback_fatal")
   config.indexer = {
       "deferred_retry_rounds": rounds,
       "max_workers": workers,
@@ -940,6 +952,7 @@ def _materialize_indexer(raw_indexer, config):
       "compile_commands": compile_commands,
       "compile_db_timeout_s": compile_db_timeout_s,
       "compile_db_max_groups": compile_db_max_groups,
+      "compile_db_fallback_fatal": compile_db_fallback_fatal,
   }
 
 
