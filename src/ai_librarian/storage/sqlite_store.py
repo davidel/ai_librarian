@@ -118,6 +118,13 @@ class SQLiteIndexStore(IndexStore):
   })
 
   def __init__(self, uri="", embedding_dimension=None, **_ignored):
+    """Open (creating if needed) a SQLite v1 index store at `uri`.
+
+    `uri` may be a bare path, or `sqlite:///path` / `sqlite://path` form
+    where the leading `sqlite:` scheme is stripped. `embedding_dimension`
+    is required for vector search and must match every embedding width
+    written into `symbols_vec`.
+    """
     path = uri[2:] if uri.startswith("//") else uri
     self.path = _expand_user_path(path)
     if not self.path:
@@ -190,6 +197,7 @@ class SQLiteIndexStore(IndexStore):
     raise KeyError(f"Unknown KV kind {kind!r} (have {sorted(_KV_KINDS)!r})")
 
   def get(self, kind, key):
+    """Return the JSON blob stored under (kind, key), or None if absent."""
     table = self._require_kind(kind)
     with self._conn_lock:
       row = self._conn.execute(f"SELECT blob FROM {table} WHERE key = ?",
@@ -199,6 +207,8 @@ class SQLiteIndexStore(IndexStore):
     return json.loads(row[0])
 
   def set(self, kind, key, blob):
+    """Store the JSON-serializable `blob` under (kind, key), replacing
+    any existing value."""
     table = self._require_kind(kind)
     with self._write_scope():
       self._conn.execute(
@@ -207,11 +217,13 @@ class SQLiteIndexStore(IndexStore):
       )
 
   def delete(self, kind, key):
+    """Remove the record stored under (kind, key), if any."""
     table = self._require_kind(kind)
     with self._write_scope():
       self._conn.execute(f"DELETE FROM {table} WHERE key = ?", (key,))
 
   def scan(self, kind):
+    """Yield every key stored under `kind`."""
     table = self._require_kind(kind)
     # Rows are materialized inside the lock: the generator stays lazy
     # for the caller, while the cursor cannot outlive the lock window
@@ -222,6 +234,7 @@ class SQLiteIndexStore(IndexStore):
       yield json.loads(blob)
 
   def kind_size(self, kind):
+    """Return the number of records stored under `kind`."""
     table = self._require_kind(kind)
     with self._conn_lock:
       row = self._conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
@@ -229,6 +242,7 @@ class SQLiteIndexStore(IndexStore):
 
   # ------------------------------------------------- completion markers --
   def set_completed(self, marker):
+    """Record that the named pipeline stage/package is complete."""
     with self._write_scope():
       self._conn.execute(
           "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
@@ -236,6 +250,7 @@ class SQLiteIndexStore(IndexStore):
       )
 
   def is_completed(self, marker):
+    """Return True if `marker` was previously recorded complete."""
     with self._conn_lock:
       row = self._conn.execute("SELECT value FROM meta WHERE key = ?",
                                (f"completed:{marker}",)).fetchone()
@@ -349,6 +364,7 @@ class SQLiteIndexStore(IndexStore):
     return symbol.symbol_id
 
   def get_symbol(self, symbol_id):
+    """Return the persisted symbol record for `symbol_id`, or None."""
     return self.get("symbol", symbol_id)
 
   def dependencies(self, symbol_id):
@@ -360,6 +376,7 @@ class SQLiteIndexStore(IndexStore):
     return [row[0] for row in rows]
 
   def delete_symbol(self, symbol_id):
+    """Purge a symbol and all dependency edges touching it."""
     with self._write_scope():
       self._conn.execute("DELETE FROM symbols WHERE symbol_id = ?", (symbol_id,))
       self._conn.execute("DELETE FROM symbols_fts WHERE symbol_id = ?", (symbol_id,))
@@ -373,6 +390,7 @@ class SQLiteIndexStore(IndexStore):
       self._conn.execute("DELETE FROM kv_symbol WHERE key = ?", (symbol_id,))
 
   def upsert_package(self, package):
+    """Upsert a package record under `packages` and `kv_package`."""
     with self._write_scope():
       self._conn.execute(
           "INSERT OR REPLACE INTO packages (package_id, version, language, "
@@ -397,6 +415,7 @@ class SQLiteIndexStore(IndexStore):
       )
 
   def get_package(self, package_id):
+    """Return the persisted package record for `package_id`, or None."""
     return self.get("package", package_id)
 
   def delete_package(self, package_id):

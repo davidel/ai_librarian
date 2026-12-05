@@ -7,7 +7,7 @@ change detection throughout the pipeline. Its contract is deliberately
 narrow (see its docstring): formatting-only edits must not change the
 hash, token-level edits must.
 
-Design choices recorded here for future archaeology:
+Design notes:
 
 * *Why walk the tree instead of ``node.__repr__``?* Grammar versions bump
   node type names across releases (e.g. ``terminator`` vs ``;``). Hashing

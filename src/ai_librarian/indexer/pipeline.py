@@ -23,7 +23,7 @@ Stage order (each stage feeds the next):
 5. **GC** — symbols still stored for this package whose files no
    longer parse out of the tree are removed.
 
-Design choices recorded for future archaeology:
+Design notes:
 
 * *Why re-parse every run instead of trusting filestamps?* A stored
   size/mtime stamp matches trees that changed under the same stamp

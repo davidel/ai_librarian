@@ -53,35 +53,50 @@ class IndexStore:
 
   # ----------------------------------------------------------- KV core ---
   def get(self, kind, key):
+    """Return the JSON blob stored under (kind, key), or None if absent."""
     raise NotImplementedError
 
   def set(self, kind, key, blob):
+    """Store the JSON-serializable `blob` under (kind, key), replacing
+    any existing value."""
     raise NotImplementedError
 
   def delete(self, kind, key):
+    """Remove the record stored under (kind, key), if any."""
     raise NotImplementedError
 
   def scan(self, kind):
+    """Yield every key stored under `kind`."""
     raise NotImplementedError
 
   def kind_size(self, kind):
+    """Return the number of records stored under `kind`."""
     raise NotImplementedError
 
   # ------------------------------------------------- completion markers --
   def set_completed(self, marker):
+    """Record that the named pipeline stage/package is complete."""
     raise NotImplementedError
 
   def is_completed(self, marker):
+    """Return True if `marker` was previously recorded complete."""
     raise NotImplementedError
 
   # ------------------------------------------------- optional features ---
   def search_text(self, query, limit=10):
+    """Full-text search over indexed symbol text; returns up to `limit`
+    hits. Raises `UnsupportedCapabilityError` if not supported."""
     raise NotImplementedError
 
   def search_vector(self, embedding, limit=10):
+    """Vector (semantic) search over symbol embeddings; returns up to
+    `limit` hits. Raises `UnsupportedCapabilityError` if not supported."""
     raise NotImplementedError
 
   def transaction(self):
+    """Return a context manager that atomically commits on success and
+    rolls back on error; a no-op fallback if the backend lacks atomic
+    multi-key support."""
     raise NotImplementedError
 
   def dependencies(self, symbol_id):

@@ -1,17 +1,12 @@
 """Observability setup.
 
-Vendoring note: this module is a near-copy of
-`tools/superproxy/superproxy/logging_setup.py` (kept in sync manually;
-diff the two when changing either).
+One module consumed by CLI and MCP entrypoints: installs a compact log
+formatter and extended levels (SPAM=8, VERBOSE=9, DEBUG0..DEBUG3=11..14),
+honors `--log_level/--log_file/--log_mod_levels/--log_emit_extra`, and
+defaults to **stderr** — which enforces the MCP stdio rule (stdout is
+reserved for tool payloads) by construction.
 
-One module consumed by CLI and MCP entrypoints: installs the
-`alog`-style compact formatter and the extended levels (SPAM=8,
-VERBOSE=9, DEBUG0..DEBUG3=11..14), honors
-`--log_level/--log_file/--log_mod_levels/--log_emit_extra`, and defaults
-to **stderr** — which enforces the MCP stdio rule (stdout is reserved
-for tool payloads) by construction.
-
-Log lines use the `py_misc_utils.alog` compact header:
+Log lines use a compact header:
 
     LEVELYYMMDD HH:MM:SS.ffffff;PID;MODULE[;EXTRA...]
 
@@ -74,7 +69,7 @@ _LEVEL_ALIASES = {
     "critical": logging.CRITICAL,
 }
 
-# Two-character header ids, `py_misc_utils.alog` compatible.
+# Two-character header ids.
 _SHORT_LEVEL_IDS = {
     logging.CRITICAL: "CR",
     logging.ERROR: "ER",
@@ -93,14 +88,14 @@ _SHORT_LEVEL_IDS = {
 def _add_levels():
   """Register the extended levels on the logging module.
 
-  Mirrors `py_misc_utils.alog`: only `logging.addLevelName` is called —
-  that is what makes `record.levelname` and `getLevelName()` spell the
-  names correctly, and nothing else is needed. Convenience methods on
-  `logging.Logger` are deliberately NOT injected; call
-  `logger.log(DEBUG1, ...)` instead. Registration happens inside
-  `setup_logging()` rather than at import so that merely importing this
-  module has no global side effect. Idempotent by construction
-  (`addLevelName` overwrites), so no run-once latch is needed.
+  Only `logging.addLevelName` is called — that is what makes
+  `record.levelname` and `getLevelName()` spell the names correctly,
+  and nothing else is needed. Convenience methods on `logging.Logger`
+  are deliberately NOT injected; call `logger.log(DEBUG1, ...)` instead.
+  Registration happens inside `setup_logging()` rather than at import
+  so that merely importing this module has no global side effect.
+  Idempotent by construction (`addLevelName` overwrites), so no
+  run-once latch is needed.
   """
   for name, level in EXTENDED_LEVELS.items():
     logging.addLevelName(level, name)
@@ -117,7 +112,7 @@ def _resolve_level(name):
 
 
 class Formatter(logging.Formatter):
-  """`py_misc_utils.alog`-compatible formatter with compact headers.
+  """Formatter with compact headers.
 
   Header format: `LEVELYYMMDD HH:MM:SS.ffffff;PID;MODULE[;EXTRA...]`
   (e.g. `IN20261128 10:12:33.481002;4711;gateway`), one header per

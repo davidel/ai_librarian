@@ -9,7 +9,7 @@ package level** (see ``merge_header_and_impl``): `extract_file` marks
 body-less member declarations so the merge step can pair them with their
 out-of-line definitions.
 
-Design choices recorded for future archaeology:
+Design notes:
 
 * *Why merge at package level, not inside `extract_file`?* A single
   ``extract_file`` call sees one file; pairing a header with its impl

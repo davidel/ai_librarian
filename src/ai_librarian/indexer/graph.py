@@ -24,7 +24,7 @@ Resolution rules (all conservative — ambiguous means "no edge"):
   *skipped* (evidence only): picking one would be a guess, and a wrong
   edge is worse than a missing one (it corrupts SCC collapse).
 
-Design choices recorded for future archaeology:
+Design notes:
 
 * *Why Tarjan and not Kahn's algorithm?* Clusters are *SCCs*:
   mutually recursive symbols are summarized as one unit, and Kahn gives
