@@ -53,7 +53,7 @@ if os.environ.get("AI_E2E3_BLOCK_CLANG"):
     """Import blocker: any attribute access fails as ImportError."""
 
     def __getattr__(self, name):
-      raise ImportError("clang blocked by check_cpp_fixes (fallback scenario)")
+      raise ImportError("Clang blocked by check_cpp_fixes (fallback scenario)")
 
   sys.modules["clang"] = _BlockedClangModule()
 

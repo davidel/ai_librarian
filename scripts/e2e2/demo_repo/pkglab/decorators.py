@@ -8,6 +8,7 @@ def retry(times=3, delay=0.1):
   """Decorator: retry a flaky call up to `times` attempts."""
 
   def wrapper(func):
+
     @functools.wraps(func)
     def inner(*args, **kwargs):
       last_error = None
@@ -17,7 +18,7 @@ def retry(times=3, delay=0.1):
         except Exception as exc:  # noqa: BLE001
           last_error = exc
           time.sleep(delay * (attempt + 1))
-      raise RuntimeError(f"retry exhausted after {times} attempts") from last_error
+      raise RuntimeError(f"Retry exhausted after {times} attempts") from last_error
 
     return inner
 

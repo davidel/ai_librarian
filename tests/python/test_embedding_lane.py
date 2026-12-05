@@ -46,7 +46,7 @@ class _LaneFake(LLMTransport):
     self.embed_calls += 1
     if self.fail_next > 0:
       self.fail_next -= 1
-      raise TransportError(f"scripted failure from {self._model!r}")
+      raise TransportError(f"Scripted failure from {self._model!r}")
     digest = hashlib.sha256(f"{self._model}:{text}".encode()).digest()
     return [digest[i] / 16.0 for i in range(16)]
 
@@ -82,7 +82,7 @@ class _TransportSpy:
     return self.base_url_arg
 
   def embed(self, text):
-    raise TransportError("the spy never serves")
+    raise TransportError("The spy never serves")
 
 
 def _profile(overrides, environ=None):
@@ -592,7 +592,7 @@ class _AzureTransportSpy(LLMTransport):
     return self.base_url_arg
 
   def embed(self, text):
-    raise TransportError("the spy never serves")
+    raise TransportError("The spy never serves")
 
 
 def test_gateway_builds_azure_lane_transport(monkeypatch):

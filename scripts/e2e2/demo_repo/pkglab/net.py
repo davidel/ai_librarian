@@ -69,4 +69,4 @@ class HttpClient:
         return FetchResult(url=url, status=200, body="")
       except OSError as exc:
         last_error = exc
-    raise ConnectionError(f"giving up on {url}") from last_error
+    raise ConnectionError(f"Giving up on {url}") from last_error

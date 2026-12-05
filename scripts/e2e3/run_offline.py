@@ -152,7 +152,7 @@ def _fixture_root(gt):
   cached = os.path.join(CACHE, gt["name"])
   if os.path.isdir(cached):
     return cached
-  raise SystemExit(f"fixture {gt['name']}: no tracked fixture under "
+  raise SystemExit(f"Fixture {gt['name']}: no tracked fixture under "
                    f"{tracked} and nothing cached under {CACHE} (run "
                    f"scripts/e2e3/fetch_fixtures.py)")
 
@@ -175,7 +175,7 @@ def _verify_local_fixture_sha(gt, tracked_root):
   """A tracked fixture is drift-checked against its GT sha pin."""
   actual = _fixture_content_sha(tracked_root)
   if actual != gt["sha"]:
-    raise SystemExit(f"tracked fixture {gt['name']} content drift: "
+    raise SystemExit(f"Tracked fixture {gt['name']} content drift: "
                      f"{actual} != {gt['sha']}")
 
 

@@ -31,19 +31,19 @@ class BatchTask:
   def start(self):
     """Move a pending task into the running state."""
     if self.state is not TaskState.PENDING:
-      raise ValueError(f"cannot start task in state {self.state}")
+      raise ValueError(f"Cannot start task in state {self.state}")
     self.state = TaskState.RUNNING
 
   def complete(self):
     """Mark a running task as done."""
     if self.state is not TaskState.RUNNING:
-      raise ValueError(f"cannot complete task in state {self.state}")
+      raise ValueError(f"Cannot complete task in state {self.state}")
     self.state = TaskState.DONE
 
   def fail(self, message):
     """Mark a running task as failed with an error message."""
     if self.state is not TaskState.RUNNING:
-      raise ValueError(f"cannot fail task in state {self.state}")
+      raise ValueError(f"Cannot fail task in state {self.state}")
     self.state = TaskState.FAILED
     self.error = message
 

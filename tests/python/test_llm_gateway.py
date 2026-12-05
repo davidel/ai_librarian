@@ -154,7 +154,7 @@ def test_rate_limiter_none_never_sleeps(monkeypatch):
   from ai_librarian.llm import gateway
 
   def _explode(_seconds):
-    raise AssertionError("unlimited limiter must not sleep")
+    raise AssertionError("Unlimited limiter must not sleep")
 
   monkeypatch.setattr(time_mod, "sleep", _explode)
   limiter = gateway.RateLimiter(requests_per_minute=None)
