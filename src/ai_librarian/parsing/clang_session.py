@@ -527,7 +527,13 @@ def _walk_one(c, out, seen_ids, package_root, def_keys=None):
   loc = c.location.file
   if loc is None:
     return
-  rel = os.path.relpath(loc.name, package_root).replace(os.sep, "/")
+  # Attribute through the realpath, matching the per-file backend's
+  # rule: Bazel's compile_commands entries spell cursors through the
+  # analysis execroot (a symlink farm whose targets are the real
+  # workspace files, doc §7b), so the raw name can live outside the
+  # package root while the file itself sits inside it.
+  real = os.path.realpath(loc.name)
+  rel = os.path.relpath(real, package_root).replace(os.sep, "/")
   if rel.startswith(".."):
     return
   qname = qualified_name(c)

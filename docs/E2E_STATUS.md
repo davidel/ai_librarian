@@ -1,8 +1,8 @@
 # E2E Status
 
-Last updated: 2026-12-03 (end of session, R3 Phase A landed). Next
-session continues with the R3 resolution-driven roadmap (see Roadmap).
-Blessed run baselines live in `scripts/e2e3/README.md`.
+Last updated: 2026-12-05 (compile-commands flag source + e2e3 runner
+flip). Previous checkpoint: 2026-12-03 (R3 Phase A). Blessed run
+baselines live in `scripts/e2e3/README.md`.
 
 ## Rigs
 
@@ -18,6 +18,30 @@ LLM transport (public `FakeLLM` seam: valid summary payloads for both
 schemas, sha256-hash embeddings) and `websearch_config=None`. A socket
 spy counts every connect attempt made while the pipeline runs; a
 nonzero count fails the run, so "no network" is enforced, not assumed.
+
+## Verified results (2026-12-05, compile-commands runner flip)
+
+Runner: `scripts/e2e3/run_offline.py` now resolves
+`compile_commands.json` per the shipped default (`INDEXER_COMPILE_COMMANDS=auto`;
+`off` keeps the legacy heuristic run for A/B). Golden:
+`check_cpp_fixes.py --scenario cascade` re-blessed 2345 → 2324
+(environment/toolchain drift, reproduced identically on pre-change
+main).
+
+| Fixture       | Commit | Checks | Notes |
+|---------------|--------|--------|-------|
+| demo-bazel    | tracked fixture | **11/11** | Discovered workspace DB (Bazel `rules_cc`); §7b path end to end: `main→greet` edge + define-gated `greet()` only with real flags (`off` = 7/9). Lives under `scripts/e2e3/fixtures/demo-bazel/`, drift-checked against the GT content-hash pin. |
+| pybind11      | `a2e59f0e7065` | 36/36 | Header-only workspace (`include/pybind11`): generation soft-falls back with a §4 `generate-failed` event; identical to `off`. |
+| fmt           | `50ba042c` | **40/40** | Full pass on the regenerated snapshot; GT anchor edges re-blessed to intra-core.h rows (old rows were toolchain drift, same family as the golden re-bless). |
+| abseil-cpp    | `255c84da` | **18/18** | 52s; two new allowlist entries (see GT comment); generation soft-falls back (§4 event) because the *pruned* CMake configure fails — honest. |
+| nlohmann-json | `9cca280a` | **28/28** | Full pass after the fixture was actually fetched (the earlier "stale snapshot" failures were unfetched-repo artifacts). |
+| attrs / requests / httpx / pydantic | pinned | 47/47, 35/35, 36/36, 41/41 | Python fixtures, unaffected; baselines re-verified after the fetch. |
+
+- Zero socket connects in every run; zero deferred symbols; parse
+  errors limited to the documented shims.
+- The `demo-bazel` fixture is the first end-to-end negative-path A/B:
+  the same workspace passes with real flags and fails (define-gated
+  header unparsable, `greet` absent) with `INDEXER_COMPILE_COMMANDS=off`.
 
 ## Verified results (2026-12-03, post-cascade)
 

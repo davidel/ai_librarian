@@ -1,0 +1,42 @@
+# Fixture: demo-bazel — Bazel `rules_cc` workspace with a committed
+# workspace-level compile_commands.json (the doc §7b verification
+# record's fixture, from `bazel-compile-commands` v0.22.4).
+#
+# This fixture exercises the compile-commands *discovery* path end to
+# end: the DB sits at the workspace root (not include/), its single TU
+# entry re-anchors from the (deleted) Bazel execroot onto the package
+# root, and `-DDEMO_GREET=1` comes from the BUILD.bazel copts — the
+# define-gated `greet()` symbol is only visible with real flags.
+# Tracked fixture (no fetch step): the runner scores it from
+# scripts/e2e3/fixtures/demo-bazel whenever the cache has no copy,
+# after verifying the dir's content hash against the `sha` pin below
+# (BUILD.bazel, MODULE.bazel, main/{greet.h,greet.cc,app.cc} and the
+# committed compile_commands.json).
+# sha = _fixture_content_sha(fixture_dir) (see run_offline.py).
+sha: 4bb8b8c58c8a6380370863c29611bfdfa89b9156
+language: cpp
+workspace: .
+
+# Every file must appear; greet.cc must parse clean under the
+# discovered flags (a heuristic-only parse leaves greet() undefined).
+expected_files_present:
+  - main/greet.h
+  - main/greet.cc
+  # BUILD.bazel / MODULE.bazel are build-definition files, not
+  # adapter-bound sources — the walker (correctly) excludes them.
+
+parse_error_threshold: 0
+
+headline_symbols:
+  - ::greet
+  - ::main
+
+anchor_edges:
+  - ["::main", "::greet"]
+
+store:
+  symbols_min: 2
+  edges_min: 1
+  completion_markers: true
+
+dep_tree_hash_stable: true

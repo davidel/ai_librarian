@@ -122,6 +122,12 @@ _DROP_EXACT = frozenset([
     "-MP",
     "-MM",
 ])
+#: GCC-only selectors that arrive via the generic `-fno-` keep-prefix
+#: but that clang rejects outright (Bazel toolchains emit them
+#: unconditionally). Matched *after* prefix rules — `-fno-` is otherwise
+#: a legitimate semantic keep (`-fno-exceptions` etc.), so a prefix
+#: blacklist would over-drop.
+_DROP_EXACT_GCC_ONLY = frozenset(["-fno-canonical-system-headers"])
 
 #: Flags whose following/glued value is a filesystem path relative to
 #: the DB entry's build `directory` (`_anchor_flags`).
@@ -399,6 +405,9 @@ def resolve_flags(arguments):
     if arg in _DROP_EXACT or arg.startswith(_DROP_PREFIXES) or _is_source_name(arg):
       # The dep-file trio consumes a following file name.
       index += 2 if arg in ("-MF", "-MT", "-MJ") and following is not None else 1
+      continue
+    if arg in _DROP_EXACT_GCC_ONLY:
+      index += 1
       continue
     if arg.startswith(_KEEP_PREFIXES) or arg in _KEEP_EXACT:
       flags.append(arg)

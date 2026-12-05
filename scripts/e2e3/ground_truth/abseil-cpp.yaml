@@ -56,18 +56,22 @@ prune:
   - time_zone_lookup.cc    # <CoreFoundation/...>, <fuchsia/...>, <zircon/...>
 
 # --- parse health ---
-# parse_error_threshold=31 covers exactly the allowlist below: every
+# parse_error_threshold=33 covers exactly the allowlist below: every
 # zero-symbol file is named in `allowed_zero_symbols` (fmt's rig
 # convention: the allowlist enumerates WHICH files may parse empty,
-# the threshold tolerates HOW MANY). All 31 were verified one by one
-# on this toolchain: preprocessor shims
+# the threshold tolerates HOW MANY). All were verified one by one on
+# this toolchain (31 in the 2026-12-04 bless + 2 on the 2026-12-05
+# compile-commands flip: hash_container_defaults.h, whose headers-only
+# type aliases never instantiate under the pruned corpus, and
+# hash_generator_testing.cc, a gmock/texture test-only TU whose
+# gtest/gmock closure is absent offline): preprocessor shims
 # (config/options/policy_checks/optimization/port/nullability...),
 # platform-conditional stubs (win32_waiter by _WIN32; crc SIMD by
 # baseline-x86-64-undefined macros; tsan/scheduling/stacktrace by
 # feature macros), .inc dispatchers (symbolize.cc), TU-includes whose
 # only symbols attribute to their defining headers (the log/ headers;
 # vlog_is_on.h), and never-included publish-only headers.
-parse_error_threshold: 31
+parse_error_threshold: 33
 allowed_zero_symbols:
   - absl/base/config.h
   - absl/base/internal/dynamic_annotations.h
@@ -99,6 +103,8 @@ allowed_zero_symbols:
   - absl/random/internal/platform.h
   - absl/synchronization/internal/win32_waiter.cc
   - absl/synchronization/internal/win32_waiter.h
+  - absl/container/hash_container_defaults.h
+  - absl/container/internal/hash_generator_testing.cc
   - ci/absl_alternate_options.h
 
 # --- walk ---

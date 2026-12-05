@@ -42,6 +42,27 @@ deliberately NOT declared in `pyproject.toml`:
 Everything else (pyyaml, pytest, the editable install) is already part
 of the environment used to develop the project.
 
+## Blessed baselines (2026-12-05, compile-commands runner flip)
+
+The runner now resolves `compile_commands.json` (shipped default
+`auto`; `INDEXER_COMPILE_COMMANDS=off` reproduces the legacy heuristic
+run for A/B). Golden `check_cpp_fixes.py --scenario cascade`
+re-blessed 2345 → 2324 (environment/toolchain drift, reproduced
+identically on pre-change main). All fixtures fetched at their pins
+and re-run; snapshots regenerated `--fresh` for the Python set.
+
+| Fixture       | Checks | Notes | sha       |
+|---------------|--------|-------|-----------|
+| demo-bazel    | 11/11  | New tracked fixture (`scripts/e2e3/fixtures/demo-bazel/`, no fetch step, drift-checked vs the GT content-hash pin): Bazel `rules_cc` workspace with a committed workspace-level DB (§7b path). Real flags produce the define-gated `greet()` and the `main→greet` call edge; `off` scores 7/9 (negative-path A/B). | local |
+| pybind11      | 36/36  | Header-only workspace: generation soft-falls back (`generate-failed` §4 event); identical results with `off`. | a2e59f0e7 |
+| fmt           | 40/40  | Full pass on the regenerated snapshot; GT anchor edges re-blessed to intra-core.h rows (old rows were toolchain drift). | 50ba042c2 |
+| abseil-cpp    | 18/18  | Two new allowlist entries (see GT comment); pruned-corpus configure fails → honest §4 fallback. | 255c84dad |
+| nlohmann-json | 28/28  | Full pass once the fixture was actually fetched (earlier snapshot failures were unfetched-repo artifacts). | 9cca280a4 |
+| attrs         | 47/47  | Python; unaffected. | cfc9a33b8 |
+| requests      | 35/35  | Python; unaffected. | 021dc729f |
+| httpx         | 36/36  | Python; unaffected. | 26d48e067 |
+| pydantic      | 41/41  | Python; unaffected. | 63bb6f491 |
+
 ## Blessed baselines (2026-12-04, walker-fix commit)
 
 Numbers below are frozen from verified `--fresh` (cold) runs — index

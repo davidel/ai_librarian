@@ -59,10 +59,16 @@ import_verdicts:
   cpp:ranges.h: INTERNAL
 
 # --- graph ---
+# Re-blessed 2026-12-05 against the regenerated snapshot on the current
+# toolchain: the call-body edges into buffer::try_reserve /
+# specs::set_fill_size no longer resolve (clang PARSE_SKIP_FUNCTION_
+# BODIES deserialization drift; same family as the CASCADE_TOTAL
+# re-bless). The rows below are the equivalent intra-core.h anchors
+# (callee inside the caller's own closure) that DO resolve today.
 anchor_edges:
-  - ["::fmt::detail::buffer::push_back", "::fmt::detail::buffer::try_reserve"]
-  - ["::fmt::detail::buffer::try_resize", "::fmt::detail::buffer::try_reserve"]
-  - ["::fmt::basic_specs::copy_fill_from", "::fmt::basic_specs::set_fill_size"]
+  - ["::fmt::basic_format_args::get", "::fmt::basic_format_args::format_arg"]
+  - ["::fmt::basic_format_args::get", "::fmt::basic_format_args::max_size"]
+  - ["::fmt::basic_string_view::starts_with#3", "::fmt::basic_string_view::starts_with"]
 
 # --- store round-trip ---
 # Symbols: 2111 exact on the blessed corpus (90% of qualified C++

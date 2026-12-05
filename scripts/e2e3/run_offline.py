@@ -8,6 +8,7 @@ truth. Exit code 0 iff every assertion passes.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -32,6 +33,11 @@ CACHE = ".chatty/scratch/e2e3/repos"
 EXPORTS = ".chatty/scratch/e2e3/exports"
 GT_DIR = "scripts/e2e3/ground_truth"
 BUILD = ".chatty/scratch/e2e3/build"
+# Hand-curated fixtures tracked IN THE REPO (no fetch step): the
+# runner scores them from here whenever the cache has no copy. A
+# fixture dir carries its own `sha` under this root (drift-checked
+# against the GT by _verify_local_fixture_sha below).
+FIXTURES = "scripts/e2e3/fixtures"
 
 # Provider fixtures for `deps`: same pinned SHAs as fetch_fixtures.py
 # (the pin itself is verified there). urllib3 is a CURATED requests-
@@ -135,16 +141,55 @@ def _dep_workspaces(gt):
   return [(dep, _materialize(dep)) for dep in gt.get("deps", [])]
 
 
+def _fixture_root(gt):
+  """The fixture's source root: the tracked in-repo fixture (drift-
+  checked, authoritative) when one exists, else the fetched cache copy
+  — a fresh clone can run without the fetch step."""
+  tracked = os.path.join(FIXTURES, gt["name"])
+  if os.path.isdir(tracked):
+    _verify_local_fixture_sha(gt, tracked)
+    return tracked
+  cached = os.path.join(CACHE, gt["name"])
+  if os.path.isdir(cached):
+    return cached
+  raise SystemExit(f"fixture {gt['name']}: no tracked fixture under "
+                   f"{tracked} and nothing cached under {CACHE} (run "
+                   f"scripts/e2e3/fetch_fixtures.py)")
+
+
+def _fixture_content_sha(root):
+  """Deterministic 40-hex content hash of a tracked fixture dir."""
+  parts = []
+  for dirpath, dirnames, filenames in os.walk(root):
+    dirnames[:] = [d for d in dirnames if d != ".git"]
+    for name in sorted(filenames):
+      full = os.path.join(dirpath, name)
+      rel = os.path.relpath(full, root).replace(os.sep, "/")
+      with open(full, "rb") as handle:
+        parts.append(f"{rel}|{hashlib.sha256(handle.read()).hexdigest()}")
+  # 40 hex, the GT schema's sha width (git-SHA convention).
+  return hashlib.sha256("\n".join(sorted(parts)).encode("utf-8")).hexdigest()[:40]
+
+
+def _verify_local_fixture_sha(gt, tracked_root):
+  """A tracked fixture is drift-checked against its GT sha pin."""
+  actual = _fixture_content_sha(tracked_root)
+  if actual != gt["sha"]:
+    raise SystemExit(f"tracked fixture {gt['name']} content drift: "
+                     f"{actual} != {gt['sha']}")
+
+
 def _fixture_workspace(gt):
   """Workspace for the fixture itself: a pruned BUILD copy when the
-  YAML specifies `prune`, else the pristine cache directory."""
+  YAML specifies `prune`, else the pristine source directory."""
   spec = gt.get("prune")
+  root = _fixture_root(gt)
   if not spec:
-    return os.path.join(CACHE, gt["name"], gt["workspace"])
+    return os.path.join(root, gt["workspace"])
   dest = os.path.join(BUILD, gt["name"])
   shutil.rmtree(dest, ignore_errors=True)
   os.makedirs(os.path.dirname(dest), exist_ok=True)
-  shutil.copytree(os.path.join(CACHE, gt["name"], gt["workspace"]),
+  shutil.copytree(os.path.join(root, gt["workspace"]),
                   dest,
                   ignore=shutil.ignore_patterns(*spec))
   return dest
@@ -156,7 +201,7 @@ def _score(gt, stats, snap):
   def ck(ok, label, detail=""):
     checks.append((ok, label, detail))
 
-  present = _source_files(os.path.join(CACHE, gt["name"], gt["workspace"]))
+  present = _source_files(os.path.join(_fixture_root(gt), gt["workspace"]))
   # Dep providers are walked from their materialized workspaces: their
   # files share the package namespace the consumer's imports resolve
   # against.
@@ -249,7 +294,8 @@ def _index_package(store, name, workspace, language, connects, pool=None):
                              websearch_config=None,
                              clang_session=ClangSession(),
                              parse_pool=pool,
-                             compile_commands="off")
+                             compile_commands=os.environ.get("INDEXER_COMPILE_COMMANDS",
+                                                             "auto"))
     t0 = time.time()
     stats = pipeline.run()
     elapsed = time.time() - t0
