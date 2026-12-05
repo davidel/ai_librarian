@@ -30,10 +30,10 @@ main).
 
 | Fixture       | Commit | Checks | Notes |
 |---------------|--------|--------|-------|
-| demo-bazel    | tracked fixture | **11/11** | Discovered workspace DB (Bazel `rules_cc`); §7b path end to end: `main→greet` edge + define-gated `greet()` only with real flags (`off` = 7/9). Lives under `scripts/e2e3/fixtures/demo-bazel/`, drift-checked against the GT content-hash pin. |
-| pybind11      | `a2e59f0e7065` | 36/36 | Header-only workspace (`include/pybind11`): generation soft-falls back with a §4 `generate-failed` event; identical to `off`. |
+| demo-bazel    | tracked fixture | **11/11** | Discovered workspace DB (Bazel `rules_cc`); exercised end to end: `main→greet` edge + define-gated `greet()` only with real flags (`off` = 7/9). Lives under `scripts/e2e3/fixtures/demo-bazel/`, drift-checked against the GT content-hash pin. |
+| pybind11      | `a2e59f0e7065` | 36/36 | Header-only workspace (`include/pybind11`): generation soft-falls back with a `generate-failed` event; identical to `off`. |
 | fmt           | `50ba042c` | **40/40** | Full pass on the regenerated snapshot; GT anchor edges re-blessed to intra-core.h rows (old rows were toolchain drift, same family as the golden re-bless). |
-| abseil-cpp    | `255c84da` | **18/18** | 52s; two new allowlist entries (see GT comment); generation soft-falls back (§4 event) because the *pruned* CMake configure fails — honest. |
+| abseil-cpp    | `255c84da` | **18/18** | 52s; two new allowlist entries (see GT comment); generation soft-falls back (tally event) because the *pruned* CMake configure fails — honest. |
 | nlohmann-json | `9cca280a` | **28/28** | Full pass after the fixture was actually fetched (the earlier "stale snapshot" failures were unfetched-repo artifacts). |
 | attrs / requests / httpx / pydantic | pinned | 47/47, 35/35, 36/36, 41/41 | Python fixtures, unaffected; baselines re-verified after the fetch. |
 

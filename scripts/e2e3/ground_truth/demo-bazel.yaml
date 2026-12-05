@@ -1,6 +1,6 @@
 # Fixture: demo-bazel — Bazel `rules_cc` workspace with a committed
-# workspace-level compile_commands.json (the doc §7b verification
-# record's fixture, from `bazel-compile-commands` v0.22.4).
+# workspace-level compile_commands.json (from `bazel-compile-commands`
+# v0.22.4).
 #
 # This fixture exercises the compile-commands *discovery* path end to
 # end: the DB sits at the workspace root (not include/), its single TU

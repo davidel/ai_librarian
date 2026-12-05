@@ -145,8 +145,8 @@ def _index_one(target,
         compile_db_max_groups=config.indexer["compile_db_max_groups"],
         parse_pool=parse_pool)
     stats = pipeline.run()
-    # compile-db → heuristic degradations (docs/USE_COMPILE_COMMANDS.md
-    # §4): warned at point of occurrence by the pipeline; here they are
+    # compile-db → heuristic degradations: warned at point of occurrence
+    # by the pipeline; here they are
     # re-surfaced on the run summary, and — with
     # `indexer.compile_db_fallback_fatal` — escalated into a tally
     # failure (exit code 1) for deployments that must never index with

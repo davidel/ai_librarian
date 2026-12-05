@@ -363,16 +363,16 @@ class IndexPipeline:
     self._websearch_config = websearch_config
     self._web_searcher = web_searcher
     self._fetch_url_fn = fetch_url_fn
-    #: compile_commands.json resolution (docs/USE_COMPILE_COMMANDS.md):
-    #: resolved once per run, lazily on first C++ parse.
+    #: compile_commands.json resolution, resolved once per run,
+    #: lazily on first C++ parse.
     self._compile_commands = compile_commands
     self._compile_db_timeout_s = compile_db_timeout_s
     self._compile_db_max_groups = compile_db_max_groups
     self._flag_groups = None
     self._flag_source = None
     #: compile-db → heuristic degradations, one `(reason, detail)` pair
-    #: per docs/USE_COMPILE_COMMANDS.md §4 ("every fallback records a
-    #: tally event with the reason"); surfaced in the run stats for the
+    #: per contract ("every fallback records a tally event with the
+    #: reason"); surfaced in the run stats for the
     #: CLI's failure tally.
     self.compile_db_fallbacks = []
     self._file_texts = {}
@@ -449,7 +449,7 @@ class IndexPipeline:
         # zero symbols (tree-sitter ERROR nodes), so empty results can
         # never be silently conflated with clean parses.
         "parse_errors": dict(self.parse_errors),
-        # Doc §4 tally events: `(reason, detail)` pairs for every
+        # Tally events: `(reason, detail)` pairs for every
         # compile-db → heuristic degradation this run recorded, plus the
         # winning flag source ("discovered:…", "generated:…", "heuristic",
         # "off") so the run summary states where flags came from.
@@ -479,7 +479,7 @@ class IndexPipeline:
     return dirs or None
 
   def _record_flag_degradation(self, reason, detail):
-    """One compile-db → heuristic degradation (doc §4 tally event).
+    """One compile-db → heuristic degradation (a tally event).
 
     Appended to `compile_db_fallbacks` (surfaced via run stats) and
     warned at point of occurrence, so the run log says *why* a

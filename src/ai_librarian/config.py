@@ -89,13 +89,13 @@ INDEXER_DEFERRED_RETRY_ROUNDS = _env_int("INDEXER_DEFERRED_RETRY_ROUNDS", 2)
 INDEXER_MAX_WORKERS = _env_int("INDEXER_MAX_WORKERS", 4)
 INDEXER_PARSE_IDLE_TIMEOUT_S = _env_float("INDEXER_PARSE_IDLE_TIMEOUT_S", 120.0)
 INDEXER_PARSE_POOL_SIZE = _env_int("INDEXER_PARSE_POOL_SIZE", 1)
-# compile_commands.json flag source (docs/USE_COMPILE_COMMANDS.md §8):
+# compile_commands.json flag source:
 # "auto" resolves explicit → discovered → generated → heuristic; "off"
 # keeps the heuristic wrapper flags; a path pins one DB file.
 INDEXER_COMPILE_COMMANDS = _env_str("INDEXER_COMPILE_COMMANDS", "auto")
 INDEXER_COMPILE_DB_TIMEOUT_S = _env_int("INDEXER_COMPILE_DB_TIMEOUT_S", 180)
 INDEXER_COMPILE_DB_MAX_GROUPS = _env_int("INDEXER_COMPILE_DB_MAX_GROUPS", 600)
-# Doc §4: heuristic fallback is the documented degradation (warn-only).
+# Heuristic fallback is the documented degradation (warn-only).
 # Opt-in `true` escalates a compile-db fallback into a tally failure
 # (exit code 1) for deployments that must never silently index with
 # guessed flags.
@@ -187,12 +187,11 @@ DEFAULTS = {
         "max_workers": INDEXER_MAX_WORKERS,
         "parse_idle_timeout_s": INDEXER_PARSE_IDLE_TIMEOUT_S,
         "parse_pool_size": INDEXER_PARSE_POOL_SIZE,
-        # compile_commands.json flag source (docs/USE_COMPILE_COMMANDS.md
-        # §8): "auto" | "off" | explicit DB path.
+        # compile_commands.json flag source: "auto" | "off" | explicit DB path.
         "compile_commands": INDEXER_COMPILE_COMMANDS,
         "compile_db_timeout_s": INDEXER_COMPILE_DB_TIMEOUT_S,
         "compile_db_max_groups": INDEXER_COMPILE_DB_MAX_GROUPS,
-        # Doc §4 escalation switch (string parsed in _materialize).
+        # Escalation switch (string parsed in _materialize).
         "compile_db_fallback_fatal": INDEXER_COMPILE_DB_FALLBACK_FATAL,
     },
     "websearch": {

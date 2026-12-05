@@ -76,7 +76,7 @@ pip install 'ai-librarian[mcp] @ git+https://github.com/davidel/ai_librarian.git
 pip install 'ai-librarian[index] @ git+https://github.com/davidel/ai_librarian.git'
 sudo apt-get install -y gcc clang make cmake meson ninja
 # Bazel workspaces additionally need bazelisk (→ bazel) plus the
-# bazel-compile-commands converter; see docs/USE_COMPILE_COMMANDS.md.
+# bazel-compile-commands converter.
 # Development install (everything above + test tooling):
 pip install -e '.[dev]'
 ```

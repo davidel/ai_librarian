@@ -1,7 +1,7 @@
 """`compile_commands.json` as the default C++ flag source.
 
-The parent-side resolver for real compilation flags. Precedence
-(docs/USE_COMPILE_COMMANDS.md §3): an explicit configured path, then a
+The parent-side resolver for real compilation flags. Precedence:
+an explicit configured path, then a
 discovered DB next to the package (clangd-style), then generation via
 the project's own configure tool, else ``None`` — the heuristic
 wrapper flags of `clang_session.py` stay the fallback and every
@@ -223,7 +223,7 @@ def _generator_command(package_root):
 def _default_runner(argv, cwd, timeout_s):
   """Real subprocess runner: (returncode, captured stderr).
 
-  A missing generator binary (`FileNotFoundError` — the doc §4
+  A missing generator binary (`FileNotFoundError` — the
   "missing tool on PATH" case) and any other spawn `OSError` degrade
   to ``returncode=None``: the caller treats it like a nonzero exit and
   falls back to heuristic flags. Indexing never hard-fails because the
@@ -304,7 +304,7 @@ def generate_compile_db(package_root,
       returncode, stderr = run(argv, root, timeout_s)
     except OSError as exc:
       # Missing generator binary on PATH (or any spawn failure): the
-      # doc §4 soft-fail contract — degrade to heuristic flags.
+      # soft-fail contract — degrade to heuristic flags.
       returncode, stderr = None, _cap(str(exc).encode("utf-8", errors="replace"))
     if returncode != 0:
       _LOG.warning("compile-db configure for %s failed (rc=%s, %.200s)", root,
@@ -413,7 +413,7 @@ def _is_source_name(arg):
 
 
 def resolve_flags(arguments):
-  """Semantic flags from one DB entry's argv (doc §5).
+  """Semantic flags from one DB entry's argv.
 
   Keeps defines//includes/`-std`/target/`-fno-*`/`-m*` selectors, drops
   build-only flags (`-c`, `-o...`, dep files, `-g/-O`, warnings-as-
@@ -617,7 +617,7 @@ def build_flag_groups(entries,
 
   ``on_degradation(reason, detail)`` — same contract as
   `resolve_flag_source`; ``groups-capped`` fires when `max_groups`
-  merged smaller flag-strings into the representative set (§4 budgets).
+  merged smaller flag-strings into the representative set (budget caps).
   Note the empty-case distinction: a DB with entries but no usable
   anchors yields ``None`` silently — that path is the *resolver's*
   ``no-entries`` event, not a cap event.
@@ -652,14 +652,14 @@ def resolve_flag_source(package_root,
                         on_degradation=None):
   """Precedence resolver: `(entries, source_name)` or `(None, None)`.
 
-  Order (doc §3, Q4 decision): explicit configured path → discovered
+  Order: explicit configured path → discovered
   DB (`<root>`, `<root>/build`, one level up) → generated DB → none.
   A configured explicit path that fails to load logs a warning and
   falls through to discovery, so a typo never hard-fails indexing.
 
   ``on_degradation(reason, detail)`` — optional callback, invoked once
   at most per call with a stable machine reason so the caller can tally
-  the *why* (docs/USE_COMPILE_COMMANDS.md §4) without changing the
+  the *why* without changing the
   return shape: ``load-failed`` (DB unreadable/invalid), ``no-entries``
   (DB produced but nothing anchors this package), ``generate-failed``
   (no generator, tool failure, or unusable output). ``groups-capped``

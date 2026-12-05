@@ -117,7 +117,7 @@ class ClangBackend:
                extra_flags=None):
     """Build a wrapper-TU for one header; returns the clang TranslationUnit.
 
-    ``extra_flags`` (compile_commands.json semantic flags, doc §5)
+    ``extra_flags`` (compile_commands.json semantic flags)
     extend the heuristic wrapper argv; a DB-provided ``-std`` replaces
     the heuristic ``-std=c++17`` (clang keeps the last ``-std``).
     """
@@ -158,7 +158,7 @@ class ClangBackend:
       content: Source text of the header.
       package_root: Absolute package root for relative-path mapping.
       extra_flags: compile_commands.json semantic flags for this file
-        (the per-file rescue ladder's share of the doc §5 unification).
+        (the per-file rescue ladder's share of the flag unification).
 
     Returns:
       ParseResult with ``backend="libclang"``.

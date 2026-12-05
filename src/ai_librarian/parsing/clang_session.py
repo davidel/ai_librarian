@@ -530,7 +530,7 @@ def _walk_one(c, out, seen_ids, package_root, def_keys=None):
   # Attribute through the realpath, matching the per-file backend's
   # rule: Bazel's compile_commands entries spell cursors through the
   # analysis execroot (a symlink farm whose targets are the real
-  # workspace files, doc §7b), so the raw name can live outside the
+  # workspace files), so the raw name can live outside the
   # package root while the file itself sits inside it.
   real = os.path.realpath(loc.name)
   rel = os.path.relpath(real, package_root).replace(os.sep, "/")
@@ -737,7 +737,7 @@ def _wrapper_args(root, flags):
   semantic flags) extend it. A DB-provided ``-std`` replaces the
   heuristic ``-std=c++17`` (clang keeps the last ``-std``; passing both
   invites confusion in diagnostics). The structural args stay
-  session-owned (doc §5): ``-ferror-limit=0`` always, ``-I{root}`` so
+  session-owned: ``-ferror-limit=0`` always, ``-I{root}`` so
   unresolved spellings of package files keep surfacing as gate
   evidence, and ``-x c++`` forced for header/umbrella wrappers.
   """
@@ -809,8 +809,8 @@ def _cache_key(package_root,
                flags_schema=None):
   """AST-cache filename stem: clang version + plan + flags fingerprint.
 
-  Flags participate once they become data (docs/USE_COMPILE_COMMANDS.md
-  §7): a DB edit or regeneration must re-parse, never replay stale
+  Flags participate once they become data: a DB edit or regeneration
+  must re-parse, never replay
   ASTs. ``flag_groups`` is already canonical plain data, so its repr is
   a stable fingerprint component.
   """

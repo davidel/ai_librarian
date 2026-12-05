@@ -1,6 +1,6 @@
 """Makefile dry-run generator for `compile_commands.json`.
 
-Phase 3 of docs/USE_COMPILE_COMMANDS.md: Makefile-based projects (no
+Makefile-based projects (no
 CMakeLists.txt / meson.build / Bazel sentinel) get their DB by parsing
 GNU make's *dry-run* output. The contract is: expand the dependency
 graph, never execute — `make -Bnkw -j1 --print-directory` prints every
@@ -14,7 +14,7 @@ no usable output, unparsable lines — each degrades to ``None`` and the
 resolver reports the existing `generate-failed` reason. No new
 taxonomy reasons, no heuristic-flag behavior change.
 
-Known limits (doc §4): recursion works for `$(MAKE)` recipe lines only
+Known limits: recursion works for `$(MAKE)` recipe lines only
 (GNU make executes them even under `-n`, with `-nw` inherited via
 MAKEFLAGS); a literal `make -C sub` line is printed but not executed,
 so its TUs are missed. Expansion-time `$(shell ...)` executes —
@@ -32,7 +32,7 @@ import subprocess
 
 _LOG = logging.getLogger("ai_librarian.parsing.make_db")
 
-#: Re-entry point from `compile_db.resolve_flag_source` (§3 precedence:
+#: Re-entry point from `compile_db.resolve_flag_source` (precedence:
 #: explicit > discovered > generated). `resolve_flag_source(...,
 #: generate=generate_make_db)` consumes the same DB shape as every
 #: other generator — the DB is written to the package root, so the next

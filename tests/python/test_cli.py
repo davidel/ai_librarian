@@ -247,7 +247,7 @@ def test_index_tallies_compile_db_fallback_when_fatal(tmp_path, monkeypatch):
 
 
 def test_index_compile_db_fallback_warn_only_by_default(tmp_path, monkeypatch):
-  """Default (fatal=false, doc §4): the same degradation is warned at
+  """Default (fatal=false): the same degradation is warned at
   point of occurrence and on the run summary, but the run exits 0 — a
   heuristic fallback is an honest degradation, not a failure."""
   roots = str(tmp_path / "A" / "B")

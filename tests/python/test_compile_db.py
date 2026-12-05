@@ -236,7 +236,7 @@ def test_generate_soft_fails_on_tool_error(tmp_path):
 
 
 def test_generate_soft_fails_when_tool_missing(tmp_path):
-  # The doc §4 contract: a generator binary absent from PATH must
+  # The soft-fail contract: a generator binary absent from PATH must
   # degrade to heuristic flags, never crash indexing.
   _write(tmp_path, "CMakeLists.txt", "project(x)\n")
 

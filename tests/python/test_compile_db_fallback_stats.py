@@ -1,6 +1,6 @@
 """compile-db fallback + flag-source run-stats (public API only).
 
-Exercises `IndexPipeline.run()`'s §4 observability contract:
+Exercises `IndexPipeline.run()`'s compile-db observability contract:
 `compile_db_fallbacks` (per degradation `(reason, detail)`) and
 `flag_source` ("discovered:…"/"generated:…"/"heuristic"/"off").
 """
