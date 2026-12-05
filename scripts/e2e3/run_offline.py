@@ -210,11 +210,14 @@ def _score(gt, stats, snap):
   for f in gt["expected_files_present"]:
     ck(f in present, "walk " + f)
   # --- parse health from the pipeline's own stats ---
-  perrs = stats.get("parse_errors", {})
+  # parse_exceptions: actual crashes — never allowlisted, always fail.
+  exceptions = stats.get("parse_exceptions", {})
+  zero_symbols = stats.get("zero_symbol_files", {})
   threshold = gt.get("parse_error_threshold", 0)
-  ck(len(perrs) <= threshold, "parse_errors", f"{perrs}")
+  ck(not exceptions, "parse_exceptions", f"{exceptions}")
+  ck(len(zero_symbols) <= threshold, "zero_symbol_files", f"{zero_symbols}")
   allowed = set(gt.get("allowed_zero_symbols", []))
-  unexpected = sorted(set(perrs) - allowed)
+  unexpected = sorted(set(zero_symbols) - allowed)
   ck(not unexpected, "zero_symbol_files_explained", f"{unexpected[:6]}")
 
   # --- headline symbols ---

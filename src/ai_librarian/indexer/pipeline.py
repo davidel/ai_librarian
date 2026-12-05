@@ -449,6 +449,10 @@ class IndexPipeline:
         # zero symbols (tree-sitter ERROR nodes), so empty results can
         # never be silently conflated with clean parses.
         "parse_errors": dict(self.parse_errors),
+        # Separate parse exceptions (actual crashes) from zero-symbol
+        # files (parsed but empty) so the scorer can distinguish them.
+        "parse_exceptions": dict(self.parse_exceptions),
+        "zero_symbol_files": dict(self.zero_symbol_files),
         # Tally events: `(reason, detail)` pairs for every
         # compile-db → heuristic degradation this run recorded, plus the
         # winning flag source ("discovered:…", "generated:…", "heuristic",
@@ -644,7 +648,8 @@ class IndexPipeline:
     """
     results = {}
     parsed = 0
-    parse_errors = {}
+    parse_exceptions = {}
+    zero_symbol_files = {}
     session = self._session_parse()
     by_rel = {}
     if session is not None:
@@ -676,7 +681,7 @@ class IndexPipeline:
           adapter = adapter_cls(rescue_fn=self._rescue_parse)
           result = adapter.extract_file(rel, source_text, package_root=self._workspace)
       except Exception as error:  # parse failure never kills the run
-        parse_errors[rel] = str(error)
+        parse_exceptions[rel] = str(error)
         _LOG.warning("parse failed for %s: %s", rel, error)
         continue
       if not result.symbols and result.module_imports is not None:
@@ -685,7 +690,7 @@ class IndexPipeline:
         # one error node); never silently zero-symbol.
         empty_note = ("parsed but produced no symbols (possible "
                       "unparsable region); see parse_health")
-        parse_errors[rel] = empty_note
+        zero_symbol_files[rel] = empty_note
         _LOG.warning("parse produced no symbols for %s: %s", rel, empty_note)
       results[rel] = result
       self._file_texts[rel] = source_text
@@ -696,7 +701,9 @@ class IndexPipeline:
                   "sha256:" + hashlib.sha256(source_bytes).hexdigest(),
           })
       parsed += 1
-    self.parse_errors = parse_errors
+    self.parse_errors = dict(parse_exceptions, **zero_symbol_files)
+    self.parse_exceptions = parse_exceptions
+    self.zero_symbol_files = zero_symbol_files
     self._resolve_events = session.resolve_events if session else []
     _LOG.info("parsed %s files (%s session TUs)", parsed,
               session.tus_parsed if session else "no")

@@ -40,22 +40,9 @@ import_verdicts:
   # records only TOP-LEVEL imports, so these roots never appear in the
   # consumer's mapping (verified on 4.13.0).
 
-parse_error_threshold: 20
+parse_error_threshold: 1
 allowed_zero_symbols:
-  - _async/__init__.py
-  - _backends/__init__.py
-  - _sync/__init__.py
   - _transports/__init__.py
-  - _core/__init__.py
-  - streams/__init__.py
-  - abc/__init__.py
-  - _backends/__init__.py
-  - _core/__init__.py
-  - _interfaces/__init__.py
-  - tests/__init__.py
-  - certifi/tests/__init__.py
-  - idna/__init__.py
-  - tests/__init__.py
 expected_files_present:
   - __init__.py
   - _client.py
