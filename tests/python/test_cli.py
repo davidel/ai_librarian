@@ -76,8 +76,9 @@ def _patch_cli(monkeypatch, transport, db_path, source_roots=(), cap=5):
                       retry_min_wait_s=0.1,
                       retry_max_wait_s=1.0)
 
-  monkeypatch.setattr(cli, "_open_store", fake_open_store)
-  monkeypatch.setattr(cli, "_open_gateway", fake_open_gateway)
+  import ai_librarian.service as service
+  monkeypatch.setattr(service, "open_store", fake_open_store)
+  monkeypatch.setattr(service, "open_gateway", fake_open_gateway)
   monkeypatch.setattr(
       cli, "load_config",
       lambda *a, **kw: real_load_config(environ={},
@@ -119,6 +120,7 @@ def test_index_one_reuses_injected_gateway_and_websearch_tools(tmp_path, monkeyp
     for _ in range(8):
       transport.queue("m1", json.dumps(dict(_SUMMARY)))
   import ai_librarian.cli as cli
+  import ai_librarian.service as service
 
   def real_open_gateway(config):
     from ai_librarian.llm.gateway import LLMGateway
@@ -144,7 +146,7 @@ def test_index_one_reuses_injected_gateway_and_websearch_tools(tmp_path, monkeyp
     return real_pipeline(store, gateway, *args, **kwargs)
 
   _patch_cli(monkeypatch, transport, db, source_roots=[roots])
-  monkeypatch.setattr(cli, "_open_gateway", fake_open_gateway)
+  monkeypatch.setattr(service, "open_gateway", fake_open_gateway)
   monkeypatch.setattr(cli, "IndexPipeline", spy_pipeline)
   code = main(["--log_level", "error", "index", lib_a, lib_b])
   assert code == 0
@@ -212,8 +214,9 @@ def _patch_cli_fatal(monkeypatch, transport, db_path, roots, fatal):
                       retry_min_wait_s=0.1,
                       retry_max_wait_s=1.0)
 
-  monkeypatch.setattr(cli, "_open_store", fake_open_store)
-  monkeypatch.setattr(cli, "_open_gateway", fake_open_gateway)
+  import ai_librarian.service as service
+  monkeypatch.setattr(service, "open_store", fake_open_store)
+  monkeypatch.setattr(service, "open_gateway", fake_open_gateway)
   monkeypatch.setattr(
       cli, "load_config",
       lambda *a, **kw: real_load_config(environ={},

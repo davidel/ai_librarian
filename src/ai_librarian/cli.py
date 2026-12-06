@@ -75,11 +75,10 @@ from ai_librarian.parsing.pool import ParseWorkerPool
 _LOG = logging.getLogger("ai_librarian.cli")
 
 # Component construction lives in `ai_librarian.service` so the MCP
-# server and query subcommands share one wiring; these module-level
-# aliases keep the historical CLI helper names (and their test
-# monkeypatch targets) working.
-_open_store = service.open_store
-_open_gateway = service.open_gateway
+# server and query subcommands share one wiring. The CLI calls
+# service.open_store / service.open_gateway directly; there are no
+# module-level aliases — tests monkeypatch service.open_store /
+# service.open_gateway instead.
 
 
 def _websearch_tools(config):
@@ -174,7 +173,7 @@ def _index_one(target,
     return None
   try:
     package = loaded.package
-    install_spec = generate_install_spec(gateway or _open_gateway(config),
+    install_spec = generate_install_spec(gateway or service.open_gateway(config),
                                          package,
                                          loaded.manifests,
                                          workspace_root=loaded.workspace_path)
@@ -187,7 +186,7 @@ def _index_one(target,
       web_searcher, fetch_url_fn = service.websearch_services(config)
     pipeline = IndexPipeline(
         store,
-        gateway or _open_gateway(config),
+        gateway or service.open_gateway(config),
         package,
         loaded.workspace_path,
         source_lookup_paths=config.source_lookup_paths,
@@ -569,7 +568,7 @@ def _count_deferred(store, package_ids):
 
 def _run_search(known, config, store):
   """`search` subcommand: engine pipeline, exit 1 on refused queries."""
-  gateway = _open_gateway(config)
+  gateway = service.open_gateway(config)
   engine, _ = service.query_services(config, store, gateway)
   try:
     results = engine.search(known.query,
@@ -695,7 +694,7 @@ def main(argv=None):
                 log_mod_levels=known.log_mod_levels)
   overrides = overrides_from_specs(known.config_overrides or [])
   config = load_config(environ=os.environ, overrides=overrides, path=known.config_file)
-  store = _open_store(config)
+  store = service.open_store(config)
   if known.command == "mcp":
     # The MCP server opens and closes its own store; serve blocks until
     # the client disconnects, so hand over after releasing ours.
@@ -705,7 +704,7 @@ def main(argv=None):
     return 0
   tally = FailureTally()
   websearch_config, web_searcher, fetch_url_fn = _websearch_tools(config)
-  gateway = _open_gateway(config)
+  gateway = service.open_gateway(config)
   # Run-level services are constructed once here and passed down:
   # one ClangSession (its backend memoizes the libclang Index and
   # toolchain prefix for the whole process).
