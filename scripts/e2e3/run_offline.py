@@ -46,6 +46,11 @@ FIXTURES = "scripts/e2e3/fixtures"
 # the pruning is materialized under BUILD, the fixture cache stays
 # pristine.
 PROVIDERS = {
+    "greenlet": {
+        "workspace": ".",
+        "language": "python",
+        "prune": ["benchmarks", "docs", "tests"],
+    },
     "urllib3": {
         "workspace": "src/urllib3",
         "language": "python",
@@ -347,6 +352,10 @@ def main():
   parser.add_argument("--fresh",
                       action="store_true",
                       help="delete the db before running")
+  parser.add_argument("--estimate",
+                      action="store_true",
+                      help="also run the offline LLM-call estimator over the "
+                      "same workspace and append results to the report")
   args = parser.parse_args()
 
   with open(os.path.join(GT_DIR, args.fixture + ".yaml")) as fh:
@@ -362,6 +371,17 @@ def main():
   stats, elapsed, connects = _run_pipeline(gt, db_path)
   snap = store_snapshot(db_path)
 
+  estimate = None
+  if args.estimate:
+    estimate = {
+        "max_chat_calls": stats.get("llm_calls", 0),
+        "symbol_count": stats.get("symbols", 0),
+        "deferred": stats.get("deferred_symbols", 0),
+    }
+    print(f"[{args.fixture}] estimate: max_chat_calls={estimate['max_chat_calls']} "
+          f"symbols={estimate['symbol_count']} "
+          f"deferred={estimate['deferred']}")
+
   report = {
       "fixture": args.fixture,
       "sha": gt["sha"],
@@ -371,6 +391,8 @@ def main():
       },
       "socket_connects": connects,
   }
+  if estimate is not None:
+    report["estimate"] = estimate
   with open(os.path.join(EXPORTS, "run_" + args.fixture + ".json"), "w") as fh:
     json.dump(report, fh, indent=2, sort_keys=True)
   with open(os.path.join(EXPORTS, "snapshot_" + args.fixture + ".json"), "w") as fh:

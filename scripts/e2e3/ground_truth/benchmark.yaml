@@ -1,0 +1,40 @@
+Fixture: benchmark
+sha: a73f9b0ee6a15c0b1e5caea9a99f31a877ce7f60
+language: cpp
+workspace: .
+
+# C++ microbenchmarking library: mixed header/source layout with heavy
+# templates and macro-heavy registration (BENCHMARK_REGISTER etc.) — a
+# different shape from fmt/nlohmann-json/pybind11.
+# Headers live under include/benchmark/, sources under src/.
+# Pruned: cycleclock.h (<mach/mach_time.h>), perf_counters.cc
+# (perfmon/pfmlib.h), timers.cc (<mach/*>) — macOS/Linux system
+# headers not resolvable on this container.
+prune:
+  - cycleclock.h
+  - perf_counters.cc
+  - sysinfo.cc
+  - timers.cc
+
+expected_files_present:
+  - include/benchmark/benchmark.h
+  - src/benchmark.cc
+  - src/benchmark_api_internal.cc
+
+parse_error_threshold: 1
+allowed_zero_symbols:
+  - src/internal_macros.h
+
+headline_symbols:
+  - ::benchmark::Counter
+  - ::benchmark::State::PauseTiming
+
+anchor_edges:
+  - ["::benchmark::State::FinishKeepRunning", "::benchmark::State::PauseTiming"]
+
+store:
+  symbols_min: 1000
+  edges_min: 100
+  completion_markers: true
+
+dep_tree_hash_stable: true

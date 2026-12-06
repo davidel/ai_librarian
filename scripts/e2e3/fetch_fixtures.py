@@ -17,6 +17,23 @@ FIXTURES = {
         "sha": "cfc9a33b8f8624b8d02075b18a1984fa2f367377",
         "workspace": "src",
     },
+    # greenlet: C extension with Python surface under src/greenlet/.
+    # Provides the `greenlet` module sqlalchemy imports at its top level;
+    # indexed first per the deps-first invariant.
+    "greenlet": {
+        "url": "https://github.com/python-greenlet/greenlet",
+        "sha": "feaadade2bc71dbfc2bf9e638fa44c053cd2bd21",
+        "workspace": "src/greenlet",
+    },
+    # Python ORM with metaclasses, declarative_base, Column descriptors,
+    # mixins, hybrid properties, and deep subpackage tree — exercises the
+    # estimator on "enterprise Python" patterns absent from attrs/pydantic.
+    # Dep: greenlet (indexed first via deps-first invariant).
+    "sqlalchemy": {
+        "url": "https://github.com/sqlalchemy/sqlalchemy",
+        "sha": "6cd45888c0f7299125a137d9108c6eff4096561e",
+        "workspace": "lib/sqlalchemy",
+    },
     "requests": {
         "url": "https://github.com/psf/requests",
         "sha": "021dc729f0b71a3030cefdbec7fb57a0e80a6cfd",
@@ -51,6 +68,14 @@ FIXTURES = {
     "abseil-cpp": {
         "url": "https://github.com/abseil/abseil-cpp",
         "sha": "255c84dadd029fd8ad25c5efb5933e47beaa00c7",
+        "workspace": ".",
+    },
+    # C++ microbenchmarking library: mixed header/source layout with
+    # heavy templates and macro-heavy registration (BENCHMARK_REGISTER
+    # etc.) — a different shape from fmt/nlohmann-json/pybind11.
+    "benchmark": {
+        "url": "https://github.com/google/benchmark",
+        "sha": "a73f9b0ee6a15c0b1e5caea9a99f31a877ce7f60",
         "workspace": ".",
     },
     # Providing packages for the requests fixture: the deps-first

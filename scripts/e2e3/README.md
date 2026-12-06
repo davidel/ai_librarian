@@ -26,6 +26,34 @@ Pin the landed C++ fixes on the real fmt corpus, both routes:
 python3 scripts/e2e3/check_cpp_fixes.py --scenario all
 ```
 
+Estimate LLM calls (offline, no network — runs the pipeline with the
+stub `FakeLLM` transport which records calls without contacting any
+endpoint). `--fresh` drops the store for a cold run; warm runs reflect
+freshness skips so `max_chat_calls` can drop below the symbol count:
+
+```sh
+python3 scripts/e2e3/run_offline.py --fixture attrs --estimate --fresh
+python3 scripts/e2e3/run_offline.py --fixture abseil-cpp --estimate --fresh
+```
+
+Results are printed inline and appended to `.chatty/scratch/e2e3/exports/run_<fixture>.json`
+under the `estimate` key (`max_chat_calls`, `symbol_count`, `deferred`).
+Blessed cold-run estimates (2026-12-05):
+
+| Fixture       | max_chat_calls | symbols | deferred | Notes |
+|---------------|---------------:|--------:|---------:|-------|
+| abseil-cpp    | 31754          | 31804   | 0        | large C++ lib, stress case |
+| fmt           | 3079           | 3080    | 0        | header-only, macro namespaces |
+| nlohmann-json | 1641           | 1657    | 0        | header-only, inline namespaces |
+| pydantic      | 901            | 909     | 0        | Python, decorator stacks |
+| httpx         | 571            | 571     | 0        | Python, deps-first chain |
+| requests      | 323            | 323     | 0        | Python, deps-first consumer |
+| attrs         | 247            | 250     | 0        | Python, pure re-export shims |
+| pybind11      | 2641           | 2643    | 0        | C++ header-only, Python bindings |
+| demo-bazel    | 3              | 3       | 0        | Bazel compile_commands discovery |
+| sqlalchemy    | 10157          | 10161   | 0        | Python ORM; greenlet dep (deps-first) |
+| benchmark     | 1826           | 1826    | 0        | C++ templates + macro registration |
+
 ## Dependencies
 
 The rig runs on the project interpreter plus one package that is

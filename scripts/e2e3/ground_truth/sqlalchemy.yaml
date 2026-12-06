@@ -1,0 +1,59 @@
+Fixture: sqlalchemy
+sha: 6cd45888c0f7299125a137d9108c6eff4096561e
+language: python
+workspace: lib/sqlalchemy
+
+# Python ORM with metaclasses, declarative_base, Column descriptors,
+# mixins, hybrid properties, and deep subpackage tree — exercises the
+# estimator on "enterprise Python" patterns absent from attrs/pydantic.
+# Dep: greenlet (indexed first via deps-first invariant).
+
+deps:
+  - greenlet
+
+expected_files_present:
+  - __init__.py
+  - schema.py
+  - types.py
+  - util/langhelpers.py
+  - sql/__init__.py
+  - sql/selectable.py
+  - engine/__init__.py
+
+parse_error_threshold: 28
+allowed_zero_symbols:
+  - dialects/firebird/__init__.py
+  - dialects/mssql/__init__.py
+  - dialects/mysql/__init__.py
+  - dialects/oracle/__init__.py
+  - dialects/postgresql/__init__.py
+  - dialects/sqlite/__init__.py
+  - dialects/sybase/__init__.py
+  - engine/__init__.py
+  - event/__init__.py
+  - events.py
+  - ext/__init__.py
+  - ext/asyncio/__init__.py
+  - ext/mypy/__init__.py
+  - future/orm/__init__.py
+  - pool/__init__.py
+  - schema.py
+  - testing/mock.py
+  - testing/plugin/__init__.py
+  - testing/suite/__init__.py
+  - types.py
+  - util/__init__.py
+
+headline_symbols:
+  - ::sql.schema.Column
+  - ::sql.selectable.Select
+
+anchor_edges:
+  - ["::sql.schema.Column.__init__", "::sql.schema.ColumnDefault"]
+
+store:
+  symbols_min: 10000
+  edges_min: 3000
+  completion_markers: true
+
+dep_tree_hash_stable: true
