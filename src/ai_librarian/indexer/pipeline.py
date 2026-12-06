@@ -289,7 +289,23 @@ class ImportGate:
     return self.mapping[cache_key]
 
   def _resolve(self, adapter, raw_import, local_modules):
-    """Shared ladder over adapter-declared root candidates."""
+    """Shared ladder over adapter-declared root candidates.
+
+    Data formats:
+      * ``raw_import`` — the verbatim import string as written in source,
+        e.g. ``"pandas"``, ``"numpy.linalg"``, ``"<vector>"``,
+        ``'"my_module"'``, ``"my_package.submodule"``.
+      * ``roots`` — list of candidate root strings extracted by the
+        language adapter from ``raw_import``, e.g. ``["pandas"]``,
+        ``["numpy"]``, ``["my_package"]``.
+      * ``local_modules`` — set of module names that exist inside the
+        package being indexed (e.g. ``{"core", "utils", "models"}``).
+      * Return value — a ``(verdict, target)`` tuple where ``verdict``
+        is one of ``IMPORT_INTERNAL``, ``IMPORT_KNOWN``,
+        ``IMPORT_EXTERNAL``, ``IMPORT_EXTERNAL_UNRESOLVABLE`` and
+        ``target`` is either ``None`` or a string like
+        ``"package:absl-py"`` for internal-already-indexed packages.
+    """
     roots = adapter.import_roots(raw_import)
     if not roots:
       # Extension-less bracket includes with no path are language
@@ -390,10 +406,32 @@ class IndexPipeline:
     #: Item-level deferral ledger (repair-pass bookkeeping): key is the
     #: tuple of the item's member ids, value carries reason ("llm",
     #: "embed" or "cascade:<member>"), attempts and the last error.
+    #:
+    #: Data format:
+    #:   self._deferred = {
+    #:     ("symbol:pkg:a.b.c", "symbol:pkg:a.b.d"): {
+    #:       "reason": "llm",          # or "embed" / "cascade:symbol:x.y.z"
+    #:       "attempts": 2,            # how many times retried so far
+    #:       "last_error": "rate limit" # str, None if first attempt
+    #:     },
+    #:     ("symbol:pkg:x.y",): {
+    #:       "reason": "cascade:symbol:pkg:a.b.c",
+    #:       "attempts": 0,
+    #:       "last_error": None
+    #:     }
+    #:   }
+    #:
     #: Seeded from the persisted side record, pruned by GC, persisted
     #: back at run end so the next run repairs only what failed.
     self._deferred = {}
     #: member id -> items consuming it as a dependency (cascade skip).
+    #:
+    #: Data format:
+    #:   self._item_reverse_deps = {
+    #:     "symbol:pkg:a.b.c": ["symbol:pkg:x.y", "symbol:pkg:m.n"],
+    #:   }
+    #: If a dependency item defers, all items in its reverse-dep list
+    #: are cascade-skipped with reason "cascade:<dep_member_id>".
     self._item_reverse_deps = {}
     #: Guard for ``_deferred``: mutated from worker threads.
     self._deferred_lock = threading.Lock()
@@ -409,56 +447,84 @@ class IndexPipeline:
   def run(self):
     """Index the package; returns a stats dict for logging/tests.
 
-    Seven-stage pipeline, each stage feeds the next:
+    Seven-stage pipeline, each stage feeds the next.
 
-      1. _parse_stage() -> ParseResult per source file
-         - C++: single clang-session covering pass (one libclang TU
-           per file, memoized toolchain probe)
-         - Other languages: per-file adapter parse
-         - Failures: logged + skipped, never crash (skip+warn+tally)
+    Data flow between stages (what each produces/consumes):
 
-      2. _gate_stage(parse_results) -> ImportGate mapping
-         - Classifies every import root: INTERNAL / KNOWN / EXTERNAL
-         - Builds the index map of already-indexed packages
-         - EXTERNAL roots -> queued for auto-index discovery
-         - Missing deps under plain `index` -> MissingDependenciesError
+      Stage   Method               Input                    Output
+      -----   ------               ------                   ------
+      1       _parse_stage()       source files on disk     dict[str, ParseResult]
+                                                 keyed by relative path (posix sep)
+      2       _gate_stage()        ParseResult dict         ImportGate mapping
+                                                 raw_import -> (verdict, target)
+                                                 verdict: INTERNAL/KNOWN/EXTERNAL/
+                                                 EXTERNAL_UNRESOLVABLE
+      3       _websearch_stage()   gate's EXTERNAL list     websearch_findings dict
+                                                 pkg:{id}:websearch_findings
+      4       _graph_stage()       ParseResult dict         SymbolGraph (nodes+edges)
+      5       _summarize_stage()   graph + parse results   summaries per symbol
+      6       GC                   deferred ledger          pruned deferred items
+      7       persist              summaries + symbols      KV + FTS + vec rows
 
-      3. _websearch_stage() -> resolve EXTERNAL roots via web search
-         - Only when websearch policy != "never"
-         - Lane decisions + findings persisted per import root
+    Stage 2 raises MissingDependenciesError if any externals are
+    resolvable (must index providers first). Stage 3 degrades on
+    network failure (warned skip, never fatal). Stages 4-7 are atomic
+    within the store transaction.
 
-      4. _graph_stage(parse_results) -> CallGraph
-         - Dependency edges between symbols (calls, imports)
-         - Dependency tree hash for change detection
+    Stage 1: parse — C++ uses single clang-session covering pass
+    (one libclang TU per file, memoized toolchain probe); other
+    languages use per-file adapter parse. Failures are logged +
+    skipped, never crash (skip+warn+tally).
 
-      5. _summarize_stage(parse_results, graph) -> stats
-         - LLM summarize per symbol (gateway, rate-limited, model stack)
-         - Deferred ledger: symbols that fail keep structural records
-         - Embedding per symbol (gateway embed) -> vec0 row
+    Stage 2: import gate — classify every import root:
+    INTERNAL (package-internal module or already-indexed package),
+    KNOWN (ecosystem registry, Python stdlib, or C++ language headers),
+    EXTERNAL (needs provider indexing or websearch). EXTERNAL roots
+    get queued for auto-index discovery.
 
-      6. _gc_stage(graph) -> removed count
-         - Remove symbols no longer present (source deleted/renamed)
-         - KV + FTS + vec rows deleted together
+    Stage 3: websearch — resolve EXTERNAL roots via web search.
+    Only when websearch policy != "never". Lane decisions + findings
+    persisted per import root.
 
-      7. Persist bookkeeping
-         - upsert_package() -> packages table row
-         - set("symbol", pkg:...:imports) -> import verdicts (auto-index reads
-           these without re-parsing; `pkg:` prefix excludes from GC)
-         - set("symbol", pkg:...:dep_tree_hash) -> change detection
-         - _persist_deferred() -> deferred symbol ledger (empty = delete)
-         - set_completed(...) -> completion marker
+    Stage 4: graph — build dependency edges between symbols
+    (calls, imports) plus dependency tree hash for change detection.
+
+    Stage 5: summarize — LLM summarize per symbol (gateway,
+    rate-limited, model stack). Deferred ledger: symbols that fail
+    keep structural records. Embedding per symbol (gateway embed)
+    -> vec0 row.
+
+    Stage 6: GC — remove symbols no longer present (source deleted/
+    renamed). KV + FTS + vec rows deleted together.
+
+    Stage 7: persist bookkeeping:
+      * upsert_package() -> packages table row
+      * set("symbol", pkg:...:imports) -> import verdicts
+        (auto-index reads these without re-parsing; `pkg:` prefix
+        excludes from GC). Keys are the raw import strings; values
+        are [verdict, target] lists like ["EXTERNAL", "numpy"].
+      * set("symbol", pkg:...:dep_tree_hash) -> change detection
+      * _persist_deferred() -> deferred symbol ledger (empty = delete)
+      * set_completed(...) -> completion marker
 
     All symbol writes (steps 5-7) happen inside SQLite transactions
     so no symbol is half-searchable if the process dies mid-write.
     """
+    # Stage 1: parse
     parse_results = self._parse_stage()
+    # Stage 2: import gate — classify every import root
     gate = self._gate_stage(parse_results)
+    # Stage 3: websearch lane for unresolvable externals
     self._websearch_findings = (self._store.get(
         "symbol", f"pkg:{self._package.package_id}:websearch_findings") or {})
     self._websearch_stage()
+    # Stage 4: build symbol graph (overloads disambiguated package-wide)
     graph = self._graph_stage(parse_results)
+    # Stage 5: summarize symbols in topological order
     stats = self._summarize_stage(parse_results, graph)
+    # Stage 6: GC prune — remove stale symbols (source deleted/renamed)
     removed = self._gc_stage(graph)
+    # Stage 7: persist bookkeeping
     self._store.upsert_package(self._package)
     dep_tree_hash = graph.dependency_tree_hash()
     self._store.set("symbol", f"pkg:{self._package.package_id}:dep_tree_hash",
@@ -497,7 +563,7 @@ class IndexPipeline:
         "parse_exceptions": dict(self.parse_exceptions),
         "zero_symbol_files": dict(self.zero_symbol_files),
         # Tally events: `(reason, detail)` pairs for every
-        # compile-db → heuristic degradation this run recorded, plus the
+        # compile-db -> heuristic degradation this run recorded, plus the
         # winning flag source ("discovered:…", "generated:…", "heuristic",
         # "off") so the run summary states where flags came from.
         "compile_db_fallbacks": list(self.compile_db_fallbacks),

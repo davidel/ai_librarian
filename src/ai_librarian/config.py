@@ -520,6 +520,35 @@ def _parse_stack(raw_value, name, providers):
   not a registered provider is a typo'd provider reference
   (`provider:model[:modifier]` shape) and raises a loud `ConfigError`
   instead of silently 404ing.
+
+  Model-stack string format (comma-separated elements):
+
+    "model-a"                              -> bare model, fall back to profile defaults
+    "model-a,model-b@provider"             -> primary + stack failover (chat only)
+    "provider:model[:modifier]"            -> provider-prefixed entry
+    "openai:gpt-4o,anthropic:claude-3"     -> multi-provider stack
+
+  Data format (each entry dict in the returned list):
+
+    {
+        "raw": "openai:gpt-4o",            # verbatim element as written
+        "provider": "openai",              # resolved provider name (None for bare)
+        "model": "gpt-4o",                 # verbatim model string after the provider prefix
+    }
+
+    Bare model entry:
+    {
+        "raw": "gpt-4o",
+        "provider": None,
+        "model": "gpt-4o",
+    }
+
+  Resolution precedence (provider-prefixed wins over lane/profile/global):
+    * provider-prefixed: registry base_url/api_key_env/rpm/timeout_s
+    * bare: lane value -> profile value -> global LLM_BASE_URL/LLM_DEFAULT_RPM
+
+  Raises ConfigError if an element names an unknown provider (typo'd
+  provider reference raises loudly instead of silently 404ing).
   """
   if raw_value is None:
     raise ConfigError(f"Config field {name} is required")
@@ -698,7 +727,46 @@ def _deep_merge(base, overlay):
 
 
 def _env_overrides_tree(environ):
-  """Flatten `AI_LIBRARIAN_*` env vars into a nested config dict."""
+  """Flatten `AI_LIBRARIAN_*` env vars into a nested config dict.
+
+  Environment variables use `__` as a path separator into the nested
+  config structure, all lowercased:
+
+    AI_LIBRARIAN_QUERY__RECALL_LIMIT=128
+    AI_LIBRARIAN_INDEXER__MAX_WORKERS=8
+    AI_LIBRARIAN_LLM__INDEXER_LLM__MODEL=my-model
+
+  Data format:
+
+    # environ:
+    {
+        "AI_LIBRARIAN_QUERY__RECALL_LIMIT": "128",
+        "AI_LIBRARIAN_INDEXER__MAX_WORKERS": "8",
+        "AI_LIBRARIAN_LLM__INDEXER_LLM__MODEL": "my-model",
+    }
+
+    # becomes nested tree:
+    {
+        "query": {"__value__": {"recall_limit": {"__value__": "128"}}},
+        "indexer": {"__value__": {"max_workers": {"__value__": "8"}}},
+        "llm": {
+            "__value__": {
+                "indexer_llm": {"__value__": {"model": {"__value__": "my-model"}}}
+            }
+        },
+    }
+
+    # which _materialize_env_tree flattens to leaf values:
+    {
+        "query": {"recall_limit": "128"},
+        "indexer": {"max_workers": "8"},
+        "llm": {"indexer_llm": {"model": "my-model"}},
+    }
+
+  AI_LIBRARIAN_CONFIG itself is skipped (it points at a config file,
+  not a leaf value). Any segment that is empty after splitting raises
+  ConfigError (e.g. trailing/leading `__` or double `__`).
+  """
   tree = {}
   for key in sorted(environ):
     if not key.startswith(ENV_PREFIX) or key == "AI_LIBRARIAN_CONFIG":
@@ -714,7 +782,28 @@ def _env_overrides_tree(environ):
 
 
 def _materialize_env_tree(tree):
-  """Flatten nested env-override tree into a leaf-value dict."""
+  """Flatten nested env-override tree into a leaf-value dict.
+
+  Recursively descends the tree built by _env_overrides_tree. At each
+  node, if a ``__value__`` key exists, that scalar wins over any child
+  keys (env vars always name a single leaf). Otherwise descend into
+  children and keep the child's ``__value__`` if present, else the
+  child dict itself.
+
+  Data format (input -> output):
+
+    Input (from _env_overrides_tree):
+      {
+          "query": {"__value__": {"recall_limit": {"__value__": "128"}}},
+          "indexer": {"max_workers": {"__value__": "8"}},
+      }
+
+    Output:
+      {
+          "query": {"recall_limit": "128"},
+          "indexer": {"max_workers": "8"},
+      }
+  """
   out = {}
   for key, value in tree.items():
     if key == "__value__":
