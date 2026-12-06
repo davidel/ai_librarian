@@ -72,7 +72,19 @@ sudo apt-get install -y gcc clang make cmake meson ninja-build
 ```
 
 For Bazel workspaces you'll also need `bazelisk` (provides `bazel`)
-and the `bazel-compile-commands` converter.
+and the `bazel-compile-commands` converter:
+
+```Shell
+# NOTE: pinned versions below match CI at time of writing; newer releases
+# may require adjusting URLs/filenames.
+sudo curl -fsSL -o /usr/local/bin/bazelisk \
+  "https://github.com/bazelbuild/bazelisk/releases/download/v1.19.0/bazelisk-linux-amd64"
+sudo chmod +x /usr/local/bin/bazelisk
+sudo ln -sf /usr/local/bin/bazelisk /usr/local/bin/bazel
+
+wget https://github.com/kiron1/bazel-compile-commands/releases/download/bazel-compile-commands-v0.22.4/bazel-compile-commands_0.22.4-noble_amd64.deb
+sudo apt-get install -y ./bazel-compile-commands_0.22.4-noble_amd64.deb
+```
 
 For a development install (everything plus test tooling):
 
@@ -83,12 +95,12 @@ pip install -e '.[dev]'
 ## Configure
 
 ai_librarian is configured with a YAML file. See
-[`config.example.yaml`](config.example.yaml) for all the knobs with
+[`config.example.yaml`](https://github.com/davidel/ai_librarian/blob/main/config.example.yaml) for all the knobs with
 comments. Setting precedence is: CLI flags, then `AI_LIBRARIAN_*`
 environment variables, then the config file, then built-in defaults.
 
 ```Shell
-export AI_LIBRARIAN_CONFIG=~/etc/ai_librarian.toml
+export AI_LIBRARIAN_CONFIG=~/etc/ai_librarian.yaml
 ```
 
 At minimum you'll want to point it at an LLM. The config defines
@@ -206,7 +218,7 @@ etc.):
   "mcpServers": {
     "ai_librarian": {
       "command": "ai-librarian-mcp",
-      "env": { "AI_LIBRARIAN_CONFIG": "/home/you/etc/ai_librarian.toml" }
+      "env": { "AI_LIBRARIAN_CONFIG": "/home/you/etc/ai_librarian.yaml" }
     }
   }
 }
@@ -243,7 +255,7 @@ If you'd rather never do web I/O, set `policy = "never"` in the
 ## Keeping keys out of sandboxed environments
 
 If your indexer or agent runs somewhere you don't fully trust, use
-[`tools/superproxy/`](tools/superproxy/README.md). It's a small proxy
+[`tools/superproxy/`](https://github.com/davidel/ai_librarian/blob/main/tools/superproxy/README.md). It's a small proxy
 that holds the API keys (OpenRouter, OpenAI, Serper, Tavily, Brave)
 and injects them into requests. The sandbox talks to the proxy; the
 proxy talks to the providers. Keys never enter the sandbox.
@@ -299,8 +311,8 @@ cmake -S . -B build && cmake --build build && ctest --test-dir build
 ```
 
 The code and this README are the source of truth for how the system
-works. Remaining work is tracked in [`docs/roadmap.md`](docs/roadmap.md).
+works. Remaining work is tracked in [`docs/roadmap.md`](https://github.com/davidel/ai_librarian/blob/main/docs/roadmap.md).
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/davidel/ai_librarian/blob/main/LICENSE).
