@@ -7,6 +7,43 @@ primary re-promotion after the cool-off expires. Structured-output
 calls retry malformed JSON up to 3 times with corrective feedback,
 wrapping prompts for raw JSON (no code fences) so weak local models
 stay usable.
+
+Data flow for every LLM call:
+
+  1. `chat()` / `chat_json()` / `chat_with_tools()` receives a
+     `LlmProfile` (model, base_url, api_key_env, temperature, ...)
+     plus the prompt/messages.
+
+  2. Rate limiter (token bucket per endpoint): `acquire()` blocks
+     until a slot is available, or returns immediately when RPM is
+     unset (throttling is opt-in). This is per-endpoint, not
+     per-profile — two profiles hitting the same base_url share one
+     bucket.
+
+  3. Concurrency gate (bounded semaphore per profile): caps
+     simultaneous in-flight calls so a single profile can't exhaust
+     the endpoint.
+
+  4. Transport build: `_build_transport()` selects `OpenAITransport`
+     (production, any OpenAI-compatible endpoint) or `AzureOpenAITransport`;
+     `FakeLLM` (tests only) is injected via conftest.
+
+  5. Model stack rotation: the profile's stack is walked left-to-right.
+     On failure, the current entry gets a cool-off and the next entry
+     is tried. After the cool-off expires, the primary is re-promoted
+     to the head of the stack.
+
+  6. Structured output (chat_json): up to 3 retries with corrective
+     feedback on malformed JSON. Prompts are wrapped for raw JSON
+     (no code fences) so weak local models stay usable.
+
+  7. Embed (`embed()`): same rate limiter + transport path, but no
+     model-stack rotation (embedding uses a single configured model).
+
+Every LLM stage degrades gracefully: failures are logged as warnings,
+never raised. This is why search must return results even when the
+query LLM is down, and why indexing persists structural records even
+when summarization fails (deferred symbols exit 2, not 1).
 """
 
 import json

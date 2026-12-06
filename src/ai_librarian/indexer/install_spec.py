@@ -7,7 +7,35 @@ contain injected instructions — so every claim is re-derived from the
 manifest scan and either confirmed or replaced by a "consult the
 manifest" card.
 
-Verification vocabulary (stored in ``InstallSpec.verification``):
+Data flow:
+
+  package source tree -> manifest scan (pyproject.toml, setup.py,
+    CMakeLists.txt, package.json, ...) -> raw manifest text
+  -> LLM generates InstallSpec proposal {cmd, env, import_hint,
+    verification}
+  -> validator re-derives each claim from manifests:
+      - command tokens checked against _DENY_TOKENS/ _DENY_WORDS
+        (no shell injection, no network fetchers, no privilege escalation)
+      - non-deterministic commands replaced with "consult the manifest"
+  -> InstallSpec{install_cmd, import_cmd, verification: manifest|unverified|stripped}
+
+Trust boundary: the LLM output is treated as untrusted input. The
+validator never accepts the LLM's command at face value — it scans
+the actual manifest files and either confirms the claim or strips it
+to a "consult the manifest" card. This defeats prompt injection hidden
+in README or pyproject.toml.
+
+Verification vocabulary:
+
+  VERIFICATION_MANIFEST   -> claim confirmed by re-scanning the manifest
+  VERIFICATION_UNVERIFIED -> claim could not be confirmed (fallback)
+  VERIFICATION_STRIPPED   -> claim was injection-capable or nonsense;
+                             replaced with "consult the manifest"
+
+Why one LLM call: install spec generation is latency-sensitive and
+the LLM is good at reading manifests but bad at security. The call is
+made once per package, the result is cached in PackageRecord.install_spec,
+and auto-index reads it without re-generating.
 
 * ``manifest``  — every command was confirmed against the package's
   own manifest-derived facts (name/dependency sets, cmake shape).

@@ -8,6 +8,28 @@ is skipped (logged), so the chain degrades to "no web results" instead
 of crashing. Rendering for the LLM happens at the loop boundary via
 `format_for_llm`.
 
+Why "first-with-results": websearch is a fallback lane — it's only
+consulted when the import gate found EXTERNAL or UNRESOLVABLE roots
+that can't be satisfied from local indexes or the ecosystem registry.
+The first backend that returns results wins; the rest are skipped,
+so latency is bounded by the fastest responsive backend, not the sum.
+
+Backend contract:
+
+  * Each backend constructor takes an `http` transport (shared per
+    run — connection reuse matters when the backend chain has rate
+    limits).
+  * `search(query, max_results)` -> List[{"title", "url", "snippet"}]
+  * Failures return empty list (logged), never raise.
+
+The chain is built once per CLI run in `cli._websearch_tools()` and
+shared across every package the command touches. Rebuilding per
+package would re-prime backend rate limits and drop connection pools.
+
+SSRF guard note: backends never talk directly to the network — they go
+through the injected `http` transport, which in production is wrapped
+by `fetch_url`'s SSRF guard (redirects validated one hop at a time).
+
 Backends mirror chatty's `tool_search_web` inventory: Tavily, Brave,
 Google Programmable Search, Serper, SerpApi, Bright Data, and the two
 keyless HTML scrapers (DuckDuckGo, Yahoo) as last resorts, plus our

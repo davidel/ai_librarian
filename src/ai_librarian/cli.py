@@ -1,5 +1,9 @@
 """CLI entrypoint: `python -m ai_librarian.cli index <target>`.
 
+The CLI is the thin orchestration layer. It does not implement indexing,
+search, or fetching itself — it wires together services from
+`ai_librarian.service` and hands them to the pipeline or query engine.
+
 Subcommands (Phase 3 scope; query commands land with Phase 4):
 
 * ``index`` — acquire + index one package (local path or git URL).
@@ -8,6 +12,11 @@ Subcommands (Phase 3 scope; query commands land with Phase 4):
   via configured source roots, until a fixpoint (or the
   ``auto_index_max_packages`` cap stops the run, reporting the
   remaining count).
+* ``search`` — hybrid recall (FTS5 lexical + vec0 vector) with optional
+  LLM query rewrite and LLM rerank; agent-lean dict output.
+* ``fetch-source`` — resolve a symbol_id to source text, a URL, or
+  unavailable; optionally attach depth-1 internal deps.
+* ``mcp`` — serve the MCP stdio server (AI coding agent bridge).
 
 Exit semantics (the failure policy): individual package failures are
 logged + tallied, the run continues; a non-empty tally exits 1.
@@ -17,6 +26,26 @@ provider first, or enable recursion). A run that completes but left
 deferred symbols (summarize/embedding failures that kept structural
 records; see the indexer's deferred ledger) exits 2 — re-run the
 same command to repair them. A hard failure beats the deferral exit.
+
+Data flow through `main()`:
+
+  1. Parse CLI args (argparse).
+  2. Load config: CLI overrides > env (AI_LIBRARIAN_*) > YAML file >
+     built-in defaults (see config.load_config).
+  3. Open services once per run: IndexStore (SQLite KV/FTS/vec),
+     LLMGateway (rate-limited, model-stack rotation), optional
+     websearch backends (shared transport, one rate-limit pool).
+  4. Dispatch to the subcommand handler; every handler receives the
+     same `config`, `store`, and `gateway` instances so rate-limit
+     state and connection pools are shared across packages.
+  5. On `index`/`auto-index`: for each target, `_index_one` runs the
+     full pipeline (source load -> parse -> import gate -> summarize ->
+     persist). Deferred symbols do not fail the run; they exit 2 so
+     the operator can re-run.
+  6. Close the store.
+
+All exit codes flow through `tally.exit_code()` so a single hard
+failure wins over any number of deferrals.
 """
 
 import argparse
@@ -86,6 +115,37 @@ def _index_one(target,
                parse_pool=None,
                defer_missing=False):
   """Acquire, install-spec, pipeline-index one target; returns package.
+
+  Stage-by-stage data flow for one target:
+
+    1. load_source() -> LoadedSource
+       - Git clone (remote URL) or filesystem scan (local path)
+       - Produces: package metadata, source file list, manifests,
+         workspace root path
+
+    2. generate_install_spec() -> InstallSpec
+       - LLM reads manifests (pyproject.toml, setup.py, CMakeLists.txt,
+         package.json, etc.) and emits build/install instructions
+       - Requires gateway (LLM call); failures are tallied, not fatal
+
+    3. IndexPipeline.run() -> full parse/summarize/persist cycle
+       - ParseWorkerPool: libclang workers boot once, reused across
+         all files in the package (boot cost ~1s amortized)
+       - Per file: adapter parse -> ExtractedSymbol + ModuleImports
+       - ImportGate classifies each import root:
+           INTERNAL   -> same package, record dependency edge
+           KNOWN      -> ecosystem registry/stdlib/language header,
+                           record edge, no indexing, no websearch
+           EXTERNAL   -> unresolved dep; queued for discovery (auto-index)
+                         or tallied as missing (plain `index`)
+       - Per symbol: LLM summarize (gateway, rate-limited,
+         model-stack rotation) -> ExtractedSymbol.summary
+       - Persist: KV + FTS5 + vec0 rows in one SQLite transaction so
+         no symbol is half-searchable if the process dies mid-write
+
+    4. Deferred ledger: symbols whose summarize/embedding fail keep
+       their structural record (name, signature, call edges) and are
+       marked deferred. Run exits 2; operator re-runs to repair.
 
   ``gateway``, the ``websearch_*`` triple, ``clang_session`` and the
   shared parse worker pool are run-level services built once by the
@@ -614,6 +674,20 @@ def main(argv=None):
   """CLI entrypoint: parse args, wire services, run the requested subcommand.
 
   Returns the process exit code (0 on success, non-zero on failure).
+
+  This is the single place where all run-level services are constructed
+  once and then shared across every subcommand. The service triangle is:
+
+    config          -> resolved from CLI overrides > env > YAML > defaults
+    store           -> IndexStore (SQLite KV + FTS5 + vec0, one file)
+    gateway         -> LLMGateway (rate limiter + model stack rotation)
+    websearch_*     -> optional shared transport + backends (one rate pool)
+    clang_session   -> ClangSession (memoizes libclang Index/toolchain)
+
+  The store is opened before dispatch and closed in the `finally` block
+  so every subcommand gets the same connection and WAL state. Websearch
+  backends are built once per run (not per package) so backend rate
+  limits don't re-prime between targets.
   """
   known = _build_parsers().parse_args(argv)
   setup_logging(log_level=known.log_level,

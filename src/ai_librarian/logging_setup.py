@@ -15,6 +15,18 @@ for example:
     IN20261128 10:12:33.481002;4711;gateway: indexed 42 symbols
 
 Multi-line messages repeat the header on every line.
+
+Why stderr by default: the MCP server speaks JSON-RPC over stdout for
+tool payloads. If ai_librarian logged to stdout, the MCP client would
+try to parse log lines as protocol messages and the session would die.
+Logging to stderr keeps the protocol clean and lets operators capture
+diagnostics separately.
+
+The `FailureTally` class is the CLI's failure accumulator: every subcommand
+logs package-level failures (`source-load`, `parse`, `summarize`, `embed`,
+`missing-deps`) plus deferred symbols. `exit_code()` returns 1 when any
+failure exists, so a single hard failure wins over any number of
+deferrals — but deferrals still exit 2 to signal "re-run to repair".
 """
 
 import logging

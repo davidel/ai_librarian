@@ -8,6 +8,36 @@ a huge repo is never interrupted; the last heartbeat names the batch
 the child was working on, so a hang is diagnosable, not just
 detectable.
 
+Every failure mode — crash, hang, exception, parse-fatal — is handled
+by the parent without taking down the whole run. The child's reply
+is plain data (pickled): ParseResult or failure reason + detail.
+
+Data flow:
+
+  parent builds ParseRequest{file paths, flag_groups, cache_dir}
+  -> spawn child via multiprocessing.Process
+  -> child runs worker.serve(request, conn) -> builds its own
+     ClangBackend/ClangSession (dependency-injected, never received
+     over the wire — unpicklable by design)
+  -> child parses + walks package closure
+  -> child sends Reply{outcome or failure} over pipe
+  -> parent receives Reply, extracts outcome, sends it downstream
+
+Why a fresh child per parse (not a pool): libclang's translation unit
+state is heavy and not safely reusable across unrelated files. The
+worker pool (pool.py) amortizes boot across multiple requests, but
+this executor is the one-shot fallback used when no pool is wired.
+
+Why the parent never loads libclang: libclang has global state and
+can't be safely initialized in the parent then forked to children.
+The `spawn` start method guarantees a clean interpreter in the child
+that builds its own backend from scratch.
+
+Why heartbeat-based liveness: a slow parse of a huge repo could take
+minutes. A fixed timeout would kill legitimate work. Heartbeats let
+the child say "still working on batch N" so the parent can diagnose
+hangs by batch name rather than just detecting silence.
+
 Every failure mode — crash (process death / pipe error), exception
 (pickled Reply from worker.serve), hang (idle silence) — is
 normalized to a ``ParseFailure`` so the pipeline can fall back to the

@@ -4,8 +4,37 @@ The loader is the only component that knows how to acquire source; every
 downstream stage (parsing, summarization, persistence) works on a plain
 filesystem directory plus the identity record produced here.
 
-Portability model
------------------
+Data flow:
+
+  target string -> parse_remote_target() -> (kind, identity_path) or None
+    - If target is a remote spec (github:org/repo, git+https://..., etc.):
+      parse the spec, return remote identity
+    - If target is a local path: return None (falls through to root scan)
+
+  Remote -> git clone into temp workspace -> LoadedSource
+    {package metadata, source files, manifests, workspace_path}
+
+  Local -> scan config.source_lookup_paths for the target
+    -> relative path under root -> LoadedSource
+
+Portability model:
+
+  A package is identified by (protocol, relative_path) where
+  relative_path is anchored at a *user-declared* root, never at a
+  machine-specific prefix:
+
+  * github:org/repo[/subpath] -> protocol=github, relative_path=subpath
+  * local:/abs/path[/subpath] -> protocol=local, relative_path=subpath
+  * file path under a source lookup root -> protocol=local,
+    relative_path=path relative to that root
+
+  This means the same package indexed on two different machines
+  (different home directories) produces the same package_id, so
+  the index is portable across environments.
+
+Language detection: census file extensions by language, pick the
+dominant one. If no .py/.cpp/.hpp sources exist, raise SourceLoadError
+— the pipeline can't index a package with no parseable source.
 
 A package is identified by ``(protocol, relative_path)`` where
 ``relative_path`` is anchored at a *user-declared* root, never at a

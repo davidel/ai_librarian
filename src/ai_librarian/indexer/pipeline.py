@@ -407,7 +407,50 @@ class IndexPipeline:
             store, "path", None) not in (None, "", ":memory:") else None)
 
   def run(self):
-    """Index the package; returns a stats dict for logging/tests."""
+    """Index the package; returns a stats dict for logging/tests.
+
+    Seven-stage pipeline, each stage feeds the next:
+
+      1. _parse_stage() -> ParseResult per source file
+         - C++: single clang-session covering pass (one libclang TU
+           per file, memoized toolchain probe)
+         - Other languages: per-file adapter parse
+         - Failures: logged + skipped, never crash (skip+warn+tally)
+
+      2. _gate_stage(parse_results) -> ImportGate mapping
+         - Classifies every import root: INTERNAL / KNOWN / EXTERNAL
+         - Builds the index map of already-indexed packages
+         - EXTERNAL roots -> queued for auto-index discovery
+         - Missing deps under plain `index` -> MissingDependenciesError
+
+      3. _websearch_stage() -> resolve EXTERNAL roots via web search
+         - Only when websearch policy != "never"
+         - Lane decisions + findings persisted per import root
+
+      4. _graph_stage(parse_results) -> CallGraph
+         - Dependency edges between symbols (calls, imports)
+         - Dependency tree hash for change detection
+
+      5. _summarize_stage(parse_results, graph) -> stats
+         - LLM summarize per symbol (gateway, rate-limited, model stack)
+         - Deferred ledger: symbols that fail keep structural records
+         - Embedding per symbol (gateway embed) -> vec0 row
+
+      6. _gc_stage(graph) -> removed count
+         - Remove symbols no longer present (source deleted/renamed)
+         - KV + FTS + vec rows deleted together
+
+      7. Persist bookkeeping
+         - upsert_package() -> packages table row
+         - set("symbol", pkg:...:imports) -> import verdicts (auto-index reads
+           these without re-parsing; `pkg:` prefix excludes from GC)
+         - set("symbol", pkg:...:dep_tree_hash) -> change detection
+         - _persist_deferred() -> deferred symbol ledger (empty = delete)
+         - set_completed(...) -> completion marker
+
+    All symbol writes (steps 5-7) happen inside SQLite transactions
+    so no symbol is half-searchable if the process dies mid-write.
+    """
     parse_results = self._parse_stage()
     gate = self._gate_stage(parse_results)
     self._websearch_findings = (self._store.get(
@@ -641,10 +684,34 @@ class IndexPipeline:
   def _parse_stage(self):
     """Parse every dispatchable file; errors skip with a warning.
 
+    Stage 1 of the pipeline. Produces one ParseResult per source file
+    containing ExtractedSymbol records and ModuleImports.
+
     C++ packages route through the single-session clang extraction
     (one covering pass instead of O(files x closure) per-file parses);
     the per-file ladder stays as the fallback for any file the session
     could not cover.
+
+    Parse flow per file:
+
+      source_bytes (open in binary) -> utf-8 decode (replace errors)
+      -> adapter_cls.parse(full, source_text) -> ParseResult
+        - symbols: ExtractedSymbol per definition (name, qualified_name,
+          kind, signature, parameters, line spans, ast_hash)
+        - module_imports: raw import/include strings from the file header
+        - module_header: comments/docstrings at top of file
+
+    Non-source files (manifests, docs) are skipped silently — they are
+    not parse targets.
+
+    Failure handling:
+      - Decode/read errors: logged, file skipped, continue
+      - Adapter exceptions: logged, file skipped, continue
+      - Session-derived imports keep bracket spellings (<...> for
+        system includes, "..." for local) so the gate can distinguish
+        them later
+      - Symbols are keyed by relative path (posix separators) so they
+        match the gate's import roots
     """
     results = {}
     parsed = 0

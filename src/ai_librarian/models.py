@@ -4,6 +4,30 @@ Read-only record-like values are `collections.namedtuple` instances,
 constructed with keyword arguments. Every contract exposes explicit
 `to_dict()` / `from_dict()` serialization with strict runtime checks
 where data crosses process or storage boundaries.
+
+These contracts are the *schema* of ai_librarian's data flow. Every
+stage produces/consumes them:
+
+  InstallSpec            -> LLM-generated install instructions
+                              (source_loader -> pipeline persist)
+  PackageRecord          -> one row in `packages` table
+                              (source_loader -> pipeline persist)
+  ExtractedSymbol        -> one row in `symbols` table + kv_symbol blob
+                              (pipeline parse stage -> pipeline persist)
+  ModuleImports          -> classified import roots per source file
+                              (pipeline gate stage -> import classification)
+  CallEdge               -> caller->callee dependency edge
+                              (pipeline persist -> symbol_dependencies)
+  SourceCoordinate       -> file:line span for a symbol
+                              (fetch-source -> agent-visible source link)
+  SymbolMetadata         -> search result envelope
+                              (query engine -> CLI/MCP output)
+  DynamicCall            -> runtime call evidence (optional, future)
+
+All contracts are immutable (namedtuple) and validate their fields at
+construction time. `to_dict()`/`from_dict()` cross the JSON boundary
+when writing to / reading from the SQLite store, so the on-disk format
+is self-describing and versionable.
 """
 
 import hashlib

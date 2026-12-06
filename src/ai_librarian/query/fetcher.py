@@ -8,6 +8,25 @@ actual source. Resolution tries, in order:
    (``local:`` packages) and the file still exists: the definition span
    is read off disk.
 2. **Viewer URL** — for remote-origin packages the tier-4 URL formula
+   (``<base>/<version>/<repo_subpath>/<relative_path>#L<start>-L<end>``)
+   is computed from package metadata stored at index time.
+3. **Unavailable** — symbol not found in any configured root: returns
+   an explicit `{"status": "unavailable"}` result so the agent knows
+   the symbol exists in the index but its source cannot be located.
+
+Data flow:
+
+  store.get("symbol", symbol_id) -> record {package_id, qualified_name,
+    signature, summary, relative_path, start_line, end_line, ast_hash}
+  store.get("package", package_id) -> record {name, origin_type,
+    repo_url, repo_subpath, root_folder_name}
+  SourceCoordinate{package_id, version, relative_path, start_line,
+    end_line, ast_hash} -> resolve_local() or resolve_url()
+
+Why `SourceCoordinate`: it bundles everything needed to locate a
+definition — package identity, file path, line span, and an AST hash
+for change detection. The fetcher never guesses; every field comes
+from what was persisted at index time.
    (``<base>/<version>/<repo_subpath>/<relative_path>`` plus host line
    anchors) points at the exact commit; agents with repo access can
    follow it.

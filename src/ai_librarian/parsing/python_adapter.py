@@ -8,6 +8,31 @@ and classifies every call site:
 * ``plain`` — bare name call (``helper()``): resolution is deferred to the
   Phase 3 import-resolution gate.
 * ``self`` — ``self.method()``: statically resolvable to the enclosing
+  class *when* the method is defined in the same class body.
+* ``attr`` — ``obj.method()``: receiver is a bare name; resolution deferred.
+* ``super`` — ``super().method()``: resolved via the enclosing class's
+  MRO (approximated statically).
+* ``builtin`` — ``print()``, ``len()``: classified as KNOWN (stdlib).
+
+Data flow per Python file:
+
+  source text -> AST walk (tree-sitter or fallback) ->
+    ExtractedSymbol per definition (function, class, method) +
+    ModuleImports{python: ["os", "from x import y"]} +
+    ModuleHeader (module docstring + top comments)
+
+Aliases are normalized away: ``import pandas as pd`` becomes just
+"pandas" so the import string can be matched against
+KnownEcosystemRegistry without alias variance.
+
+Why ``lane_key`` is the bare root: Python verdict keys and websearch
+lanes carry no prefix — ``numpy`` matches the ecosystem entry
+directly, no ``py:`` or ``python:`` namespace needed.
+
+``module_prefix`` is the dotted module path of a file (``pkg.mod`` for
+``pkg/mod.py``); the call graph's module-scope candidate enumeration
+reuses this so resolution and naming agree across the gate and the
+usage-surface stage.
   class *when* the method is defined there; otherwise a `DynamicCall`
   (override dispatch through a subclass is intentional dynamism).
 * ``class`` — ``Klass.method()`` on a locally defined class: resolvable.

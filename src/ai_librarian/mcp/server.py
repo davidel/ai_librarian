@@ -8,6 +8,35 @@ functionality (`search_library`) or reads what it found
 (`fetch_symbol_source`); both return the engine's plain dicts, which
 the SDK serializes as structured content.
 
+Architecture: MCP is a thin translation layer over the existing
+`SearchEngine` and `SourceFetcher`. It does not reimplement search or
+source resolution — it adapts the engine's dict output into MCP
+`CallToolResult` objects and converts `ToolError` into structured MCP
+tool errors (so the server loop never crashes on a bad symbol_id).
+
+Two-phase discovery protocol over MCP:
+
+  Phase 1 — `search_library(query, limit)`:
+    Client sends natural language; server calls
+    `SearchEngine.search()` which runs query rewrite (LLM, degradable)
+    -> hybrid recall (FTS5 + vec0) -> RRF -> LLM rerank (degradable)
+    -> materialization. Returns agent-lean dicts:
+      {symbol_id, qualified_name, kind, signature, summary,
+       package_id, package_name}
+
+  Phase 2 — `fetch_symbol_source(symbol_id, include_internal_deps)`:
+    Client sends a symbol_id from Phase 1 results; server calls
+    `SourceFetcher.fetch()` which resolves the symbol to actual source:
+      1. Local text (file still exists on disk: read definition span)
+      2. Viewer URL (remote-origin: tier-4 URL formula)
+      3. Unavailable (not found: explicit "unavailable" status)
+    Optionally attaches depth-1 cross-package internal deps.
+
+Why exactly two tools: an agent either discovers functionality
+(`search_library`) or reads what it found (`fetch_symbol_source`).
+More tools would dilute the protocol surface without adding
+capability — the engine already does the real work.
+
 The `mcp` package is an optional extra: importing this module never
 requires it, and `build_server` raises a loud, actionable ImportError
 when the extra is missing. All logging stays on stderr — stdout is

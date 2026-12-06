@@ -6,8 +6,40 @@ wrapper TU re-preprocesses the same headers (~12 min for abseil-cpp) —
 a **session** parses a small covering set of TUs once and attributes
 each cursor to the file that defines it (``cursor.location.file``):
 one parse serves the whole closure. Measured on abseil-cpp: 14.0s for
-the entire closure (19,135 closure cursors / 5,106 unique symbols /
-154 attributed files).
+the entire closure vs ~12 min for per-file wrapper TUs.
+
+Data flow:
+
+  package source files -> session setup (probe toolchain include dirs)
+  -> build covering TU set (one TU per .cpp/.hpp that includes all
+     headers it needs, plus a header-only TU for pure-header symbols)
+  -> parse all TUs in one libclang Index session
+  -> walk cursors, attribute each by cursor.location.file to its
+     defining source file
+  -> produce ParseResult{symbols, imports_by_file, resolve_events,
+     tus_parsed} for the pipeline
+
+Why a session beats per-file TUs:
+
+  * Per-file wrapper TU: each file's TU #includes every header it
+    touches, re-preprocessing the same system headers thousands of
+    times across a package. O(files x closure) preprocessing.
+  * Session TU set: each header is preprocessed once per TU that
+    actually needs it, and cursors are attributed to their defining
+    file. Total preprocessing is bounded by TU count, not file count.
+
+Why cursor.location.file attribution matters: without it, a header
+pulled in by 50 TUs would have its symbols attributed to all 50 files
+— over-attribution bloats the index and breaks change detection.
+With it, each symbol is credited to exactly one defining file.
+
+Symbol span coverage: the session walk captures both definition
+coordinates (where the body is) and declaration coordinates (where
+the header declares it), so fetch_symbol_source can show the body
+while still linking to the header declaration.
+
+Measured on abseil-cpp: 19,135 closure cursors / 5,106 unique symbols /
+154 attributed files.
 
 Covering set
   1. Umbrella-first: the file whose includes reference the most

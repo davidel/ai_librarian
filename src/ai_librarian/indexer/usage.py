@@ -9,6 +9,28 @@ LLM involved:
   adapters (``pd=pandas``, ``linalg=numpy.linalg``, plain ``numpy=numpy``).
 
 Every call whose receiver (attribute calls) or bare callee name (plain
+name calls) matches an import root becomes a usage record for that root.
+
+Data flow:
+
+  parse_stage artifacts -> CallEdge[symbol_id, receiver, callee_name, call_kind]
+                          + ModuleImports{root: [binding_aliases]}
+  -> group by root (first segment of dotted import)
+  -> usage[root] = {apis: set, call_sites: int, symbols: set}
+  -> persisted in pipeline stats as websearch lane input
+
+Why no LLM: usage-surface is pure static analysis. The parse stage
+already extracted all call sites and import bindings; joining them
+is deterministic and needs no model call. This keeps websearch lane
+decisions fast and reproducible.
+
+Why attribute by root: the websearch lane only needs to know which
+external packages are actually used (not just imported). A call site
+to `pd.read_csv()` means pandas is *used*, not just imported — that's
+the signal for "this package needs websearch for pandas API docs."
+
+Why sets not lists: deduplicate APIs, call sites, and symbols so the
+usage surface is compact and comparable across runs.
 calls) matches a binding is attributed to the imported dotted path,
 keeping three counters per module root: distinct qualified APIs, call
 sites, and consumer symbols.

@@ -111,6 +111,37 @@ class SearchEngine:
 
   One engine per query LLM profile; the store is shared with the
   indexer (KV + FTS5 + vec0 seam).
+
+  The search pipeline is a 5-stage funnel. Each LLM stage degrades
+  gracefully — a search must return results even when the query LLM
+  is down, which is why failures are logged as warnings instead of
+  raised:
+
+    1. Query rewrite (LLM) -> lexical + semantic sub-queries + keywords
+       On failure: raw query used on both channels.
+
+    2. Hybrid recall (IndexStore seam)
+       - FTS5 lexical search over symbol text (qualified_name, summary,
+         keywords, parameters_desc)
+       - vec0 vector search over embeddings (query LLM embedding)
+       Each returns up to `fetch_k` (config: [query].recall_limit).
+
+    3. Reciprocal Rank Fusion (RRF) over the two channel rankings
+       Score(id) = sum(1 / (k + rank)) with k=60 (standard default).
+       Ties break by first appearance across channels — deterministic
+       without LLM variance.
+
+    4. LLM rerank of the top `rerank_pool` fused candidates
+       On failure: keep fused order. Pool smaller than `rerank_pool`
+       keeps fused order.
+
+    5. Materialization into agent-lean dicts
+       Identity + summary only — never source text. Unknown symbol_ids
+       are skipped. Result cap is `limit` (config: [query].search_limit).
+
+  Why shared store: the indexer writes KV + FTS5 + vec0 rows in one
+  SQLite transaction; the reader only reads. Both processes can have
+  their own connection (WAL mode) without corruption.
   """
 
   def __init__(self,

@@ -7,6 +7,30 @@ change detection throughout the pipeline. Its contract is deliberately
 narrow (see its docstring): formatting-only edits must not change the
 hash, token-level edits must.
 
+Data flow: source file (bytes) -> adapter.parse() -> ParseResult
+  {symbols: [ExtractedSymbol], module_imports: ModuleImports,
+   module_header: ModuleHeader, backend: str}
+
+`ExtractedSymbol` fields: symbol_id, qualified_name, kind, signature,
+parameters_desc, returns_desc, relative_path, start_line, end_line,
+ast_hash, summary (empty at parse time — filled later by the pipeline's
+summarize stage).
+
+`ModuleImports` groups raw import strings by language-specific groups
+(e.g. C++: cpp_system, cpp_local; Python: python). The ImportGate
+classifies each root as INTERNAL / KNOWN / EXTERNAL using these groups.
+
+`ModuleHeader` carries top-of-file comments/docstrings that become the
+`Module context:` prompt block for LLM summarization — capped at
+`max_context_lines` config value.
+
+Why normalized AST hash instead of `node.__repr__`: grammar versions
+differ between libclang releases, so `__repr__` is unstable. The
+normalized hash strips whitespace/comments and canonicalizes token
+sequences so formatting-only edits produce the same hash while
+token-level edits change it — this drives the re-parse pass's change
+detection (skip unchanged files, only re-parse what changed).
+
 Design notes:
 
 * *Why walk the tree instead of ``node.__repr__``?* Grammar versions bump

@@ -7,6 +7,28 @@ from `tests/python/conftest.py`. The transport API is deliberately
 narrow: `chat()` for text/JSON generation, `chat_with_tools()` for
 single tool-calling rounds (the gateway owns the loop), and `embed()`
 for vectors.
+
+Why a separate transport layer: the gateway owns policy (rate limits,
+model stack rotation, retries, corrective feedback) but must not own
+the wire protocol. The transport owns the wire — HTTP requests, SSE
+parsing, response shape — and returns plain dicts. This separation
+means swapping endpoints (OpenAI -> Azure -> Ollama -> local llama.cpp)
+is a config change, not a code change.
+
+Transport contract:
+
+  * `chat(messages, model, temperature, max_tokens, ...)` ->
+      {"content": str|None, "tool_calls": [...]}
+      Arguments are left as raw JSON strings; parsing is gateway
+      policy.
+  * `chat_with_tools(messages, tools, ...)` -> same shape; the
+      gateway loops over tool calls until none remain.
+  * `embed(text)` -> List[float] of the model's embedding width.
+
+`FakeLLM` (test double) scripts responses per model from a queue;
+unscripted calls raise loudly (a silent canned response would mask
+rotation/retry bugs). `OpenAITransport` and `AzureOpenAITransport`
+are the production implementations.
 """
 
 import hashlib

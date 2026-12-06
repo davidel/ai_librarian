@@ -6,7 +6,28 @@ by content type. HTML extraction is BeautifulSoup over lxml — robust
 on malformed real-world markup, with `UnicodeDammit` charset
 detection. PDF extraction via `pypdf` keeps chatty's feature set:
 encrypted-PDF detection, per-page markers, OCR fallback for scanned
-files. Plain text passes through. The guard layer (scheme/host
+files. Plain text passes through. The guard rejects private IP ranges,
+localhost, and link-local addresses — no request to
+`http://169.254.169.254` (IMDS) or `http://localhost:...` ever escapes.
+
+Data flow:
+
+  url -> SSRF guard (validate host, reject private/link-local)
+  -> follow redirects (max _MAX_REDIRECT_HOPS, each hop validated)
+  -> HTTP response -> content-type sniff
+    - text/html: BeautifulSoup/lxml extract visible text
+    - application/pdf: pypdf per-page extraction, OCR fallback
+    - text/*: pass through as-is
+  -> truncate to max_chars -> return plain text
+
+Why validate every hop, not just the first URL: an attacker-controlled
+server could redirect from a benign `https://example.com` to
+`http://169.254.169.254/latest/meta-data/`. Validating only the
+initial URL would let the SSRF through on hop 2. Each redirect hop is
+independently validated against the same private-IP/link-local blocklist.
+
+Why `max_chars`: websearch results can be huge pages; truncation bounds
+memory and keeps prompt sizes manageable for the LLM gate.
 validation, redirect re-validation, size caps, content-type
 rejection) is what chatty never needed: its URLs were
 operator-provided; ours are LLM-invented.

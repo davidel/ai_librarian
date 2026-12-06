@@ -6,6 +6,53 @@ upserts write the KV record, FTS row, vector row, and filestamp keys in
 one SQLite transaction, so a crash mid-write can never leave a
 symbol half-searchable. Opened via `open_index_store()` with
 `index_store_uri` schemes `sqlite:`, `sqlite://`, or `sqlite:/`.
+
+Storage layout (one SQLite file, WAL mode):
+
+  meta            -> singleton key/value (schema version, store dim)
+  packages        -> one row per indexed package (package_id PK)
+  symbols         -> one row per symbol (symbol_id PK = package::qualname)
+  symbol_dependencies -> edges (symbol_id, dependency_id) PK pair
+  symbols_fts     -> FTS5 virtual table over symbol text
+                     (qualified_name, summary, keywords, parameters_desc)
+  symbols_vec     -> vec0 virtual table (symbol_id TEXT PK, embedding FLOAT[dim])
+  kv_symbol       -> opaque JSON blob per symbol_id (the contract record)
+  kv_package      -> opaque JSON blob per package_id
+  kv_filestamp    -> opaque JSON blob per source file (content hash + mtime)
+                   used by the re-parse pass to skip unchanged files
+
+Write path for one symbol (_write_symbol_txn):
+
+  1. Upsert package row if new (idempotent by package_id)
+  2. Upsert symbol row (qualified_name, signature, summary, etc.)
+  3. Upsert kv_symbol blob (full ExtractedSymbol as JSON)
+  4. Insert/delete FTS5 row (kept in sync with symbol row)
+  5. Insert/replace vec0 row (embedding vector, fixed width from store dim)
+  6. Insert symbol_dependencies edges (call edges, import edges)
+  7. Upsert kv_filestamp for the source file
+
+All 7 steps run inside one SQLite transaction (BEGIN IMMEDIATE + commit),
+so a crash mid-write can never leave a symbol half-indexed — either
+all of it is visible, or none of it is.
+
+Read path:
+
+  get(kind, key)       -> JSON blob from the appropriate kv_* table
+  scan(kind)           -> all rows from a kv_* table (used by gate for
+                          building the index map of already-indexed packages)
+  search_text(query)   -> FTS5 MATCH over symbols_fts
+  search_vector(emb)   -> vec0 nearest-neighbor over symbols_vec
+  search_hybrid(...)   -> (not yet implemented at store level; done in
+                          query/engine.py as FTS + vec + RRF)
+
+Concurrency:
+
+  A single threading.Lock guards all connection access. SQLite is opened
+  with check_same_thread=False so worker threads can share the
+  connection, but every execute is serialized under the lock.
+  Nested transactions are supported via _txn_depth (the pipeline's
+  `transaction()` context manager) — depth > 0 means we're already
+  inside an outer transaction, so the inner context is a no-op.
 """
 
 import contextlib

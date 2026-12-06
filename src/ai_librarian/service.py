@@ -7,6 +7,37 @@ Both entrypoints need the same three pieces — a resolved `Config`
 pair built from the configured source roots and symbol-lookup policy.
 Keeping the construction here means the wiring exists exactly once; the
 CLI's own helpers are thin aliases for backwards compatibility.
+
+The service triangle is the single point where all run-level objects
+are born:
+
+  load_config(...)        -> Config   (CLI overrides > env > YAML > defaults)
+  open_store(config)      -> IndexStore (SQLite KV + FTS5 + vec0;
+                                         opened once per process,
+                                         sized by [indexer].embedding_dim)
+  open_gateway(config)    -> LLMGateway (rate limiter + model stack)
+  websearch_services(...) -> (WebSearch, fetch) shared transport pool
+
+Why one place: if the MCP server and the CLI each constructed their own
+services, they'd each open a separate SQLite connection (WAL contention),
+each spawn their own parse worker pool (libclang boot ~1s each), and
+each reset the LLM rate limiter. Here they share nothing at runtime
+(each process has its own), but the *shape* of construction is identical
+so behavior is predictable across entrypoints.
+
+Config discovery order:
+
+  1. `path` argument (explicit --config-file)
+  2. `AI_LIBRARIAN_CONFIG` env var
+  3. `./config.yaml`, `~/.config/ai_librarian/config.yaml`,
+     `~/.ai_librarian/config.yaml`, `/etc/ai_librarian/config.yaml`
+     (first existing file wins)
+  4. Built-in DEFAULTS (lowest precedence)
+
+The store is sized by the indexer profile's embedding dimension because
+the vec0 table is created with that fixed width — switching models
+mid-index would corrupt vectors, so the dimension is probed once at
+open time and enforced for the store's lifetime.
 """
 
 import os

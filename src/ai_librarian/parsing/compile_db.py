@@ -8,7 +8,43 @@ wrapper flags of `clang_session.py` stay the fallback and every
 failure mode below is soft.
 
 This module runs in the *parent* only: the spawned libclang child
-never invokes cmake/meson, it consumes the resolved flags as plain
+never invokes cmake/meson, it consumes the resolved flag_groups
+passed over the pipe.
+
+Data flow:
+
+  package_root + compile_commands mode ("auto"/"off"/path)
+  -> resolve_flag_source():
+      1. explicit path -> read DB -> flag_groups (or explicit_miss)
+      2. mode == "auto" -> discover DB next to package -> flag_groups
+                             (or discovery_miss)
+      3. mode == "auto" -> generate via project's configure tool
+                           (cmake -B build, meson setup, etc.)
+                           -> flag_groups (or generation_miss)
+      4. mode == "off" or all above fail -> None (heuristic flags)
+  -> build_flag_groups(entries, package_root, on_degradation=...)
+      -> group compile commands by target, deduplicate flags
+  -> cached in IndexPipeline._flag_groups for the package
+
+Why every failure mode is soft:
+
+  * Explicit path missing -> explicit_miss, but "auto" mode continues
+    to discovery/generation — a bad explicit path doesn't kill the run.
+  * Discovery misses (no DB next to package) -> expected in "auto";
+    generation runs next.
+  * Generation fails (configure crashes, no toolchain) -> heuristic
+    wrapper flags stay in charge, exactly as before this feature.
+  * Only when ALL stages fail does the package get heuristic flags —
+    and that's logged as a degradation event, not a run failure.
+
+The degrade reason/detail is appended to compile_db_fallbacks (surfaced
+via run stats) and warned at point of occurrence, so the run log says
+*why* a package got heuristic flags without flipping the exit code.
+
+Why parent-only: libclang children are isolated processes that can't
+safely invoke cmake/meson or read arbitrary files. The parent resolves
+flags once per package, caches them, and passes flag_groups down to
+each file's parse request over the pipe.
 data on `ParseRequest.flag_groups`. It must stay dependency-free
 (stdlib only, no `clang` import) and importable without libclang.
 """

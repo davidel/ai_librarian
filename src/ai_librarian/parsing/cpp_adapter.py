@@ -6,8 +6,32 @@ and *defined out of line* (``Shape::helper()``). Because a C++ symbol
 often spans two files — declaration in a header, definition in an
 ``.cpp`` — extraction is per-file here and **merge happens at the
 package level** (see ``merge_header_and_impl``): `extract_file` marks
-body-less member declarations so the merge step can pair them with their
-out-of-line definitions.
+body-less member declarations so the merge step can pair them with
+their out-of-line definitions.
+
+Data flow per C++ file:
+
+  source text -> libclang translation unit -> AST walk ->
+    ExtractedSymbol per definition (name, qualified_name with :: scope,
+    kind, signature, line spans, ast_hash) +
+    ModuleImports{cpp_system: [<...>], cpp_local: ["..."]} +
+    ModuleHeader (top-of-file comments)
+
+Import bracket spellings are preserved (<...> for system, "..." for
+local) so the ImportGate can distinguish them later:
+  - cpp_system: #include <vector> -> KNOWN (language header)
+  - cpp_local: #include "foo.h" -> INTERNAL (same package) or EXTERNAL
+
+Symbol span coverage: the session walk attributes each cursor by
+``cursor.location.file``, so headers pulled in by multiple TUs are
+attributed to their defining file — not over-attributed to the rescue
+target like the old per-file wrapper parse did.
+
+Why per-file extraction with package-level merge: a C++ symbol's
+declaration and definition often live in different files. The adapter
+extracts what's visible in one TU; `merge_header_and_impl` (called at
+the pipeline level) pairs body-less declarations with their
+to produce complete symbol records.
 
 Design notes:
 
