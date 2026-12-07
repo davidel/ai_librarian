@@ -162,6 +162,25 @@ def test_rate_limiter_none_never_sleeps(monkeypatch):
     limiter.acquire()
 
 
+def test_rate_limiter_real_sleep_pacing():
+  """A small RPM must pace via real sleeps (no clock monkeypatching).
+
+  Covers the production sleep path end-to-end: three acquires at 240
+  rpm incur two 250ms spacing sleeps. The floor proves pacing happened;
+  the ceiling guards against runaway spacing slowing the suite down.
+  """
+  import time
+
+  from ai_librarian.llm.gateway import RateLimiter
+  limiter = RateLimiter(requests_per_minute=240.0)  # 250ms spacing
+  started = time.monotonic()
+  for _ in range(3):
+    limiter.acquire()
+  elapsed = time.monotonic() - started
+  assert elapsed >= 0.5  # two 250ms sleeps must have actually happened
+  assert elapsed < 1.5  # runaway spacing would blow the test budget
+
+
 def test_fake_llm_deterministic_embeddings():
   a = FakeLLM().embed("mahalanobis distance")
   b = FakeLLM().embed("mahalanobis distance")
