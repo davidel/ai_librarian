@@ -9,7 +9,7 @@ import hashlib
 import json
 import sqlite3
 
-from ai_librarian.config import load_config
+from ai_librarian.config.loader import load_config
 from ai_librarian.llm.gateway import LLMGateway
 from ai_librarian.llm.transport import FakeLLM
 

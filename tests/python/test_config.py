@@ -4,9 +4,9 @@ import logging
 
 import pytest
 
-from ai_librarian.config import (
-    ConfigError,
-    load_config,
+from ai_librarian.config.errors import ConfigError
+from ai_librarian.config.loader import load_config
+from ai_librarian.config.overrides import (
     overrides_from_specs,
     parse_config_override,
 )
@@ -589,7 +589,7 @@ def test_compile_commands_knobs_defaults_override_and_validation():
   assert config.indexer["compile_db_timeout_s"] == 60
   assert config.indexer["compile_db_max_groups"] == 512
   # Import-time env defaults (the lowest-precedence layer).
-  import ai_librarian.config as config_module
+  import ai_librarian.config.defaults as config_module
   assert config_module.INDEXER_COMPILE_DB_TIMEOUT_S == 180
   assert config_module.INDEXER_COMPILE_DB_MAX_GROUPS == 600
   # Fallback escalation switch: bool parsed from config; unknown keys
@@ -635,29 +635,34 @@ def test_query_knobs_defaults_override_and_validation():
     load_config(environ={}, overrides={"query": {"unknown_knob": 1}})
 
 
-def test_env_default_helpers_unset_set_and_malformed(monkeypatch):
-  from ai_librarian import config as config_module
+def test_env_value_unset_set_and_malformed(monkeypatch):
+  import ai_librarian.config.env as config_module
 
   # Unset (and empty string, treated as unset) fall back to defval.
-  assert config_module._env_int("DEFAULT_NOPE_INT", 7) == 7
+  assert config_module.env_value("DEFAULT_NOPE_INT", int, 7) == 7
   monkeypatch.setenv("DEFAULT_NOPE_INT", "")
-  assert config_module._env_int("DEFAULT_NOPE_INT", 7) == 7
-  assert config_module._env_str("DEFAULT_NOPE_STR", "x") == "x"
-  assert config_module._env_float("DEFAULT_NOPE_FLOAT", 1.5) == 1.5
-  # A set value is coerced.
+  assert config_module.env_value("DEFAULT_NOPE_INT", int, 7) == 7
+  assert config_module.env_value("DEFAULT_NOPE_STR", str, "x") == "x"
+  assert config_module.env_value("DEFAULT_NOPE_FLOAT", float, 1.5) == 1.5
+  # A set value is coerced by the caller-chosen converter.
   monkeypatch.setenv("DEFAULT_NOPE_INT", "42")
   monkeypatch.setenv("DEFAULT_NOPE_STR", "hello")
   monkeypatch.setenv("DEFAULT_NOPE_FLOAT", "2.5")
-  assert config_module._env_int("DEFAULT_NOPE_INT", 7) == 42
-  assert config_module._env_str("DEFAULT_NOPE_STR", "x") == "hello"
-  assert config_module._env_float("DEFAULT_NOPE_FLOAT", 1.5) == 2.5
+  assert config_module.env_value("DEFAULT_NOPE_INT", int, 7) == 42
+  assert config_module.env_value("DEFAULT_NOPE_STR", str, "x") == "hello"
+  assert config_module.env_value("DEFAULT_NOPE_FLOAT", float, 1.5) == 2.5
+  # Any string-building callable works; one env var can be read under
+  # different converters.
+  monkeypatch.setenv("DEFAULT_NOPE_STR", "2.5")
+  assert config_module.env_value("DEFAULT_NOPE_STR", float, 0.0) == 2.5
+  assert config_module.env_value("DEFAULT_NOPE_STR", str, "") == "2.5"
   # Malformed values fail loudly instead of being silently ignored.
   monkeypatch.setenv("DEFAULT_NOPE_INT", "lots")
   with pytest.raises(ConfigError, match="DEFAULT_NOPE_INT"):
-    config_module._env_int("DEFAULT_NOPE_INT", 7)
+    config_module.env_value("DEFAULT_NOPE_INT", int, 7)
   monkeypatch.setenv("DEFAULT_NOPE_FLOAT", "fast")
   with pytest.raises(ConfigError, match="DEFAULT_NOPE_FLOAT"):
-    config_module._env_float("DEFAULT_NOPE_FLOAT", 1.5)
+    config_module.env_value("DEFAULT_NOPE_FLOAT", float, 1.5)
 
 
 def test_default_constants_read_environment_at_import():
@@ -683,15 +688,15 @@ def test_default_constants_read_environment_at_import():
       "INDEXER_MAX_WORKERS": "9",
       "INDEXER_DEFERRED_RETRY_ROUNDS": "7",
   })
-  probe = ("import json; from ai_librarian import config;"
+  probe = ("import json; from ai_librarian.config import defaults;"
            "print(json.dumps({"
-           "'recall': config.QUERY_RECALL_LIMIT,"
-           "'json_rounds': config.LLM_JSON_RETRY_ROUNDS,"
-           "'model': config.LLM_MODEL,"
-           "'fetch_max_chars': config.DEFAULTS['websearch']['fetch_max_chars'],"
-           "'query_recall': config.DEFAULTS['query']['recall_limit'],"
-           "'indexer_workers': config.DEFAULTS['indexer']['max_workers'],"
-           "'indexer_rounds': config.DEFAULTS['indexer']['deferred_retry_rounds']}))")
+           "'recall': defaults.QUERY_RECALL_LIMIT,"
+           "'json_rounds': defaults.LLM_JSON_RETRY_ROUNDS,"
+           "'model': defaults.LLM_MODEL,"
+           "'fetch_max_chars': defaults.DEFAULTS['websearch']['fetch_max_chars'],"
+           "'query_recall': defaults.DEFAULTS['query']['recall_limit'],"
+           "'indexer_workers': defaults.DEFAULTS['indexer']['max_workers'],"
+           "'indexer_rounds': defaults.DEFAULTS['indexer']['deferred_retry_rounds']}))")
   proc = subprocess.run([sys.executable, "-c", probe],
                         env=env,
                         capture_output=True,

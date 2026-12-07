@@ -39,7 +39,7 @@ def _package(package_id, name, language="cpp"):
 
 
 def _gateway(transport):
-  from ai_librarian.config import load_config
+  from ai_librarian.config.loader import load_config
   from ai_librarian.llm.gateway import LLMGateway
 
   config = load_config(environ={}, overrides={"llm": {"indexer_llm": {"model": "m1"},}})

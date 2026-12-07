@@ -41,7 +41,7 @@ def _write(root, relpath, content):
 
 
 def _gateway(transport, model="m1"):
-  from ai_librarian.config import load_config
+  from ai_librarian.config.loader import load_config
   from ai_librarian.llm.gateway import LLMGateway
 
   config = load_config(

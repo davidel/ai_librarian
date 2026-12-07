@@ -68,7 +68,7 @@ import os
 import threading
 import time
 
-from ai_librarian.config import (
+from ai_librarian.config.defaults import (
     INDEXER_DEFERRED_RETRY_ROUNDS,
     INDEXER_MAX_WORKERS,
 )

@@ -10,7 +10,7 @@ import sqlite3
 
 import pytest
 
-from ai_librarian.config import load_config
+from ai_librarian.config.loader import load_config
 from ai_librarian.llm.gateway import LLMGateway
 from ai_librarian.llm.transport import FakeLLM
 from ai_librarian.models import PackageRecord, SourceCoordinate, SymbolMetadata

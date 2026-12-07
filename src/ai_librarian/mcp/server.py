@@ -46,7 +46,7 @@ reserved for the JSON-RPC protocol once `serve` runs.
 import logging
 
 from ai_librarian import service
-from ai_librarian.config import QUERY_SEARCH_LIMIT
+from ai_librarian.config.defaults import QUERY_SEARCH_LIMIT
 
 _LOG = logging.getLogger("ai_librarian.mcp")
 

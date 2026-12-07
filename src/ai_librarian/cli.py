@@ -56,7 +56,9 @@ import os
 import sys
 
 from ai_librarian import service
-from ai_librarian.config import QUERY_SEARCH_LIMIT, load_config, overrides_from_specs
+from ai_librarian.config.defaults import QUERY_SEARCH_LIMIT
+from ai_librarian.config.loader import load_config
+from ai_librarian.config.overrides import overrides_from_specs
 from ai_librarian.indexer.install_spec import generate_install_spec
 from ai_librarian.indexer.pipeline import (
     IMPORT_EXTERNAL,

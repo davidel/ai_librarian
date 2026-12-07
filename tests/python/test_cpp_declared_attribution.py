@@ -87,7 +87,7 @@ def _write(root, rel, content):
 
 
 def _gateway():
-  from ai_librarian.config import load_config
+  from ai_librarian.config.loader import load_config
   from ai_librarian.llm.gateway import LLMGateway
 
   transport = FakeLLM(model="m1")

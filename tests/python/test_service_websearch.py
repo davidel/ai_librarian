@@ -9,7 +9,7 @@ time) — the factory itself never touches the environment.
 
 import pytest
 
-from ai_librarian.config import load_config
+from ai_librarian.config.loader import load_config
 from ai_librarian.service import websearch_services
 from ai_librarian.websearch.search import (
     DuckDuckGoSearch,

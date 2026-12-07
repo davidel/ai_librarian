@@ -7,7 +7,7 @@ manifest content. No network, no real models.
 
 import json
 
-from ai_librarian.config import load_config
+from ai_librarian.config.loader import load_config
 from ai_librarian.indexer.install_spec import (
     VERIFICATION_MANIFEST,
     VERIFICATION_STRIPPED,

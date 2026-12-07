@@ -13,7 +13,7 @@ import time
 
 import pytest
 
-from ai_librarian.config import load_config
+from ai_librarian.config.loader import load_config
 from ai_librarian.indexer.pipeline import (
     IMPORT_EXTERNAL,
     IMPORT_EXTERNAL_UNRESOLVABLE,

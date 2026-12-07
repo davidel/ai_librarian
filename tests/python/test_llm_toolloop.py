@@ -3,7 +3,7 @@ argument-JSON corrective feedback, executor-failure feedback, degradation."""
 
 import pytest
 
-from ai_librarian.config import load_config
+from ai_librarian.config.loader import load_config
 from ai_librarian.llm.gateway import GatewayError, LLMGateway
 from ai_librarian.llm.transport import FakeLLM, TransportError
 

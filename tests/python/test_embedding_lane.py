@@ -10,7 +10,9 @@ import time
 
 import pytest
 
-from ai_librarian.config import LLM_BASE_URL, ConfigError, load_config
+from ai_librarian.config.defaults import LLM_BASE_URL
+from ai_librarian.config.errors import ConfigError
+from ai_librarian.config.loader import load_config
 from ai_librarian.llm import gateway as gateway_module
 from ai_librarian.llm.gateway import GatewayError, LLMGateway
 from ai_librarian.llm.transport import (

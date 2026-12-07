@@ -42,7 +42,7 @@ open time and enforced for the store's lifetime.
 
 import os
 
-from ai_librarian.config import load_config
+from ai_librarian.config.loader import load_config
 from ai_librarian.llm.gateway import LLMGateway
 from ai_librarian.websearch.fetch import fetch_url
 from ai_librarian.websearch.http import RequestsHttp

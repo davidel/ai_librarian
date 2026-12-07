@@ -12,7 +12,7 @@ import os
 import pytest
 
 from ai_librarian.cli import main
-from ai_librarian.config import ConfigError
+from ai_librarian.config.errors import ConfigError
 from ai_librarian.llm.transport import FakeLLM, TransportError
 from ai_librarian.models import PackageRecord, SourceCoordinate, SymbolMetadata
 from ai_librarian.storage.sqlite_store import SQLiteIndexStore
@@ -62,7 +62,7 @@ def _patch_cli(monkeypatch, transport, db_path, source_roots=(), cap=5):
   * `load_config` -> a config with the given source roots + cap.
   """
   import ai_librarian.cli as cli
-  from ai_librarian.config import load_config as real_load_config
+  from ai_librarian.config.loader import load_config as real_load_config
 
   def fake_open_store(config):
     return SQLiteIndexStore(uri=db_path, embedding_dimension=FakeLLM.FAKE_DIM)
@@ -200,7 +200,7 @@ class _FallbackPipelineStub:
 def _patch_cli_fatal(monkeypatch, transport, db_path, roots, fatal):
   """`_patch_cli` plus a fatal-or-not `indexer.compile_db_fallback_fatal`."""
   import ai_librarian.cli as cli
-  from ai_librarian.config import load_config as real_load_config
+  from ai_librarian.config.loader import load_config as real_load_config
 
   def fake_open_store(config):
     return SQLiteIndexStore(uri=db_path, embedding_dimension=FakeLLM.FAKE_DIM)
@@ -464,7 +464,7 @@ def test_mixed_run_continues_after_failure(tmp_path, monkeypatch):
 
 
 def test_config_source_roots_roundtrip():
-  from ai_librarian.config import load_config
+  from ai_librarian.config.loader import load_config
   config = load_config(environ={}, overrides={"source_lookup_paths": ["/A/B", "/X/Y"]})
   assert config.source_lookup_paths == ["/A/B", "/X/Y"]
 

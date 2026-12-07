@@ -11,7 +11,7 @@ down, which is why failures are logged as warnings instead of raised.
 import logging
 import sqlite3
 
-from ai_librarian.config import (
+from ai_librarian.config.defaults import (
     QUERY_RECALL_LIMIT,
     QUERY_RERANK_POOL,
     QUERY_SEARCH_LIMIT,

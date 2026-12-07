@@ -21,7 +21,7 @@ import time
 import pytest
 
 from ai_librarian import service
-from ai_librarian.config import load_config
+from ai_librarian.config.loader import load_config
 from ai_librarian.websearch.http import RequestsHttp
 from ai_librarian.websearch.search import HttpTransportError, WebSearch
 

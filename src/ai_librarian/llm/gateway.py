@@ -52,7 +52,10 @@ import time
 
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
-from ai_librarian.config import LLM_JSON_RETRY_ROUNDS, LLM_MAX_TOOL_ROUNDS
+from ai_librarian.config.defaults import (
+    LLM_JSON_RETRY_ROUNDS,
+    LLM_MAX_TOOL_ROUNDS,
+)
 from ai_librarian.llm.transport import (
     AzureOpenAITransport,
     OpenAITransport,
