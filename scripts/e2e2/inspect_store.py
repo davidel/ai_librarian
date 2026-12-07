@@ -24,10 +24,8 @@ def main():
   # Deferrals are a per-package kv side record, not symbols columns:
   # "pkg:<package_id>:deferred" -> {members: {reason, error}} (see
   # IndexPipeline._persist_deferred).
-  for (key,) in cur.execute(
-      "SELECT key FROM kv_symbol WHERE key LIKE '%:deferred'"):
-    blob = cur.execute(
-        "SELECT blob FROM kv_symbol WHERE key = ?", (key,)).fetchone()[0]
+  for (key,) in cur.execute("SELECT key FROM kv_symbol WHERE key LIKE '%:deferred'"):
+    blob = cur.execute("SELECT blob FROM kv_symbol WHERE key = ?", (key,)).fetchone()[0]
     try:
       entries = json.loads(blob)
     except ValueError:

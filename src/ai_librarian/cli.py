@@ -99,7 +99,7 @@ def _websearch_tools(config):
 def _replace_install_spec(package, install_spec):
   """PackageRecord with the generated InstallSpec attached."""
   return type(package)(**{
-      **package._asdict(),
+      **vars(package),
       "install_spec": install_spec,
   })
 

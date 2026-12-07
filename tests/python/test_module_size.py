@@ -18,7 +18,6 @@ TABLED = {
     "indexer/pipeline.py": 2119,
     "parsing/cpp_adapter.py": 1055,
     "parsing/clang_session.py": 1006,
-    "models.py": 855,
     "indexer/source_loader.py": 784,
     "parsing/compile_db.py": 757,
 }

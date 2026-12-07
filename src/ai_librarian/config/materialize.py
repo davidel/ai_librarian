@@ -4,21 +4,20 @@ import logging
 from urllib.parse import urlsplit
 
 from ai_librarian.config.coerce import (
-  _as_bool,
-  _as_float,
-  _as_int,
-  _as_int_or_none,
-  _as_str,
-  _env_list_value,
+    _as_bool,
+    _as_float,
+    _as_int,
+    _as_int_or_none,
+    _as_str,
+    _env_list_value,
 )
 from ai_librarian.config.defaults import (
-  DEFAULTS,
-)
+    DEFAULTS,)
 from ai_librarian.config.errors import ConfigError
 from ai_librarian.config.model import Config
 from ai_librarian.config.profiles import (
-  _load_provider_registry,
-  _materialize_profile,
+    _load_provider_registry,
+    _materialize_profile,
 )
 
 

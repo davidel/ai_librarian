@@ -13,15 +13,11 @@ def format_table(rows, headers=None):
     headers = headers or [f"col{i}" for i in range(len(first))]
     cells = [[str(cell) for cell in row] for row in rows]
   widths = [
-      max(len(headers[i]), *(len(row[i]) for row in cells))
-      for i in range(len(headers))
+      max(len(headers[i]), *(len(row[i]) for row in cells)) for i in range(len(headers))
   ]
   head = "  ".join(h.ljust(widths[i]) for i, h in enumerate(headers))
   rule = "-" * len(head)
-  body = [
-      "  ".join(row[i].ljust(widths[i]) for i in range(len(row)))
-      for row in cells
-  ]
+  body = ["  ".join(row[i].ljust(widths[i]) for i in range(len(row))) for row in cells]
   return "\n".join([head, rule, *body])
 
 
