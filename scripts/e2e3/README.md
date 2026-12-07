@@ -20,10 +20,10 @@ python3 scripts/e2e3/run_offline.py --fixture attrs
 python3 scripts/e2e3/run_offline.py --fixture fmt --fresh
 ```
 
-Pin the landed C++ fixes on the real fmt corpus, both routes:
+Pin the landed C++ fixes on the real fmt corpus:
 
 ```sh
-python3 scripts/e2e3/check_cpp_fixes.py --scenario all
+python3 scripts/e2e3/check_cpp_fixes.py --scenario cascade
 ```
 
 Estimate LLM calls (offline, no network — runs the pipeline with the
@@ -146,7 +146,7 @@ Notes:
   `resolve_file_relative` (bare spellings only; multi-segment quoted
   spellings and bracket includes match workspace-root anchors as
   before). <Python.h> resolves against the toolchain dir.
-- `check_cpp_fixes.py` (cascade green as of this commit): 9/9 checks.
+- `check_cpp_fixes.py` (cascade green as of this commit): 16/16 checks.
   The blocked scenario was retired when C++ indexing made libclang
   mandatory — the structural route it pinned no longer exists.
 
