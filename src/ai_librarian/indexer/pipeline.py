@@ -50,6 +50,15 @@ Design notes:
   Editing a method body changes the method's summary; the class
   summary must then be refreshed too, or the index drifts out of sync
   with the code it describes.
+* *Why is the websearch lane per-API now?* A root-level digest is a
+  raw 2000-char excerpt whose top hit rarely targets the APIs the
+  package actually calls, and every symbol re-derives API knowledge
+  from it. One search per used API, LLM-summarized once into a global
+  TTL cache (``websearch:api:{root}:{api}``), gives every package a
+  crisp context line without re-searching or re-summarizing. Roots
+  with no usage evidence keep the root-level search (no API to
+  target); summary failures persist nothing so "summary present" ⇔
+  "LLM verified".
 """
 
 import concurrent.futures
@@ -57,6 +66,7 @@ import hashlib
 import logging
 import os
 import threading
+import time
 
 from ai_librarian.config import (
     INDEXER_DEFERRED_RETRY_ROUNDS,
@@ -67,7 +77,7 @@ from ai_librarian.indexer.include_index import build_reverse_index
 from ai_librarian.indexer.source_loader import gitignore_dirs, is_ignored_dir
 from ai_librarian.indexer.usage import aggregate_usage
 from ai_librarian.llm import prompts
-from ai_librarian.llm.gateway import GatewayError
+from ai_librarian.llm.gateway import GatewayError, RateLimiter
 from ai_librarian.models import (
     ModuleImports,
     SourceCoordinate,
@@ -179,9 +189,28 @@ IMPORT_KNOWN = "KNOWN"
 #: CLI's auto-index pass can resolve it (deps-first indexing lane).
 IMPORT_EXTERNAL = "EXTERNAL"
 #: External whose source cannot be located anywhere local — the lane
-#: choice (reindex vs websearch vs fail) decided by the gate stage and
-#: policy, never by guessing.
+#: choice (websearch vs fail) decided by the gate stage and policy,
+#: never by guessing.
 IMPORT_EXTERNAL_UNRESOLVABLE = "EXTERNAL_UNRESOLVABLE"
+
+
+def _now():
+  """Epoch seconds for the per-API cache records' ``ts`` field."""
+  return int(time.time())
+
+
+def _validate_api_summary(raw):
+  """chat_json validator for the per-API summary response.
+
+  Requires the JSON object to carry a non-empty string "summary" so a
+  vacuous reply fails validation and triggers the gateway's corrective
+  retry instead of persisting an empty summary.
+  """
+  if not isinstance(raw, dict):
+    return "response must be a JSON object"
+  if not isinstance(raw.get("summary"), str) or not raw.get("summary").strip():
+    return "field 'summary' must be a non-empty string"
+  return None
 
 
 class IndexingError(Exception):
@@ -414,11 +443,31 @@ class IndexPipeline:
     self.cpp_attributed_calls = 0
     #: per-unresolvable-root lane decision, filled by the gate stage.
     self._websearch_lanes = {}
-    #: root -> digest, seeded from the persisted side record at run
-    #: start (re-index skips re-search) and extended by the lane.
+    #: findings keys -> digest, seeded from the persisted side record
+    #: at run start and extended by the lane. Key shapes: a bare
+    #: ``root`` for zero-API root-level digests, ``f"{root}|{api}"``
+    #: for per-API digests (strings because the findings dict is
+    #: JSON-serialized into stats and the side record). Per-API entries
+    #: are re-read from the global TTL cache each run — only bare-root
+    #: fallback digests are seeded into this dict from the side record
+    #: (an expired per-API digest must not resurrect via the per-package
+    #: record).
     self._websearch_findings = {}
     #: run tally input: websearch calls issued by the lane.
     self.websearch_calls = 0
+    #: run-wide search budget counter (see _ensure_search_budget).
+    self._searches_this_run = 0
+    #: Optional websearch rate limiter (requests/minute) built from
+    #: config; None = unlimited (acquire() is then never called).
+    self._search_rate_limiter = None
+    if websearch_config is not None and websearch_config.get(
+        "requests_per_minute") is not None:
+      self._search_rate_limiter = RateLimiter(websearch_config["requests_per_minute"])
+    #: run tally counters for the per-API lane (additive in stats):
+    self.websearch_cache_hits = 0
+    self.websearch_summaries = 0
+    self.websearch_not_found = 0
+    self.websearch_budget_skipped = 0
     #: Item-level deferral ledger (repair-pass bookkeeping): key is the
     #: tuple of the item's member ids, value carries reason ("llm",
     #: "embed" or "cascade:<member>"), attempts and the last error.
@@ -531,9 +580,16 @@ class IndexPipeline:
     parse_results = self._parse_stage()
     # Stage 2: import gate — classify every import root
     gate = self._gate_stage(parse_results)
-    # Stage 3: websearch lane for unresolvable externals
-    self._websearch_findings = (self._store.get(
-        "symbol", f"pkg:{self._package.package_id}:websearch_findings") or {})
+    # Stage 3: websearch lane for unresolvable externals. The side
+    # record seeds only bare-root fallback digests: per-API digests
+    # live in the global TTL cache and are re-read there every run, so
+    # an expired per-API record can never resurrect through the
+    # per-package snapshot.
+    self._websearch_findings = {
+        key: digest for key, digest in (self._store.get(
+            "symbol", f"pkg:{self._package.package_id}:websearch_findings") or {}
+                                       ).items() if "|" not in key
+    }
     self._websearch_stage()
     # Stage 4: build symbol graph (overloads disambiguated package-wide)
     graph = self._graph_stage(parse_results)
@@ -573,9 +629,17 @@ class IndexPipeline:
         # C++ without libclang).
         "cpp_declared_edges": self.cpp_declared_edges,
         "cpp_attributed_calls": self.cpp_attributed_calls,
-        # 6.6: lane decisions + web I/O spent this run.
+        # 6.6: lane decisions + web I/O spent this run. The per-API
+        # counters are additive: cache hits (global TTL hits that skipped
+        # both search and summary), summaries (fresh LLM summaries
+        # persisted globally), not-found markers, and APIs skipped by
+        # the run-wide search budget.
         "websearch_lanes": dict(self._websearch_lanes),
         "websearch_calls": self.websearch_calls,
+        "websearch_cache_hits": self.websearch_cache_hits,
+        "websearch_summaries": self.websearch_summaries,
+        "websearch_not_found": self.websearch_not_found,
+        "websearch_budget_skipped": self.websearch_budget_skipped,
         "websearch_findings": dict(self._websearch_findings),
         "deferred_symbols": self._deferred_count(),
         # Parse-health signal: files that failed to parse OR parsed to
@@ -997,11 +1061,11 @@ class IndexPipeline:
             f"Unresolvable external dependencies in {package.package_id} "
             f"(no local source, websearch policy=never): {unresolvables} "
             "— index the providing packages first")
-      # policy=fallback: proceed into the websearch lane. The per-module
-      # lane decision is computed now — the usage surface (pure AST
-      # join, already done) drives it: few distinct used APIs ->
-      # websearch those APIs; heavy usage -> queued for a full reindex
-      # when its source becomes locatable.
+      # policy=fallback: proceed into the websearch lane. Every
+      # unresolvable root is lane "websearch"; the usage surface (pure
+      # AST join, already done) decides inside the stage whether the
+      # root goes per-API (attributed APIs exist) or to the zero-API
+      # root-level fallback.
       lanes = {}
       for _rel, raw in unresolvables:
         root = self._lane_root(raw, package.language)
@@ -1014,46 +1078,195 @@ class IndexPipeline:
 
     Lane keys are language-tagged like the gate's verdict map: a bare
     import root for Python, ``cpp:{root}`` for C++ includes. For every
-    root the gate sent to the websearch lane: reuse persisted findings
-    when present (re-index skips re-search), else issue one search per
-    root and fetch the top documentation hit, persisting the digest as
-    the `pkg:{id}:websearch_findings` side record. Every failure
-    degrades to a warned skip — the lane never fails a run; network
-    weather is not an indexing verdict.
+    root in the lane:
+    * roots with attributed APIs go per-API: one targeted search per
+      used API (capped per root and per run), top hit fetched, docs
+      LLM-summarized once into the global TTL cache
+      (``websearch:api:{root}:{api}``) — later packages and runs hit
+      the cache instead of re-searching and re-summarizing;
+    * evidence-free roots keep the root-level search + per-package
+      digest (no API to target), seeded from the side record on
+      re-index.
+    Every failure degrades to a warned skip — the lane never fails a
+    run; network weather is not an indexing verdict.
     """
     for root, lane in self._websearch_lanes.items():
       if lane != "websearch":
         continue
-      if root in self._websearch_findings:
-        _LOG.info("Websearch lane reusing cached findings for %s", root)
-        continue
       apis = self._usage.get(root, {}).get("apis", [])
-      # The lane key's language prefix routes the query template to the
-      # owning adapter (bare root for Python, "cpp:"-prefixed include
-      # root for C++)
-      adapter = adapter_for_language(self._lane_language(root))
-      query = adapter.search_query(root, apis)
-      digest = self._web_search_call(root, query, apis)
-      if digest is None:
+      if not apis:
+        # Zero-API fallback (evidence-free roots): today's root-level
+        # search + per-package digest, no LLM summary — the excerpt
+        # describes a root, not one API.
+        if root in self._websearch_findings:
+          _LOG.info("Websearch lane reusing cached findings for %s", root)
+          continue
+        # The lane key's language prefix routes the query template to
+        # the owning adapter (bare root for Python, "cpp:"-prefixed
+        # include root for C++)
+        adapter = adapter_for_language(self._lane_language(root))
+        query = adapter.search_query(root, apis)
+        digest = self._web_search_call(root, query, apis)
+        if digest is None:
+          continue
+        self._websearch_findings[root] = digest
+        _LOG.info("Websearch lane documented %s (root-level)", root)
         continue
-      self._websearch_findings[root] = digest
-      _LOG.info("Websearch lane documented %s (%s APIs)", root, len(apis))
+      # Per-API lane: cache first, then budget, then search+summarize.
+      max_apis = min((self._websearch_config or {}).get("max_unknown_apis", 8),
+                     (self._websearch_config or {}).get("max_searches_per_root", 5))
+      adapter = adapter_for_language(self._lane_language(root))
+      for api_name in apis[:max_apis]:
+        digest = self._cached_api_digest(root, api_name)
+        if digest is not None:
+          self._websearch_findings[f"{root}|{api_name}"] = digest
+          self.websearch_cache_hits += 1
+          continue
+        if not self._ensure_search_budget(root, api_name):
+          continue
+        self._searches_this_run += 1
+        query = adapter.search_api_query(root, api_name)
+        digest = self._search_fetch_summarize(root, api_name, query)
+        if digest is None:
+          continue  # LLM failure (or no searcher): nothing to show
+        self._websearch_findings[f"{root}|{api_name}"] = digest
     self._store.set("symbol", f"pkg:{self._package.package_id}:websearch_findings",
                     self._websearch_findings)
-    # Reindex-lane roots are reported, not searched: their package is
-    # queued for full indexing when its source becomes locatable.
-    for root, lane in self._websearch_lanes.items():
-      if lane == "reindex":
-        _LOG.warning(
-            "websearch lane: %s used beyond max_unknown_apis — queue a "
-            "full reindex of %s when its source is available", root, root)
+
+  @staticmethod
+  def _api_cache_key(root, api_name):
+    """Global per-API cache key: ``websearch:api:{root}:{api}``."""
+    return f"websearch:api:{root}:{api_name}"
+
+  def _cached_api_digest(self, root, api_name):
+    """TTL-aware read of the global per-API record; None on miss/expiry.
+
+    A fresh digest *or* a fresh not-found marker is returned (the
+    caller treats both as "skip the search"); an expired record is
+    deleted and reported as a miss. ``cache_ttl_s`` 0 = never expire.
+    """
+    key = self._api_cache_key(root, api_name)
+    record = self._store.get("symbol", key)
+    if record is None:
+      return None
+    ttl = (self._websearch_config or {}).get("cache_ttl_s", 0)
+    if ttl > 0 and (_now() - record.get("ts", 0)) > ttl:
+      self._store.delete("symbol", key)
+      _LOG.info("websearch lane: cache expired for %s", key)
+      return None
+    return record
+
+  def _search_fetch_summarize(self, root, api_name, query):
+    """One per-API websearch cycle; digest or None (nothing kept).
+
+    Degradation contract (the lane never fails a run): no searcher
+    configured, search error, or LLM summary failure returns None with
+    a warning. Empty results persist a TTL-bearing not-found marker
+    (skips re-searching an API with genuinely no docs) and return the
+    marker digest; fetch failure degrades to an excerpt-less digest;
+    a GatewayError or empty summary persists nothing so "summary
+    present" always means "LLM verified".
+    """
+    if self._web_searcher is None or self._fetch_url_fn is None:
+      _LOG.warning("Websearch lane has no searcher configured; skipping %s", root)
+      return None
+    if self._search_rate_limiter is not None:
+      self._search_rate_limiter.acquire()
+    self.websearch_calls += 1
+    try:
+      results = self._web_searcher.search(query, max_results=5)
+    except Exception as error:
+      _LOG.warning("Websearch lane search failed for %s (%s): %s", root, api_name,
+                   error)
+      return None
+    if not results:
+      _LOG.info("websearch lane: no results for %s (%s) — not-found marker", api_name,
+                root)
+      self.websearch_not_found += 1
+      marker = {
+          "query": query,
+          "title": "",
+          "url": "",
+          "excerpt": "",
+          "summary": "",
+          "api_name": api_name,
+          "root": root,
+          "ts": _now(),
+      }
+      self._store.set("symbol", self._api_cache_key(root, api_name), marker)
+      return marker
+    top = results[0]
+    url = top.get("url") or ""
+    excerpt = ""
+    if url:
+      try:
+        excerpt = (self._fetch_url_fn(url) or "")[:self._fetch_max_chars()]
+      except Exception as error:
+        _LOG.warning("Websearch lane fetch failed for %s (%s): %s", root, url, error)
+    summary = self._summarize_external_api(api_name, root, excerpt)
+    if not summary:
+      # Decision: don't persist on LLM failure — a failed summary next
+      # to a fresh excerpt would present a stale-looking summary as
+      # authoritative. The next run re-searches and re-summarizes.
+      return None
+    self.websearch_summaries += 1
+    digest = {
+        "query": query,
+        "title": top.get("title") or "",
+        "url": url,
+        "excerpt": excerpt,
+        "summary": summary,
+        "api_name": api_name,
+        "root": root,
+        "ts": _now(),
+    }
+    self._store.set("symbol", self._api_cache_key(root, api_name), digest)
+    return digest
+
+  def _summarize_external_api(self, api_name, root, excerpt):
+    """LLM summary of one external API's fetched docs; '' on failure."""
+    try:
+      raw = self._gateway.chat_json(
+          system=prompts.EXTERNAL_API_SUMMARY_SYSTEM,
+          prompt=prompts.EXTERNAL_API_SUMMARY_PROMPT.format(api_name=api_name,
+                                                            root=root,
+                                                            excerpt=excerpt or
+                                                            "(no docs found)"),
+          validate=_validate_api_summary,
+      )
+    except GatewayError as error:
+      _LOG.warning("websearch lane: api summary failed for %s (%s): %s", api_name, root,
+                   error)
+      return ""
+    return (raw.get("summary") or "").strip()
+
+  def _ensure_search_budget(self, root, api_name):
+    """Run-wide budget gate; True when the caller may search.
+
+    Returns False (with a warned tally) once ``max_searches_per_package``
+    fresh searches have been spent this run. Budget exhaustion is NOT a
+    not-found outcome — no marker is persisted for skipped APIs, so the
+    next run retries them.
+    """
+    cap = (self._websearch_config or {}).get("max_searches_per_package", 20)
+    if self._searches_this_run < cap:
+      return True
+    _LOG.warning("websearch lane: search budget exhausted (%s) — skipping %s (%s)", cap,
+                 root, api_name)
+    self.websearch_budget_skipped += 1
+    return False
+
+  def _fetch_max_chars(self):
+    """Per-API excerpt budget; the config's fetch cap (2000 fallback)."""
+    return (self._websearch_config or {}).get("fetch_max_chars", 2000)
 
   def _web_search_call(self, root, query, apis):
-    """One search + top-hit fetch; returns the digest or None.
+    """One root-level search + top-hit fetch; returns the digest or None.
 
-    Degradation contract: any failure (no searcher configured, search
-    error, empty results, fetch error) logs a warning and returns None
-    — the run proceeds with lower-confidence summaries.
+    Zero-API fallback path (evidence-free roots). Degradation contract:
+    any failure (no searcher configured, search error, empty results,
+    fetch error) logs a warning and returns None — the run proceeds
+    with lower-confidence summaries.
     """
     if self._web_searcher is None or self._fetch_url_fn is None:
       _LOG.warning("Websearch lane has no searcher configured; skipping %s", root)
@@ -1117,23 +1330,17 @@ class IndexPipeline:
     return "python"
 
   def _lane_for_root(self, root):
-    """Reindex vs websearch lane for one unresolvable import root.
+    """Websearch lane for one unresolvable import root.
 
-    Light usage (within max_unknown_apis) goes to the websearch lane:
-    a handful of API symbols can be described from public docs more
-    cheaply than indexing the whole provider.
-
-    Heavy usage (more distinct used APIs than max_unknown_apis) means
-    the package is used as a library — websearching a handful of APIs
-    would misdescribe a whole-package dependency, so it is queued for
-    a full reindex instead.
+    Every unresolvable root goes to the websearch lane; the per-API
+    loop caps the searched APIs per root (``max_unknown_apis`` ∩
+    ``max_searches_per_root``), so heavy roots get their top-N APIs
+    described per-API instead of being queued for a full reindex
+    (which would misdescribe a whole-package dependency and could not
+    even see the APIs). Light usage needs no lane distinction at all.
     """
     if self._websearch_config is None:
       return "fail"
-    usage = self._usage.get(root, {})
-    max_apis = self._websearch_config["max_unknown_apis"]
-    if len(usage.get("apis", [])) > max_apis:
-      return "reindex"
     return "websearch"
 
   @staticmethod
@@ -1615,12 +1822,16 @@ class IndexPipeline:
   def _web_context_for(self, item):
     """KNOWN usage + persisted websearch findings as prompt context.
 
-    Two context lines appended to the dependency-summaries block:
+    Context lines appended to the dependency-summaries block:
     1. KNOWN roots with a usage surface — the model should lean on its
        prior knowledge (``uses pandas.read_csv``), never search.
-    2. Unresolvable roots with persisted findings — the digest the
-       lane crawled for exactly this package (query/title/excerpt),
-       so summaries describe the unknown API instead of hallucinating.
+    2. Unresolvable roots with persisted findings, in either key
+       shape: a ``root|api`` key renders the per-API summary line
+       (``- {api} ({title}): {summary}``) only for symbols attributed
+       to that API by this run's usage surface (``api_symbols``), a
+       bare ``root`` key renders the root-level fallback digest
+       (title + excerpt). Not-found markers (empty title/summary/excerpt)
+       render nothing.
     Empty when the item touches neither.
     """
     package = self._package
@@ -1629,25 +1840,47 @@ class IndexPipeline:
         root for root in self._usage if root not in self._websearch_lanes and
         KnownEcosystemRegistry.classify(root) is EcosystemClassification.KNOWN and
         members.intersection(self._usage[root]["symbols"]))
-    web_roots = sorted(
-        root for root in self._websearch_findings
-        if (self._lane_language(root) != package.language or
-            members.intersection(self._usage.get(root, {}).get("symbols", ()))))
+    # Findings-key shapes split first so the lane decoder sees the
+    # root part, not the joined key. Per-API entries render only for
+    # symbols this run attributed to that API (usage[root]
+    # ["api_symbols"]); the not-found markers carry an empty summary
+    # and render nothing.
+    api_lines = []
+    root_lines = []
+    web_roots = []
+    for key, digest in sorted(self._websearch_findings.items()):
+      if "|" in key:
+        root, api_name = key.split("|", 1)
+        using = set(self._usage.get(root, {}).get("api_symbols", {}).get(api_name, ()))
+        if not members.intersection(using):
+          continue
+        summary = digest.get("summary") or ""
+        if not summary:
+          continue  # not-found marker: nothing authoritative to show
+        api_lines.append(
+            f"- {api_name} ({digest.get('title') or 'no title'}): {summary}")
+        continue
+      root = key
+      if not (self._lane_language(root) != package.language or
+              members.intersection(self._usage.get(root, {}).get("symbols", ()))):
+        continue
+      web_roots.append(root)
+      fallback = "(fetch failed; treat as unknown)"
+      root_lines.append(f"- {root} ({digest.get('title') or 'no title'}): "
+                        f"{digest.get('excerpt') or fallback}")
     lines = []
     if known_roots:
-      api_lines = "\n".join(f"- {root}: {', '.join(self._usage[root]['apis'][:8])}"
-                            for root in known_roots)
+      api_lines_known = "\n".join(
+          f"- {root}: {', '.join(self._usage[root]['apis'][:8])}"
+          for root in known_roots)
       lines.append("\n\nWell-known dependencies in use (rely on prior "
-                   f"knowledge of these):\n{api_lines}")
-    if web_roots:
-      digest_lines = []
-      for root in web_roots:
-        digest = self._websearch_findings[root]
-        fallback = "(fetch failed; treat as unknown)"
-        digest_lines.append(f"- {root} ({digest.get('title') or 'no title'}): "
-                            f"{digest.get('excerpt') or fallback}")
+                   f"knowledge of these):\n{api_lines_known}")
+    if api_lines:
       lines.append("\n\nWeb research for unknown dependencies "
-                   f"(from {', '.join(web_roots)}):\n" + "\n".join(digest_lines))
+                   "(APIs summarized from the web):\n" + "\n".join(api_lines))
+    if root_lines:
+      lines.append("\n\nWeb research for unknown dependencies "
+                   f"(from {', '.join(web_roots)}):\n" + "\n".join(root_lines))
     return "".join(lines)
 
   def _module_context_block(self, relative_path):

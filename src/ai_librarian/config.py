@@ -119,6 +119,14 @@ INDEXER_COMPILE_DB_MAX_GROUPS = _env_int("INDEXER_COMPILE_DB_MAX_GROUPS", 600)
 INDEXER_COMPILE_DB_FALLBACK_FATAL = _env_str("INDEXER_COMPILE_DB_FALLBACK_FATAL",
                                              "false")
 
+# Websearch budgets (import-time env-overridable like the WS_* block in
+# DEFAULTS): the per-package search budget, the per-root cap, the
+# global per-API cache TTL, and the optional websearch rate limit.
+WS_MAX_SEARCHES_PER_PACKAGE = _env_int("WS_MAX_SEARCHES_PER_PACKAGE", 20)
+WS_MAX_SEARCHES_PER_ROOT = _env_int("WS_MAX_SEARCHES_PER_ROOT", 5)
+WS_CACHE_TTL_S = _env_int("WS_CACHE_TTL_S", 86400 * 30)
+WS_REQUESTS_PER_MINUTE = _env_int("WS_REQUESTS_PER_MINUTE", None)
+
 ENV_PREFIX = "AI_LIBRARIAN_"
 
 PROFILE_FIELDS = (
@@ -230,10 +238,19 @@ DEFAULTS = {
         "max_results": _env_int("WS_MAX_RESULTS", 5),
         "fetch_max_chars": _env_int("WS_FETCH_MAX_CHARS", 24000),
         "timeout_s": _env_float("WS_TIMEOUT_S", 10.0),
-        # Distinct used APIs of one unknown module above which the
-        # package looks like a library in use and is queued for a full
-        # reindex instead of API-level websearch.
+        # Distinct used APIs of one unknown module; the per-root cap on
+        # how many of them get websearched (heavy roots are top-N
+        # websearched per-API instead of queued for a reindex).
         "max_unknown_apis": _env_int("WS_MAX_UNKNOWN_APIS", 8),
+        # Run-wide search budget across all roots of one package run.
+        "max_searches_per_package": WS_MAX_SEARCHES_PER_PACKAGE,
+        # Per-root cap on how many APIs get websearched.
+        "max_searches_per_root": WS_MAX_SEARCHES_PER_ROOT,
+        # Global per-API cache TTL in seconds; 0 = never expire.
+        "cache_ttl_s": WS_CACHE_TTL_S,
+        # Optional websearch rate limit (requests/minute); None =
+        # unlimited, matching the LLM profile's rate limiter pattern.
+        "requests_per_minute": WS_REQUESTS_PER_MINUTE,
     },
 }
 
@@ -291,6 +308,32 @@ def _as_int(value, name):
     except ValueError:
       pass
   raise ConfigError(f"Config field {name} must be an integer, got {value!r}")
+
+
+def _as_int_or_none(value, name):
+  """Int-or-None parse for config field `name`.
+
+  None (or the string "none"/"") means unlimited; an integer or
+  integer-string is returned as-is. Bool is rejected (bool is an int
+  subclass, but not a meaningful rate here). Raises ConfigError on
+  unparseable input.
+  """
+  if value is None:
+    return None
+  if isinstance(value, bool):
+    raise ConfigError(f"Config field {name} must be an integer or null")
+  if isinstance(value, int):
+    return value
+  if isinstance(value, str):
+    low = value.strip().lower()
+    if low in ("", "none", "null"):
+      return None
+    try:
+      return int(low)
+    except ValueError:
+      raise ConfigError(
+          f"Config field {name} must be an integer or null: {value!r}") from None
+  raise ConfigError(f"Config field {name} must be an integer or null")
 
 
 def _as_str(value, name):
@@ -1127,13 +1170,19 @@ def _materialize_websearch(raw_websearch, config, environ):
       "fetch_max_chars",
       "timeout_s",
       "max_unknown_apis",
+      "max_searches_per_package",
+      "max_searches_per_root",
+      "cache_ttl_s",
+      "requests_per_minute",
       "backend_urls",
   }
   if unknown:
     raise ConfigError(f"Unknown websearch fields: {sorted(unknown)!r} "
                       "(allowed: ['backends', 'backend_urls', 'brightdata_zone', "
-                      "'fetch_max_chars', 'max_results', 'max_unknown_apis', "
-                      "'policy', 'searxng_url', 'timeout_s'])")
+                      "'cache_ttl_s', 'fetch_max_chars', 'max_results', "
+                      "'max_searches_per_package', 'max_searches_per_root', "
+                      "'max_unknown_apis', 'policy', 'requests_per_minute', "
+                      "'searxng_url', 'timeout_s'])")
   policy = _as_str(raw_websearch.get("policy", "fallback"), "websearch.policy")
   if policy not in ("fallback", "never"):
     raise ConfigError("The websearch.policy must be 'fallback' or 'never', "
@@ -1259,10 +1308,42 @@ def _materialize_websearch(raw_websearch, config, environ):
               raw_websearch.get("max_unknown_apis",
                                 DEFAULTS["websearch"]["max_unknown_apis"]),
               "websearch.max_unknown_apis"),
+      # Per-API websearch budgets (doc: WEBSEARCH_PER_API_GLOBAL_CACHE).
+      # requests_per_minute is None = unlimited (the LLM rate-limiter
+      # pattern); cache_ttl_s >= 0 with 0 = never expire.
+      "max_searches_per_package":
+          _as_int(
+              raw_websearch.get("max_searches_per_package",
+                                DEFAULTS["websearch"]["max_searches_per_package"]),
+              "websearch.max_searches_per_package"),
+      "max_searches_per_root":
+          _as_int(
+              raw_websearch.get("max_searches_per_root",
+                                DEFAULTS["websearch"]["max_searches_per_root"]),
+              "websearch.max_searches_per_root"),
+      "cache_ttl_s":
+          _as_int(
+              raw_websearch.get("cache_ttl_s", DEFAULTS["websearch"]["cache_ttl_s"]),
+              "websearch.cache_ttl_s"),
+      "requests_per_minute":
+          _as_int_or_none(
+              raw_websearch.get("requests_per_minute",
+                                DEFAULTS["websearch"]["requests_per_minute"]),
+              "websearch.requests_per_minute"),
   }
   if missing_keys:
     logging.getLogger("ai_librarian.config").warning(
         "websearch backends dropped for missing API keys: %s", ", ".join(missing_keys))
+  if config.websearch["max_searches_per_package"] <= 0:
+    raise ConfigError("The websearch.max_searches_per_package must be positive")
+  if config.websearch["max_searches_per_root"] <= 0:
+    raise ConfigError("The websearch.max_searches_per_root must be positive")
+  if config.websearch["cache_ttl_s"] < 0:
+    raise ConfigError("The websearch.cache_ttl_s must be >= 0 (0 = never expire)")
+  if (config.websearch["requests_per_minute"] is not None and
+      config.websearch["requests_per_minute"] <= 0):
+    raise ConfigError(
+        "The websearch.requests_per_minute must be positive or null (unlimited)")
   return config.websearch
 
 

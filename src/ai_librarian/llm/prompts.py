@@ -5,6 +5,8 @@ the callers. All templates request strict raw JSON (no code fences).
 """
 
 __all__ = [
+    "EXTERNAL_API_SUMMARY_SYSTEM",
+    "EXTERNAL_API_SUMMARY_PROMPT",
     "INSTALL_SPEC_SYSTEM",
     "SUMMARY_CLUSTER_SYSTEM",
     "INSTALL_SPEC_PROMPT",
@@ -99,6 +101,22 @@ Return STRICT raw JSON with exactly these fields:
   "parameters_desc": {{"param_name": "semantic meaning and expected structure"}},
   "returns_desc": "description of return value or side effects, <= {returns_budget} characters",
   "keywords": ["5-8 domain and algorithmic keywords"]
+}}
+"""
+
+EXTERNAL_API_SUMMARY_SYSTEM = (
+    "You summarize external API documentation for a code-search"
+    " index. STRICT raw JSON only. No markdown, no code fences.")
+
+EXTERNAL_API_SUMMARY_PROMPT = """\
+External API: `{api_name}` (from `{root}`)
+
+Documentation excerpt (fetched from the web for this API):
+{excerpt}
+
+Return STRICT raw JSON with exactly this field:
+{{
+  "summary": "concise description of what this API does, <= 200 characters"
 }}
 """
 

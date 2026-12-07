@@ -375,6 +375,17 @@ class CppAdapter(LanguageAdapter):
     lane_root = root[4:] if root.startswith("cpp:") else root
     return f"{lane_root} C++ library {' '.join(apis[:3])}".strip()
 
+  @staticmethod
+  def search_api_query(root, api_name):
+    """Targeted per-API query; strips the ``cpp:`` lane prefix.
+
+    ``root`` is the lane key (see :meth:`lane_key`), so the ``"cpp:"``
+    prefix is stripped before the package name reaches the query —
+    websearching a package named ``cpp:eigen3`` would find nothing.
+    """
+    lane_root = root[4:] if root.startswith("cpp:") else root
+    return f"{lane_root} C++ {api_name} reference documentation"
+
   def _extract_structural(self, file_path, content):
     """Structural (tree-sitter) extraction for one file.
 

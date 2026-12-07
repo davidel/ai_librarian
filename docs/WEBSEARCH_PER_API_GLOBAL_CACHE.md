@@ -2,14 +2,19 @@
 
 ## Status
 
-Proposal, reviewed against the code (2025 review pass — see "Review
-findings" below). Agreed implementation order with the maintainer:
+**Implemented** (pipeline change-set; see "Implementation order" for
+what landed where). Originally a proposal reviewed against the code
+(2025 review pass — see "Review findings" below). Agreed
+implementation order with the maintainer:
 
-1. **This change-set**: this document, plus the usage-surface hygiene
-   fix (phantom empty-string root from relative imports) with its
-   regression test.
-2. **Next change-set**: the pipeline change (per-API websearch + global
-   cache) — everything in the Design section below.
+1. **Change-set 1 (landed)**: this document, plus the usage-surface
+   hygiene fix (phantom empty-string root from relative imports) with
+   its regression test.
+2. **Change-set 2 (this one)**: the pipeline change (per-API websearch
+   + global cache) — everything in the Design section below, with the
+   two revisions recorded inline (§3/§7 attribution scope; §4 record
+   shape; Review-finding 3 C++ update per the maintainer's Fork A
+   decision).
 
 ## Motivation
 
@@ -42,6 +47,7 @@ These findings settle the original plan's open questions:
 2. **Python from-imported bare calls already attribute.** `qualified_api` resolves `call_kind == "plain"` via `bindings.get(callee_name)`: `from weirdmod import thing; thing()` yields `weirdmod.thing` (verified with a scratch run during review). *The premise that this case is broken was wrong; no attribution fix is needed for it.*
 
 3. **C++ roots always have zero APIs — today and by design.** The C++ adapter emits no `bindings` (only `cpp_system`/`cpp_local` include lists), namespace calls carry qualification in `callee_name` (`ns::fn`, `call_kind="namespace"`) with no receiver, and `aggregate_usage` skips files without bindings. Mapping `ns::fn()` onto include root `eigen3` needs parser/clang-session work (include-path-segment joins or clang cursor resolution) — **out of scope here; separate future proposal**. Until then, the zero-API fallback path (Decision 1) preserves C++ coverage.
+   **Update (implementation time):** overtaken by events — declared-home attribution (the BETTER_CALL_EDGES work) landed between the review pass and this implementation, and it attributes `ns::fn()` to the include's lane root with the declared path as the API string (`usage["cpp:apifoo"]["apis"] == ["Apfoo::greet"]`; see `test_cpp_declared_attribution.py`). Per the maintainer's decision on this change-set, C++ roots **go per-API when their usage surface carries APIs** (Fork A), and the zero-API fallback now serves only roots with no attributed APIs ("evidence-free roots") — any language.
 
 4. **The web context block is not part of the summary freshness hash.** `_item_inputs` hashes member hashes + dep summaries + module context; `_web_context_for` output is not hashed. Switching from per-package excerpts to global per-API summaries therefore does **not** invalidate existing summaries — they refresh on their existing schedule.
 
@@ -90,24 +96,25 @@ for root, lane in self._websearch_lanes.items():
     continue
   apis = self._usage.get(root, {}).get("apis", [])
   if not apis:
-    # Zero-API fallback (all C++ roots today): today's root-level
+    # Zero-API fallback (evidence-free roots): today's root-level
     # search + per-package digest, no LLM summary — the excerpt
-    # describes a root, not one API.
+    # describes a root, not one API. C++ roots with attributed
+    # APIs (declared-home attribution) go per-API like Python.
     <today's code path, unchanged>
     continue
   for api_name in apis[:max_apis]:
     digest = self._cached_api_digest(root, api_name)   # TTL-aware
     if digest is not None:
-      self._websearch_findings[(root, api_name)] = digest
+      self._websearch_findings[f"{root}|{api_name}"] = digest
       self.websearch_cache_hits += 1
       continue
-    self._ensure_search_budget()      # logs + breaks when exhausted
-    query = adapter.search_query(root, [api_name])
+    if not self._ensure_search_budget(root, api_name):
+      continue           # budget exhausted: skip, no marker
+    query = adapter.search_api_query(root, api_name)
     digest = self._search_fetch_summarize(root, api_name, query)
     if digest is None:
-      continue    # not-found marker or LLM-failure: nothing persisted
-    self._websearch_findings[(root, api_name)] = digest
-    self._store.set("symbol", _api_cache_key(root, api_name), digest)
+      continue    # LLM-failure (marker already persisted by callee)
+    self._websearch_findings[f"{root}|{api_name}"] = digest
 ```
 
 In-memory keys: per-API digests are held in `self._websearch_findings` under `"|"-joined` string keys (`f"{root}|{api_name}"`); zero-API fallback digests keep the bare `root` key. All keys stay strings because the findings dict is JSON-serialized into `run()` stats and into the per-package side record; `_web_context_for` renders whichever shape a key carries (a `|`-joined key renders per-API, a bare key renders root-level).
@@ -154,13 +161,15 @@ websearch:api:{root}:{api_name}  ->  {
 }
 ```
 
-Not-found marker:
+An empty-results search persists instead a **not-found marker** with
+the same key shape (empty `title`/`url`/`excerpt`/`summary`, real
+`ts`) so an API with genuinely no public docs is not re-searched
+until the TTL expires — the marker is an ordinary record of the shape
+above (no separate `"not_found"` boolean), so the cache lookup, the
+findings snapshot, and the context renderer treat one record shape
+uniformly: a fresh marker is a hit that renders nothing.
 
-```
-websearch:api:{root}:{api_name}  ->  {"not_found": true, "query": q, "ts": ts}
-```
-
-Cache lookup (`_cached_api_digest`): `store.get("symbol", key)` → `None` ⇒ miss. Marker present and fresh ⇒ miss-with-marker (skip, count a cache hit, nothing to render). Record present and `now - ts <= WS_CACHE_TTL_S` ⇒ hit. Expired ⇒ `store.delete("symbol", key)` then treat as a miss.
+Cache lookup (`_cached_api_digest`): `store.get("symbol", key)` → `None` ⇒ miss. Record present and `now - ts <= WS_CACHE_TTL_S` ⇒ hit (digest or marker — the caller renders `summary`-bearing records, drops empty ones). Expired ⇒ `store.delete("symbol", key)` then treat as a miss.
 
 ### 5. `_summarize_external_api`
 
@@ -195,17 +204,20 @@ Web research for unknown dependencies:
 
 Each line: `- {api_name} ({title or 'no title'}): {summary or excerpt-or-fallback}`. Roots with zero-API fallback digests keep today's rendering (`- {root} ({title}): {excerpt or fallback}`).
 
-The `web_roots` filter (`members.intersection(self._usage[root]["symbols"])`) stays: a symbol only gets context for roots whose usage surface it belongs to. For per-API entries, filter on the digest's `symbols` field (see §7) — a symbol sees only the APIs it actually touches.
+The root-level filter (`members.intersection(self._usage[root]["symbols"])`) stays for fallback digests: a symbol only gets context for roots whose usage surface it belongs to. Per-API entries filter on **this run's** attribution: `usage[root]["api_symbols"][api]` ∩ the item's members — a symbol sees only the APIs it actually touches.
 
-### 7. Record gains a `symbols` field for precise context filtering
+### 7. Per-API symbol attribution lives in `usage.py`, not in the record
 
-`_web_context_for` filters context per work item by which symbols use the root. Today a root-level digest renders for every symbol touching that root. Per-API digests should render only for symbols that touch **that API**: store the using symbol ids in the digest at persist time:
-
-```
-"symbols": ["::pkg.reader", ...]   # ids from usage[root]["symbols"] ∩ api usage
-```
-
-Precise per-API symbol attribution is a join of `usage[root]["symbols"]` with the per-API call-site evidence; `aggregate_usage` currently only tracks per-root symbol sets. **Scope guard:** the plan's original §7 "already safe" concurrency claim covers this — per-API attribution per symbol is a `usage.py` extension (track `(api, symbol_id)` pairs instead of root-level sets). **In scope for this change-set** because `_web_context_for` needs it; if it proves hairy, the interim is to render an API's summary for every symbol touching its root (over-sharing, but never under-sharing).
+~~Store the using symbol ids in the digest~~ **(revised during
+implementation)**: the global record is shared across packages, so any
+`symbols` field it carried would belong to whichever package cached it
+first — a later package would hit the cache and then filter against
+another package's symbol ids, and its context lines would never
+render. The per-API attribution is therefore computed **per run** by
+`aggregate_usage` (new `api_symbols: {api: [symbol_ids]}` field per
+root) and consumed directly by `_web_context_for`. The cache record
+stays attribution-free: `{query, title, url, excerpt, summary,
+api_name, root, ts}`.
 
 ### 8. Config additions (`src/ai_librarian/config.py`)
 
@@ -292,19 +304,27 @@ Changed tests:
 
 ## Implementation order
 
-1. **This change-set** — this doc + the `usage.py` hygiene fix (phantom
-   empty-string root from relative imports; small, pure, unit-testable)
-   + its regression test.
-2. **Next change-set** — the pipeline change: per-API loop, global
-   cache, prompts, config knobs, `_web_context_for` rendering, budgets,
-   per-API symbol attribution, tests.
+1. **Change-set 1 (landed)** — this doc + the `usage.py` hygiene fix
+   (phantom empty-string root from relative imports; small, pure,
+   unit-testable) + its regression test.
+2. **Change-set 2 (this one, implemented)** — the pipeline change:
+   per-API loop, global cache, prompts, config knobs,
+   `_web_context_for` rendering, budgets, per-API symbol attribution
+   (`api_symbols` in `usage.py`), tests.
 
 Each change-set is independently green (tests + ruff) and
 independently committable.
 
 ## Open questions
 
-1. **Per-API symbol attribution depth** — §7 proposes storing per-API symbol ids at persist time; if the `usage.py` extension proves hairy, the interim is render-for-all-symbols-touching-the-root (over-sharing, never under-sharing).
-2. **C++ per-API symbols bridge** — libclang attribution (declared home, commit be1d6fc) already produces (api, symbol_id) pairs naturally; feeding them into the §7 `symbols` field is open, scope-guarded on the `usage.py` join extension proving clean. Interim remains render-for-all-symbols-touching-the-root (over-sharing, never under-sharing).
+1. ~~**Per-API symbol attribution depth**~~ **Resolved in
+   change-set 2** — attribution lives in `usage.py`
+   (`api_symbols` per root), computed fresh each run; the digest
+   record carries no symbol ids (see §7).
+2. ~~**C++ per-API symbols bridge**~~ **Resolved in change-set 2** —
+   libclang declared-home attribution feeds `api_symbols` through the
+   same `usage.py` join; C++ roots with attributed APIs go per-API
+   (maintainer Fork A decision), evidence-free roots keep the
+   root-level fallback.
 3. **C++ chain-folding limitation (v1)** — clang folds external-to-external include chains: a declaration seen through a transitive header attributes to the direct include's root, or degrades to unknown when that direct include is not package-resolvable. Deep-header APIs never mis-attribute to a wrong root; they land in the unknown-root lane. Known v1 limitation; revisit if attribution misses show up in the e2e3 corpora.
 4. **Cache pruning** — global records accumulate forever (GC-safe but unbounded). A later change could sweep `websearch:api:*` keys with an LRU or last-hit refresh. Not in this change-set.

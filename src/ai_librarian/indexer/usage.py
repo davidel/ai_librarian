@@ -16,7 +16,8 @@ Data flow:
   parse_stage artifacts -> CallEdge[symbol_id, receiver, callee_name, call_kind]
                           + ModuleImports{root: [binding_aliases]}
   -> group by root (first segment of dotted import)
-  -> usage[root] = {apis: set, call_sites: int, symbols: set}
+  -> usage[root] = {apis: set, call_sites: int, symbols: set,
+                    api_symbols: {api: set}}
   -> persisted in pipeline stats as websearch lane input
 
 Why no LLM: usage-surface is pure static analysis. The parse stage
@@ -139,11 +140,15 @@ def aggregate_usage(parse_results, declared_root_for_file=None):
       path as the API string; None results leave those edges to
       spelling attribution or the drop below. Omitted by pure-Python
       callers — the surface is identical to the spelling-only contract.
-  Returns:
-    dict[str, dict]: import lane root -> ``{"apis": sorted list of
-    qualified APIs, "call_sites": int, "symbols": sorted symbol ids}``.
-    Roots with zero attributable calls are absent — absence is the
-    signal, not an empty record.
+   Returns:
+     dict[str, dict]: import lane root -> ``{"apis": sorted list of
+     qualified APIs, "call_sites": int, "symbols": sorted symbol ids,
+    "api_symbols": {api: sorted symbol ids}}``. ``api_symbols``
+    attributes each API to the symbols whose edges produced it — the
+    per-API context filter the summarize stage needs (a symbol sees
+    only the external APIs it actually touches). Roots with zero
+    attributable calls are absent — absence is the signal, not an
+    empty record.
   """
   usage = {}
   # Declared-file -> lane-root cache; the sentinel-free dict means a
@@ -161,14 +166,18 @@ def aggregate_usage(parse_results, declared_root_for_file=None):
           if root is not None:
             # Declaration evidence is authoritative over the call's
             # spelling: the API string is the declared qualified path
-            # (bindings and callee spelling are not consulted).
+            # (bindings and callee spelling are not consulted). The
+            # symbol joins both the root surface and the API's own
+            # attribution map.
             api = edge.declared_path or f"{root}::{edge.callee_name}"
             record = usage.setdefault(root, {
                 "apis": set(),
                 "call_sites": 0,
                 "symbols": set(),
+                "api_symbols": {},
             })
             record["apis"].add(api)
+            record["api_symbols"].setdefault(api, set()).add(symbol.symbol_id)
             record["call_sites"] += 1
             record["symbols"].add(symbol.symbol_id)
             continue
@@ -186,8 +195,10 @@ def aggregate_usage(parse_results, declared_root_for_file=None):
             "apis": set(),
             "call_sites": 0,
             "symbols": set(),
+            "api_symbols": {},
         })
         record["apis"].add(api)
+        record["api_symbols"].setdefault(api, set()).add(symbol.symbol_id)
         record["call_sites"] += 1
         record["symbols"].add(symbol.symbol_id)
   return {
@@ -195,5 +206,8 @@ def aggregate_usage(parse_results, declared_root_for_file=None):
           "apis": sorted(record["apis"]),
           "call_sites": record["call_sites"],
           "symbols": sorted(record["symbols"]),
+          "api_symbols": {
+              api: sorted(ids) for api, ids in record["api_symbols"].items()
+          },
       } for root, record in usage.items()
   }

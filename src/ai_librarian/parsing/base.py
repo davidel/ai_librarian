@@ -259,6 +259,16 @@ class LanguageAdapter:
     """
     return f"{root} python library {' '.join(apis[:3])}".strip()
 
+  @staticmethod
+  def search_api_query(root, api_name):
+    """Targeted websearch query for one used API of a root.
+
+    Per-API lane query shape (doc: WEBSEARCH_PER_API_GLOBAL_CACHE):
+    ``"{root} python {api} reference documentation"`` — one API per
+    search so the top hit documents that API, not the library at large.
+    """
+    return f"{root} python {api_name} reference documentation"
+
   def resolve_backend(self, file_path, content):
     """Report which extraction backend this file will route to.
 

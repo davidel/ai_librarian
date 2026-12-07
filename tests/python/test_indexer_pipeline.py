@@ -9,6 +9,7 @@ never by touching pipeline internals.
 
 import json
 import os
+import time
 
 import pytest
 
@@ -917,6 +918,358 @@ def test_cpp_unresolvable_lane_searches_cpp_language(store, clang, tmp_path):
   # The verdict map keeps the raw include; the lane key is derived.
   verdicts = store.get("symbol", "pkg:local:cpp:imports")
   assert "cpp:<myfuncs/math_ops.hpp>" in verdicts
+
+
+# ---------------------------------------------------------------------------
+# Per-API websearch lane with a global TTL cache
+# (docs/WEBSEARCH_PER_API_GLOBAL_CACHE.md, design section 11)
+# ---------------------------------------------------------------------------
+
+_SUMMARY_TEXT = "io_context represents the executor of asio"
+
+
+def _api_summary():
+  """Scripted per-API summary body (the chat_json validator requires a
+  non-empty string "summary")."""
+  return {"summary": _SUMMARY_TEXT}
+
+
+def _ws_config(**overrides):
+  """Websearch config for the per-API lane tests."""
+  config = {
+      "policy": "fallback",
+      "max_unknown_apis": 8,
+      "max_searches_per_package": 20,
+      "max_searches_per_root": 5,
+      "cache_ttl_s": 0,
+      "requests_per_minute": None,
+      "fetch_max_chars": 2000,
+  }
+  config.update(overrides)
+  return config
+
+
+def _ws_tree(tmp_path, name="wsapi"):
+  """Python tree whose ``mod_a.py`` calls two APIs of the unresolvable
+  root ``obscurepkg`` (bound via ``import obscurepkg as op``)."""
+  root = os.path.join(str(tmp_path), name)
+  _write(
+      root, "mod_a.py", "import obscurepkg as op\n\n\n"
+      "def use():\n"
+      "    return op.Session(x) + op.Engine(y)\n")
+  return str(tmp_path)
+
+
+def _stub_api_summaries(monkeypatch, summary_fn=None):
+  """Script ``LLMGateway.chat_json`` for the per-API summary prompt.
+
+  Routes on the prompt body: the API-summary prompt gets
+  ``summary_fn()`` (default: the fixed summary body); every other
+  prompt falls through to the real ``chat_json`` over the scripted
+  ``FakeLLM`` transport. Passing a function that raises scripts the
+  LLM-failure path. No network anywhere.
+  """
+  original = LLMGateway.chat_json
+
+  def patched(self, prompt, **kwargs):
+    if "External API:" in prompt:
+      if summary_fn is not None:
+        result = summary_fn()
+        if isinstance(result, Exception):
+          raise result
+        return result
+      return dict(_api_summary())
+    return original(self, prompt, **kwargs)
+
+  monkeypatch.setattr(LLMGateway, "chat_json", patched)
+  return patched
+
+
+def test_websearch_per_api_searches_each_api(store, tmp_path, monkeypatch):
+  """Doc test 1: one search per used API, each query targeting one API,
+  and a global record under websearch:api:{root}:{api}."""
+  workspace = _ws_tree(tmp_path)
+  searcher = _RecordingSearcher()
+  transport = FakeLLM(model="m1")
+  _queue_summaries(transport, 4)
+  _stub_api_summaries(monkeypatch)
+  stats = IndexPipeline(store,
+                        _gateway(transport),
+                        _package(package_id="local:wsapi", name="wsapi"),
+                        workspace,
+                        websearch_config=_ws_config(),
+                        web_searcher=searcher,
+                        fetch_url_fn=lambda url: "io_context represents the "
+                        "executor of asio. " * 3).run()
+  # Two APIs -> two targeted queries (sorted API order).
+  assert searcher.queries == [
+      "obscurepkg python obscurepkg.Engine reference documentation",
+      "obscurepkg python obscurepkg.Session reference documentation",
+  ]
+  # Two global per-API records persisted.
+  hit = store.get("symbol", "websearch:api:obscurepkg:obscurepkg.Session")
+  assert hit is not None
+  assert hit["summary"] == _SUMMARY_TEXT
+  assert hit["root"] == "obscurepkg"
+  assert store.get("symbol", "websearch:api:obscurepkg:obscurepkg.Engine") is not None
+  assert stats["websearch_calls"] == 2
+  assert stats["websearch_summaries"] == 2
+  assert stats["websearch_cache_hits"] == 0
+  # The per-package side record carries the "|"-joined per-API keys.
+  findings = store.get("symbol", "pkg:local:wsapi:websearch_findings")
+  assert set(findings) == {
+      "obscurepkg|obscurepkg.Engine",
+      "obscurepkg|obscurepkg.Session",
+  }
+
+
+def test_websearch_cache_hit_skips_search_and_llm(store, tmp_path, monkeypatch):
+  """Doc test 2: a fresh global record skips both the search and the
+  LLM summary for that API; the cache-hit counter tallies it and the
+  record is not rewritten."""
+  workspace = _ws_tree(tmp_path)
+  fresh = int(time.time())
+  digest = {
+      "query": "q",
+      "title": "obscurepkg docs",
+      "url": "https://docs.example/session",
+      "excerpt": "io_context represents ...",
+      "summary": _SUMMARY_TEXT,
+      "api_name": "obscurepkg.Session",
+      "root": "obscurepkg",
+      "ts": fresh,
+  }
+  store.set("symbol", "websearch:api:obscurepkg:obscurepkg.Session", digest)
+  searcher = _RecordingSearcher()
+  transport = FakeLLM(model="m1")
+  _queue_summaries(transport, 4)
+  _stub_api_summaries(monkeypatch)
+  stats = IndexPipeline(store,
+                        _gateway(transport),
+                        _package(package_id="local:wsapi", name="wsapi"),
+                        workspace,
+                        websearch_config=_ws_config(),
+                        web_searcher=searcher,
+                        fetch_url_fn=lambda url: "fetched docs").run()
+  # Only the uncached API was searched.
+  assert searcher.queries == [
+      "obscurepkg python obscurepkg.Engine reference documentation"
+  ]
+  assert stats["websearch_cache_hits"] == 1
+  assert stats["websearch_calls"] == 1
+  cached = store.get("symbol", "websearch:api:obscurepkg:obscurepkg.Session")
+  assert cached["ts"] == fresh, "a cache hit must not rewrite the record"
+
+
+def test_websearch_ttl_expiry_researches(store, tmp_path, monkeypatch):
+  """Doc test 3: an expired record is deleted and re-searched."""
+  workspace = _ws_tree(tmp_path)
+  stale = {
+      "query": "q",
+      "title": "old docs",
+      "url": "https://docs.example/old",
+      "excerpt": "stale",
+      "summary": "stale summary",
+      "api_name": "obscurepkg.Session",
+      "root": "obscurepkg",
+      "ts": int(time.time()) - 3600,
+  }
+  store.set("symbol", "websearch:api:obscurepkg:obscurepkg.Session", stale)
+  searcher = _RecordingSearcher()
+  transport = FakeLLM(model="m1")
+  _queue_summaries(transport, 4)
+  _stub_api_summaries(monkeypatch)
+  stats = IndexPipeline(store,
+                        _gateway(transport),
+                        _package(package_id="local:wsapi", name="wsapi"),
+                        workspace,
+                        websearch_config=_ws_config(cache_ttl_s=1800),
+                        web_searcher=searcher,
+                        fetch_url_fn=lambda url: "fresh docs").run()
+  # Expired key replaced by a fresh digest, re-search fired.
+  refreshed = store.get("symbol", "websearch:api:obscurepkg:obscurepkg.Session")
+  assert refreshed["summary"] == _SUMMARY_TEXT
+  assert refreshed["ts"] > stale["ts"]
+  assert len(searcher.queries) == 2
+  assert stats["websearch_calls"] == 2
+
+
+def test_websearch_not_found_marker_skips_research(store, tmp_path, monkeypatch):
+  """Doc test 4: a search with no results persists a TTL-bearing
+  not-found marker (no LLM call); a later run with fresh markers
+  skips the search entirely."""
+  workspace = _ws_tree(tmp_path)
+  empty_searcher = _RecordingSearcher()
+  empty_searcher.hits = []
+  transport = FakeLLM(model="m1")
+  _queue_summaries(transport, 4)
+  _stub_api_summaries(monkeypatch)
+  stats = IndexPipeline(store,
+                        _gateway(transport),
+                        _package(package_id="local:wsapi", name="wsapi"),
+                        workspace,
+                        websearch_config=_ws_config(),
+                        web_searcher=empty_searcher,
+                        fetch_url_fn=lambda url: "unreachable").run()
+  assert stats["websearch_not_found"] == 2
+  marker = store.get("symbol", "websearch:api:obscurepkg:obscurepkg.Session")
+  assert marker["summary"] == ""
+  assert marker["url"] == ""
+  assert marker["api_name"] == "obscurepkg.Session"
+  # Second run: markers are fresh -> zero searches, both tally as hits.
+  stats2 = IndexPipeline(store,
+                         _gateway(transport),
+                         _package(package_id="local:wsapi", name="wsapi"),
+                         workspace,
+                         websearch_config=_ws_config(),
+                         web_searcher=_RecordingSearcher()).run()
+  assert stats2["websearch_cache_hits"] == 2
+  assert stats2["websearch_calls"] == 0
+
+
+def test_websearch_llm_failure_persists_nothing(store, tmp_path, monkeypatch):
+  """Doc test 5: a summary failure keeps nothing — no global record,
+  empty per-package findings; the next run re-searches and
+  re-summarizes ("summary present" means "LLM verified")."""
+  workspace = _ws_tree(tmp_path)
+  searcher = _RecordingSearcher()
+  transport = FakeLLM(model="m1")
+  _queue_summaries(transport, 4)
+
+  def fail():
+    raise GatewayError("LLM down")
+
+  _stub_api_summaries(monkeypatch, summary_fn=fail)
+  stats = IndexPipeline(store,
+                        _gateway(transport),
+                        _package(package_id="local:wsapi", name="wsapi"),
+                        workspace,
+                        websearch_config=_ws_config(),
+                        web_searcher=searcher,
+                        fetch_url_fn=lambda url: "fetched docs").run()
+  assert stats["websearch_calls"] == 2
+  assert stats["websearch_summaries"] == 0
+  assert store.get("symbol", "websearch:api:obscurepkg:obscurepkg.Session") is None
+  assert store.get("symbol", "pkg:local:wsapi:websearch_findings") == {}
+
+
+def test_websearch_budget_exhaustion_skips_remaining(store, tmp_path, monkeypatch):
+  """Doc test 6: once the run-wide budget is spent, remaining APIs are
+  skipped with a tally — no marker persisted (budget exhaustion is not
+  not-found), so the next run retries them."""
+  workspace = _ws_tree(tmp_path)
+  searcher = _RecordingSearcher()
+  transport = FakeLLM(model="m1")
+  _queue_summaries(transport, 4)
+  _stub_api_summaries(monkeypatch)
+  stats = IndexPipeline(store,
+                        _gateway(transport),
+                        _package(package_id="local:wsapi", name="wsapi"),
+                        workspace,
+                        websearch_config=_ws_config(max_searches_per_package=1),
+                        web_searcher=searcher,
+                        fetch_url_fn=lambda url: "fetched docs").run()
+  assert stats["websearch_calls"] == 1
+  assert stats["websearch_budget_skipped"] == 1
+  # Sorted API order: Engine is searched first, Session hits the spent
+  # budget and is skipped with no record (retried next run).
+  assert store.get("symbol", "websearch:api:obscurepkg:obscurepkg.Session") is None
+  # The spent API did persist its record.
+  assert store.get("symbol", "websearch:api:obscurepkg:obscurepkg.Engine") is not None
+
+
+def test_websearch_max_searches_per_root_caps_the_loop(store, tmp_path, monkeypatch):
+  """Doc test 7: the per-root cap bounds how many APIs of one root get
+  searched (the sorted api list's head)."""
+  root = os.path.join(str(tmp_path), "wsmany")
+  _write(
+      root, "mod_a.py", "import obscurepkg as op\n\n\n"
+      "def use():\n"
+      "    return (op.A(x), op.B(x), op.C(x), op.D(x))\n")
+  searcher = _RecordingSearcher()
+  transport = FakeLLM(model="m1")
+  _queue_summaries(transport, 4)
+  _stub_api_summaries(monkeypatch)
+  stats = IndexPipeline(store,
+                        _gateway(transport),
+                        _package(package_id="local:wsmany", name="wsmany"),
+                        str(tmp_path),
+                        websearch_config=_ws_config(max_searches_per_root=2),
+                        web_searcher=searcher,
+                        fetch_url_fn=lambda url: "fetched docs").run()
+  assert len(searcher.queries) == 2
+  assert stats["websearch_budget_skipped"] == 0
+  searched = store.get("symbol", "pkg:local:wsmany:websearch_findings")
+  assert set(searched) == {"obscurepkg|obscurepkg.A", "obscurepkg|obscurepkg.B"}
+
+
+def test_websearch_per_api_context_filters_by_api_symbols(store, tmp_path, monkeypatch):
+  """Doc test 8: the summarize prompt's web-research block renders the
+  per-API line only for symbols attributed to that API by this run's
+  usage surface; the unrelated symbol sees no web-research block."""
+  root = os.path.join(str(tmp_path), "wsctx")
+  _write(
+      root, "mod_a.py", "import obscurepkg as op\n\n\n"
+      "def uses_session():\n"
+      "    return op.Session(x)\n")
+  _write(root, "mod_b.py", "def unrelated():\n    return 42\n")
+  searcher = _RecordingSearcher()
+  transport = FakeLLM(model="m1")
+  _queue_summaries(transport, 4)
+  prompts_seen = []
+  original = LLMGateway.chat_json
+
+  def spy(self, prompt, **kwargs):
+    if "External API:" in prompt:
+      return dict(_api_summary())
+    prompts_seen.append(prompt)
+    return original(self, prompt, **kwargs)
+
+  monkeypatch.setattr(LLMGateway, "chat_json", spy)
+  IndexPipeline(store,
+                _gateway(transport),
+                _package(package_id="local:wsctx", name="wsctx"),
+                str(tmp_path),
+                websearch_config=_ws_config(),
+                web_searcher=searcher,
+                fetch_url_fn=lambda url: "Session opens a conversation with "
+                "the engine.").run()
+  assert prompts_seen, "summarizer prompts must have been captured"
+  with_line = [p for p in prompts_seen if "uses_session" in p]
+  assert with_line, "the API-using symbol must be summarized"
+  assert any(f"- obscurepkg.Session (myfuncs docs): {_SUMMARY_TEXT}" in p
+             for p in with_line), prompts_seen
+  unrelated = [p for p in prompts_seen if "unrelated" in p]
+  assert unrelated, "the unrelated symbol must be summarized"
+  assert not any("Web research" in p for p in unrelated)
+
+
+def test_websearch_root_fallback_for_evidence_free_roots(store, tmp_path):
+  """Zero-API roots keep the root-level search + per-package digest
+  (no API to target); the digest lands under the bare root key and no
+  per-API record is created."""
+  root = os.path.join(str(tmp_path), "wsroot")
+  _write(root, "mod_a.py", "import obscurepkg\n\n\n"
+         "def unrelated():\n"
+         "    return 42\n")
+  searcher = _RecordingSearcher()
+  transport = FakeLLM(model="m1")
+  _queue_summaries(transport, 4)
+  stats = IndexPipeline(store,
+                        _gateway(transport),
+                        _package(package_id="local:wsroot", name="wsroot"),
+                        root,
+                        websearch_config=_ws_config(),
+                        web_searcher=searcher,
+                        fetch_url_fn=lambda url: "obscurepkg is a library.").run()
+  # Bag-of-APIs template over an empty API list collapses to the root.
+  assert searcher.queries == ["obscurepkg python library"]
+  findings = store.get("symbol", "pkg:local:wsroot:websearch_findings")
+  assert "obscurepkg" in findings
+  assert findings["obscurepkg"]["excerpt"] == "obscurepkg is a library."
+  assert stats["websearch_calls"] == 1
+  assert stats["websearch_summaries"] == 0
+  assert store.get("symbol", "websearch:api:obscurepkg:obscurepkg.g") is None
 
 
 def test_cpp_overloads_persist_with_distinct_ids(store, clang, tmp_path):

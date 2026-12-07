@@ -15,6 +15,7 @@ import os
 import pytest
 
 from ai_librarian.indexer.pipeline import IndexPipeline
+from ai_librarian.llm.gateway import LLMGateway
 from ai_librarian.llm.transport import FakeLLM
 from ai_librarian.models import PackageRecord
 from ai_librarian.parsing.clang_session import ClangSession, ClangUnavailable
@@ -149,3 +150,73 @@ def test_declared_home_wins_over_spelling(store, clang, tmp_path, apifoo_sysroot
   assert "Apfoo" not in usage
   # The lane saw the root with its real API list.
   assert stats["websearch_lanes"]["cpp:apifoo"] == "websearch"
+
+
+def test_cpp_root_with_apis_goes_per_api(store, clang, tmp_path, apifoo_sysroot,
+                                         monkeypatch):
+  """Fork A of the per-API websearch plan: a C++ root whose usage
+  surface carries attributed APIs goes through the per-API lane (not
+  the zero-API fallback) — one search with the cpp-stripped query
+  shape, one LLM summary, one global record."""
+  root = os.path.join(str(tmp_path), "ws")
+  os.makedirs(root)
+  _write(
+      root, "pkg.cpp", "#include <apifoo/aphostap>\n"
+      "namespace {\n"
+      "void caller() {\n"
+      "  (void)Apfoo::greet();\n"
+      "}\n"
+      "}\n")
+  _write(
+      root, "compile_commands.json",
+      json.dumps([{
+          "directory": root,
+          "arguments": ["clang++", "-std=c++17", "-isystem", apifoo_sysroot, "pkg.cpp"],
+          "file": "pkg.cpp",
+      }]))
+
+  class _RecordingSearcher:
+    """Records issued queries, returns one fixed hit."""
+
+    def __init__(self):
+      self.queries = []
+      self.hits = [{"title": "apifoo docs", "url": "https://docs.example/apifoo"}]
+
+    def search(self, query, max_results=5):
+      self.queries.append(query)
+      return self.hits
+
+  searcher = _RecordingSearcher()
+  original = LLMGateway.chat_json
+
+  def patched(self, prompt, **kwargs):
+    if "External API:" in prompt:
+      return {"summary": "Apfoo::greet greets the caller"}
+    return original(self, prompt, **kwargs)
+
+  monkeypatch.setattr(LLMGateway, "chat_json", patched)
+  stats = IndexPipeline(store,
+                        _gateway(),
+                        _package("local:pkg-declared", "ws"),
+                        root,
+                        compile_commands="auto",
+                        clang_session=clang,
+                        web_searcher=searcher,
+                        fetch_url_fn=lambda url: "int greet();",
+                        websearch_config={
+                            "policy": "fallback",
+                            "max_unknown_apis": 8,
+                            "max_searches_per_root": 5,
+                            "cache_ttl_s": 0,
+                        }).run()
+  # Per-API lane fired with the cpp-stripped query (not "cpp:apifoo ...").
+  assert searcher.queries == ["apifoo C++ Apfoo::greet reference documentation"
+                             ], searcher.queries
+  # One global per-API record with the LLM summary.
+  hit = store.get("symbol", "websearch:api:cpp:apifoo:Apfoo::greet")
+  assert hit is not None
+  assert hit["summary"] == "Apfoo::greet greets the caller"
+  assert stats["websearch_summaries"] == 1
+  # The per-package findings snapshot carries the joined key.
+  findings = store.get("symbol", "pkg:local:pkg-declared:websearch_findings")
+  assert "cpp:apifoo|Apfoo::greet" in findings

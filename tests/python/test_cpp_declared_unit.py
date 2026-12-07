@@ -77,6 +77,9 @@ def test_declared_home_groups_under_lane_root_with_declared_path():
           "apis": ["Apfoo::greet"],
           "call_sites": 1,
           "symbols": ["pkg::caller"],
+          "api_symbols": {
+              "Apfoo::greet": ["pkg::caller"]
+          },
       }
   }
 
@@ -114,5 +117,8 @@ def test_python_spelling_contract_untouched():
           "apis": ["pandas.read_csv"],
           "call_sites": 1,
           "symbols": ["pkg::caller"],
+          "api_symbols": {
+              "pandas.read_csv": ["pkg::caller"]
+          },
       }
   }
