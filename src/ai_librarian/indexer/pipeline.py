@@ -227,16 +227,26 @@ def _resolve_external_source(root, source_lookup_paths):
   return None
 
 
+#: Directory name the session persists its AST artifacts under
+#: (colocated with the index store). Its wrapper files are session
+#: bookkeeping; when the store sits inside the indexed workspace the
+#: walk must never treat them as package sources.
+_SESSION_CACHE_DIRNAME = "clang-session"
+
+
 def _walk_source_files(workspace):
   """Package-root-relative paths of all files, sorted, caches skipped.
 
-  Skips the loader's `_IGNORED_DIRS` plus the package root's
-  `.gitignore` rules (`gitignore_dirs`), so user-ignored directories
-  never enter the index or the usage census.
+  Skips the loader's `_IGNORED_DIRS`, the session's cache directory,
+  and the package root's `.gitignore` rules (`gitignore_dirs`), so
+  user-ignored directories and session bookkeeping never enter the
+  index or the usage census.
   """
   gitignore = gitignore_dirs(workspace)
   for current, dirs, files in os.walk(workspace):
-    dirs[:] = sorted(d for d in dirs if not is_ignored_dir(d, gitignore))
+    dirs[:] = sorted(
+        d for d in dirs
+        if not is_ignored_dir(d, gitignore) and d != _SESSION_CACHE_DIRNAME)
     for name in sorted(files):
       full = os.path.join(current, name)
       rel = os.path.relpath(full, workspace).replace(os.sep, "/")
@@ -397,7 +407,7 @@ class IndexPipeline:
     self._summaries = {}
     self._graph_symbols = {}
     self._usage = {}
-    # Tier-1 C++ declaration attribution (see the gate stage): lane root
+    # C++ declaration attribution (see the gate stage): lane root
     # per absolute declared-file realpath; empty for Python runs.
     self._declared_roots_by_file = {}
     self.cpp_declared_edges = 0
@@ -478,9 +488,10 @@ class IndexPipeline:
     within the store transaction.
 
     Stage 1: parse — C++ uses single clang-session covering pass
-    (one libclang TU per file, memoized toolchain probe); other
-    languages use per-file adapter parse. Failures are logged +
-    skipped, never crash (skip+warn+tally).
+    (one libclang TU per file, memoized toolchain probe) and hard
+    requires libclang-ng: a package without the session fails loudly
+    (install the indexer extra). Other languages use per-file adapter
+    parse. Failures are logged + skipped, never crash (skip+warn+tally).
 
     Stage 2: import gate — classify every import root:
     INTERNAL (package-internal module or already-indexed package),
@@ -555,7 +566,7 @@ class IndexPipeline:
         # 6.5: per-import-root usage surface (distinct APIs / call sites
         # / consumer symbols), computed pre-gate from the parse alone.
         "usage_surface": self._usage,
-        # Tier-1 C++ declaration attribution: call edges carrying
+        # C++ declaration attribution: call edges carrying
         # libclang declaration evidence (declared_path/declared_file),
         # and how many of those attributed to an external lane root
         # through the reverse include index (0 for Python runs and for
@@ -582,7 +593,7 @@ class IndexPipeline:
         "compile_db_fallbacks": list(self.compile_db_fallbacks),
         "flag_source": self._flag_source,
     })
-    _LOG.info("indexed %s: %s symbols, %s llm calls, %s fresh skips, "
+    _LOG.info("Indexed %s: %s symbols, %s llm calls, %s fresh skips, "
               "%s deferred", self._package.package_id, stats["symbols"],
               stats["llm_calls"], stats["skipped_fresh"], stats["deferred_symbols"])
     return stats
@@ -612,7 +623,7 @@ class IndexPipeline:
     package got heuristic flags without flipping the exit code.
     """
     self.compile_db_fallbacks.append((reason, detail))
-    _LOG.warning("compile-db-fallback[%s] for %s: %s", reason, self._package.package_id,
+    _LOG.warning("Compile-db fallback[%s] for %s: %s", reason, self._package.package_id,
                  detail)
 
   def _flag_groups_for(self, package_root):
@@ -641,7 +652,7 @@ class IndexPipeline:
         generate=None)
     if entries is None:
       self._flag_source = "heuristic"
-      _LOG.info("compile-db unavailable for %s: heuristic flags", package_root)
+      _LOG.info("Compile-db unavailable for %s: heuristic flags", package_root)
       return None
     self._flag_source = source
     self._flag_groups = build_flag_groups(
@@ -650,7 +661,7 @@ class IndexPipeline:
         max_groups=(self._compile_db_max_groups
                     if self._compile_db_max_groups is not None else DEFAULT_MAX_GROUPS),
         on_degradation=self._record_flag_degradation)
-    _LOG.info("compile-db %s for %s", source, package_root)
+    _LOG.info("Compile-db %s for %s", source, package_root)
     return self._flag_groups
 
   def _session_parse(self):
@@ -659,10 +670,9 @@ class IndexPipeline:
     The package parse runs in a freshly spawned child (see
     parsing/executor.py): the parent never loads libclang. The injected
     ``clang_session`` stays the clang-capability flag and the
-    system-include probe source; the actual parse is delegated. When
-    clang is unavailable, the child fails (crash/exception/hang), or
-    every parse is fatal, the per-file ladder stays exactly as it was —
-    the rescue exists for clang-down environments and must not regress.
+    system-include probe source; the actual parse is delegated. On
+    executor failure (crash/exception/hang) the run raises — C++ has no
+    structural fallback to degrade into.
     """
     package = self._package
     if package.language != "cpp":
@@ -673,6 +683,8 @@ class IndexPipeline:
     ]
     if not cpp_files:
       return None
+    # _parse_stage hard-fails before this helper can run without a
+    # session; the guard keeps the helper total for direct callers.
     if self._clang_session is None:
       return None
     workspace = os.path.realpath(self._workspace)
@@ -690,14 +702,15 @@ class IndexPipeline:
     )
     try:
       reply = ParseExecutor(idle_timeout_s=self._parse_idle_timeout_s).run(request)
-    except Exception as exc:  # executor machinery itself failed
-      _LOG.warning("parse executor failed for %s, falling back per-file: %s",
-                   self._package.package_id, exc)
-      return None
+    except Exception as exc:
+      raise IndexingError(f"Parse executor failed for {self._package.package_id}: "
+                          f"{exc} — C++ indexing has no structural fallback to degrade "
+                          "into") from exc
     if reply.failure is not None:
-      _LOG.warning("isolated parse %s for %s, falling back per-file: %s",
-                   reply.failure.reason, self._package.package_id, reply.failure.detail)
-      return None
+      raise IndexingError(
+          f"Isolated parse failed for {self._package.package_id}: "
+          f"{reply.failure.reason} ({reply.failure.detail}) — C++ indexing "
+          "has no structural fallback to degrade into")
     # The child's outcome is already the record the pipeline consumes
     # (symbols, resolve_events, imports_by_file, tus_parsed); downstream
     # stages are unchanged, and the per-file rescue ladder keeps
@@ -766,10 +779,12 @@ class IndexPipeline:
     Stage 1 of the pipeline. Produces one ParseResult per source file
     containing ExtractedSymbol records and ModuleImports.
 
-    C++ packages route through the single-session clang extraction
-    (one covering pass instead of O(files x closure) per-file parses);
-    the per-file ladder stays as the fallback for any file the session
-    could not cover.
+    C++ packages hard-require the clang session: without it the stage
+    raises (install the indexer extra) — attribution needs real
+    declaration evidence, and structural spelling-only parsing cannot
+    provide it. With it, the single covering pass replaces
+    O(files x closure) per-file parses; the per-file ladder stays as
+    the fallback for any file the session could not cover.
 
     Parse flow per file:
 
@@ -792,6 +807,11 @@ class IndexPipeline:
       - Symbols are keyed by relative path (posix separators) so they
         match the gate's import roots
     """
+    if self._package.language == "cpp" and self._clang_session is None:
+      raise IndexingError(
+          "C++ indexing requires libclang-ng: "
+          "install the indexer extra (pip install 'ai-librarian[index]') "
+          f"— package {self._package.package_id} cannot be parsed")
     results = {}
     parsed = 0
     parse_exceptions = {}
@@ -828,16 +848,16 @@ class IndexPipeline:
           result = adapter.extract_file(rel, source_text, package_root=self._workspace)
       except Exception as error:  # parse failure never kills the run
         parse_exceptions[rel] = str(error)
-        _LOG.warning("parse failed for %s: %s", rel, error)
+        _LOG.warning("Parse failed for %s: %s", rel, error)
         continue
       if not result.symbols and result.module_imports is not None:
         # A parsed-but-empty result on a non-trivial file is how
-        # tree-sitter ERROR nodes surface (the whole file devolves into
-        # one error node); never silently zero-symbol.
-        empty_note = ("parsed but produced no symbols (possible "
+        # structural parse degradation surfaces (the whole file
+        # devolves into one error node); never silently zero-symbol.
+        empty_note = ("Parsed but produced no symbols (possible "
                       "unparsable region); see parse_health")
         zero_symbol_files[rel] = empty_note
-        _LOG.warning("parse produced no symbols for %s: %s", rel, empty_note)
+        _LOG.warning("Parse produced no symbols for %s: %s", rel, empty_note)
       results[rel] = result
       self._file_texts[rel] = source_text
       self._store.set(
@@ -851,7 +871,7 @@ class IndexPipeline:
     self.parse_exceptions = parse_exceptions
     self.zero_symbol_files = zero_symbol_files
     self._resolve_events = session.resolve_events if session else []
-    _LOG.info("parsed %s files (%s session TUs)", parsed,
+    _LOG.info("Parsed %s files (%s session TUs)", parsed,
               session.tus_parsed if session else "no")
     return results
 
@@ -934,7 +954,7 @@ class IndexPipeline:
           f"Unresolved external dependencies in {package.package_id}: "
           f"{externals} — index the providing packages first or extend the "
           "known-ecosystem registry")
-    # Tier-1 C++ attribution: usage surface is computed AFTER the gate
+    # C++ attribution: usage surface is computed AFTER the gate
     # verdicts exist, because declaration evidence resolves through the
     # reverse include index (declared file -> lane root of the spelling
     # that pulled it in). Pure-Python runs compute the same surface as
@@ -975,7 +995,8 @@ class IndexPipeline:
       if policy == "never":
         raise MissingDependenciesError(
             f"Unresolvable external dependencies in {package.package_id} "
-            f"(no local source, websearch policy=never): {unresolvables}")
+            f"(no local source, websearch policy=never): {unresolvables} "
+            "— index the providing packages first")
       # policy=fallback: proceed into the websearch lane. The per-module
       # lane decision is computed now — the usage surface (pure AST
       # join, already done) drives it: few distinct used APIs ->
@@ -1004,7 +1025,7 @@ class IndexPipeline:
       if lane != "websearch":
         continue
       if root in self._websearch_findings:
-        _LOG.info("websearch lane: reusing cached findings for %s", root)
+        _LOG.info("Websearch lane reusing cached findings for %s", root)
         continue
       apis = self._usage.get(root, {}).get("apis", [])
       # The lane key's language prefix routes the query template to the
@@ -1016,7 +1037,7 @@ class IndexPipeline:
       if digest is None:
         continue
       self._websearch_findings[root] = digest
-      _LOG.info("websearch lane: documented %s (%s APIs)", root, len(apis))
+      _LOG.info("Websearch lane documented %s (%s APIs)", root, len(apis))
     self._store.set("symbol", f"pkg:{self._package.package_id}:websearch_findings",
                     self._websearch_findings)
     # Reindex-lane roots are reported, not searched: their package is
@@ -1035,16 +1056,16 @@ class IndexPipeline:
     — the run proceeds with lower-confidence summaries.
     """
     if self._web_searcher is None or self._fetch_url_fn is None:
-      _LOG.warning("websearch lane: no searcher configured; skipping %s", root)
+      _LOG.warning("Websearch lane has no searcher configured; skipping %s", root)
       return None
     self.websearch_calls += 1
     try:
       results = self._web_searcher.search(query, max_results=5)
     except Exception as error:
-      _LOG.warning("websearch lane: search failed for %s: %s", root, error)
+      _LOG.warning("Websearch lane search failed for %s: %s", root, error)
       return None
     if not results:
-      _LOG.warning("websearch lane: no results for %s", root)
+      _LOG.warning("Websearch lane found no results for %s", root)
       return None
     top = results[0]
     url = top.get("url") or ""
@@ -1053,7 +1074,7 @@ class IndexPipeline:
       try:
         excerpt = self._fetch_url_fn(url)[:2000]
       except Exception as error:
-        _LOG.warning("websearch lane: fetch failed for %s (%s): %s", root, url, error)
+        _LOG.warning("Websearch lane fetch failed for %s (%s): %s", root, url, error)
     return {
         "query": query,
         "apis": apis,
@@ -1397,7 +1418,7 @@ class IndexPipeline:
       # Chat succeeded, embed failed: the members already persisted
       # structurally inside _upsert_member.
       self._deferred_mark(item["members"], "embed", error)
-      _LOG.warning("embedding failed for %s: %s", item["members"], error)
+      _LOG.warning("Embedding failed for %s: %s", item["members"], error)
       return (0, 0)
     except GatewayError as error:
       # Chat never produced a summary: persist the structural rows so
@@ -1407,7 +1428,7 @@ class IndexPipeline:
             member, self._build_member_metadata(member, _NO_SUMMARY_ENTRY, graph),
             graph)
       self._deferred_mark(item["members"], "llm", error)
-      _LOG.warning("summarization failed for %s: %s", item["members"], error)
+      _LOG.warning("Summarization failed for %s: %s", item["members"], error)
       return (0, 0)
     except Exception as error:  # last resort: the failure policy is
       # defer, never crash — a single item must cost its members a
@@ -1419,7 +1440,7 @@ class IndexPipeline:
             member, self._build_member_metadata(member, _NO_SUMMARY_ENTRY, graph),
             graph)
       self._deferred_mark(item["members"], "unexpected", error)
-      _LOG.warning("unexpected failure for %s: %s", item["members"], error)
+      _LOG.warning("Unexpected failure for %s: %s", item["members"], error)
       return (0, 0)
 
   def _process_item_inner(self, item, graph):

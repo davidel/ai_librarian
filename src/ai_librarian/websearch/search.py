@@ -535,11 +535,11 @@ class WebSearch:
       try:
         results = backend.search(query, max_results)
       except (HttpTransportError, FetchGuardError, ValueError) as exc:
-        _LOG.debug("websearch backend %s failed: %s", backend.name, exc)
+        _LOG.debug("Websearch backend %s failed: %s", backend.name, exc)
         continue
       if results:
         return results
-      _LOG.debug("websearch backend %s returned no results", backend.name)
+      _LOG.debug("Websearch backend %s returned no results", backend.name)
     return []
 
 

@@ -30,7 +30,6 @@ from ai_librarian.llm.prompts import SUMMARY_PROMPT, summary_budgets
 from ai_librarian.llm.transport import FakeLLM, TransportError
 from ai_librarian.models import CallEdge, PackageRecord
 from ai_librarian.parsing.base import ModuleHeader
-from ai_librarian.parsing.clang_session import ClangSession
 from ai_librarian.storage.sqlite_store import SQLiteIndexStore
 
 __all__ = []
@@ -879,7 +878,7 @@ class _RecordingSearcher:
     return self.hits
 
 
-def test_cpp_unresolvable_lane_searches_cpp_language(store, tmp_path):
+def test_cpp_unresolvable_lane_searches_cpp_language(store, clang, tmp_path):
   """F-13/N-06: an unresolvable C++ include reaches the websearch lane
   with a language-correct query over the sanitized root — not the
   Python template over a mangled include fragment — and the digest is
@@ -903,7 +902,8 @@ def test_cpp_unresolvable_lane_searches_cpp_language(store, tmp_path):
                             "max_unknown_apis": 8,
                         },
                         web_searcher=searcher,
-                        fetch_url_fn=lambda url: "myfuncs is a C++ library.").run()
+                        fetch_url_fn=lambda url: "myfuncs is a C++ library.",
+                        clang_session=clang).run()
   assert stats["websearch_calls"] == 1
   query = searcher.queries[0]
   assert "C++ library" in query
@@ -919,7 +919,7 @@ def test_cpp_unresolvable_lane_searches_cpp_language(store, tmp_path):
   assert "cpp:<myfuncs/math_ops.hpp>" in verdicts
 
 
-def test_cpp_overloads_persist_with_distinct_ids(store, tmp_path):
+def test_cpp_overloads_persist_with_distinct_ids(store, clang, tmp_path):
   root = os.path.join(str(tmp_path), "pkgov")
   _write(root, "math.cpp",
          ("namespace math {\n"
@@ -930,7 +930,8 @@ def test_cpp_overloads_persist_with_distinct_ids(store, tmp_path):
   gateway = _gateway(transport)
   _queue_summaries(transport, 12)
   package = _package(package_id="local:pkgov", name="pkgov", language="cpp")
-  stats = IndexPipeline(store, gateway, package, str(tmp_path)).run()
+  stats = IndexPipeline(store, gateway, package, str(tmp_path),
+                        clang_session=clang).run()
   assert stats["symbols"] == 2
   # Namespace joins with ``::`` (class members join with ``.``);
   # ids carry the adapters' empty package prefix.
@@ -940,7 +941,7 @@ def test_cpp_overloads_persist_with_distinct_ids(store, tmp_path):
   assert secondary["qualified_name"] == "math::clamp#2"
 
 
-def test_cpp_session_parse_carries_flag_groups(store, tmp_path, monkeypatch):
+def test_cpp_session_parse_carries_flag_groups(store, clang, tmp_path, monkeypatch):
   # The pipeline resolves the DB once per run and passes the wire form
   # on the session ParseRequest; heuristic mode (resolver -> None) and
   # "off" both keep flag_groups=None (backward compatible).
@@ -968,22 +969,26 @@ def test_cpp_session_parse_carries_flag_groups(store, tmp_path, monkeypatch):
           "arguments": ["clang++", "-DFROM_DB=1", "-c", "a.cpp"],
           "file": "a.cpp",
       }], "discovered:test"))
-  IndexPipeline(store, gateway, package, str(tmp_path),
-                clang_session=ClangSession()).run()
+  IndexPipeline(store, gateway, package, str(tmp_path), clang_session=clang).run()
   request = captured["request"]
   assert request.flag_groups is not None
   flags = dict((files, group_flags) for group_flags, files in request.flag_groups)
   assert flags.get(()) == ("-DFROM_DB=1",)  # representative group
 
 
-def test_cpp_session_parse_off_mode_keeps_heuristic(store, tmp_path):
+def test_cpp_session_parse_off_mode_keeps_heuristic(store, clang, tmp_path):
   root = os.path.join(str(tmp_path), "ws")
   _write(root, "a.cpp", "int a_fn() { return 1; }\n")
   package = _package(package_id="local:fgoff", name="fgoff", language="cpp")
   transport = FakeLLM(model="m1")
   gateway = _gateway(transport)
   _queue_summaries(transport, 4)
-  IndexPipeline(store, gateway, package, str(tmp_path), compile_commands="off").run()
+  IndexPipeline(store,
+                gateway,
+                package,
+                str(tmp_path),
+                compile_commands="off",
+                clang_session=clang).run()
   # No compile-db scratch ever appears in the workspace with mode=off.
   assert not os.path.exists(os.path.join(root, ".compile-db-scratch"))
   assert store.get("symbol", "::a_fn") is not None

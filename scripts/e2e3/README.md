@@ -57,15 +57,12 @@ Blessed cold-run estimates (2026-12-05):
 ## Dependencies
 
 The rig runs on the project interpreter plus one package that is
-deliberately NOT declared in `pyproject.toml`:
+deliberately NOT in the core `pyproject.toml` dependencies:
 
-- `libclang-ng>=22.1` — optional semantic fallback backend for
-  C++ files whose symbols are opened by macros (`FMT_BEGIN_NAMESPACE`
-  and friends). The dependency line is commented out in
-  `pyproject.toml` so the package stays installable without it; the
-  pipeline degrades to the structural-only baseline when libclang is
-  unreachable, and `check_cpp_fixes.py --scenario blocked` pins that
-  degraded route.
+- `libclang-ng>=22.1` — the ONLY C++ parser. C++ indexing hard-requires
+  it (a C++ package without it fails with an install hint); the
+  dependency lives in the `[index]` extra so serving installs stay
+  light. `check_cpp_fixes.py` pins the clang-route baseline.
 
 Everything else (pyyaml, pytest, the editable install) is already part
 of the environment used to develop the project.
@@ -149,10 +146,9 @@ Notes:
   `resolve_file_relative` (bare spellings only; multi-segment quoted
   spellings and bracket includes match workspace-root anchors as
   before). <Python.h> resolves against the toolchain dir.
-- `check_cpp_fixes.py` (both scenarios green as of this commit):
-  9/9 structural (`blocked`) + 9/9 cascade. The blocked scenario runs
-  a subprocess with a fake `clang` module in `sys.modules`, so it pins
-  the degraded structural route without uninstalling libclang-ng.
+- `check_cpp_fixes.py` (cascade green as of this commit): 9/9 checks.
+  The blocked scenario was retired when C++ indexing made libclang
+  mandatory — the structural route it pinned no longer exists.
 
 ## Regenerating baselines
 

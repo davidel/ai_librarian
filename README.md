@@ -71,6 +71,10 @@ pip install 'ai-librarian[index] @ git+https://github.com/davidel/ai_librarian.g
 sudo apt-get install -y gcc clang make cmake meson ninja-build
 ```
 
+C++ indexing requires the `index` extra: libclang is the only C++
+parser, and a C++ package indexed without it fails with an install
+hint rather than falling back to a degraded parse.
+
 For Bazel workspaces you'll also need `bazelisk` (provides `bazel`)
 and the `bazel-compile-commands` converter:
 

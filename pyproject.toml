@@ -39,9 +39,9 @@ Issues = "https://github.com/davidel/ai_librarian/issues"
 # install block; pyproject.toml cannot name apt packages. Serving mode
 # ("read the index": query pipeline, MCP server) needs none of these.
 index = [
-  # Semantic C++ backend (real preprocessor): rescues macro-heavy
-  # headers (FMT_BEGIN_NAMESPACE-style namespace-opening macros) that
-  # the structural tree-sitter parse cannot recover. Ships a
+  # Semantic C++ backend (real preprocessor): the ONLY C++ parser.
+  # C++ indexing hard-requires it — a C++ package without it fails
+  # loudly instead of degrading to a structural parse. Ships a
   # statically-linked libclang per platform (~30MB wheel). Lazy-loaded
   # in the spawned parse child only, so serving installs stay light.
   "libclang-ng>=22.1",

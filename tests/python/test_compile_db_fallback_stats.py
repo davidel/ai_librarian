@@ -13,7 +13,6 @@ import pytest
 from ai_librarian.indexer.pipeline import IndexPipeline
 from ai_librarian.llm.transport import FakeLLM
 from ai_librarian.models import PackageRecord
-from ai_librarian.parsing.clang_session import ClangSession
 from ai_librarian.parsing.executor import ParseExecutor
 from ai_librarian.parsing.proto import ParseRequest
 from ai_librarian.storage.sqlite_store import SQLiteIndexStore
@@ -66,7 +65,7 @@ def store(tmp_path):
   s.close()
 
 
-def test_run_reports_fallbacks_and_flag_source(store, tmp_path):
+def test_run_reports_fallbacks_and_flag_source(store, clang, tmp_path):
   """Resolver miss (no build files, no generator → generate-failed):
   warned at point of occurrence, reported on the run stats."""
   root = os.path.join(str(tmp_path), "ws")
@@ -80,7 +79,7 @@ def test_run_reports_fallbacks_and_flag_source(store, tmp_path):
                            package,
                            str(tmp_path),
                            compile_commands="auto",
-                           clang_session=ClangSession())
+                           clang_session=clang)
   stats = pipeline.run()
   assert stats["flag_source"] == "heuristic"
   # The resolver scopes to the workspace (the package's parent), so the
@@ -90,7 +89,7 @@ def test_run_reports_fallbacks_and_flag_source(store, tmp_path):
   assert store.get("symbol", "::a_fn") is not None
 
 
-def test_run_reports_flag_source_off(store, tmp_path):
+def test_run_reports_flag_source_off(store, clang, tmp_path):
   """mode=off: flag_source="off", zero fallbacks, parse still good."""
   root = os.path.join(str(tmp_path), "ws")
   _write(root, "a.cpp", "int a_fn() { return 1; }\n")
@@ -103,13 +102,13 @@ def test_run_reports_flag_source_off(store, tmp_path):
                         package,
                         str(tmp_path),
                         compile_commands="off",
-                        clang_session=ClangSession()).run()
+                        clang_session=clang).run()
   assert stats["flag_source"] == "off"
   assert stats["compile_db_fallbacks"] == []
   assert store.get("symbol", "::a_fn") is not None
 
 
-def test_run_reports_flag_source_discovered(store, tmp_path):
+def test_run_reports_flag_source_discovered(store, clang, tmp_path):
   """A usable discovered DB wins: flag_source carries its provenance
   and no fallback event is recorded."""
   root = os.path.join(str(tmp_path), "ws")
@@ -132,7 +131,7 @@ def test_run_reports_flag_source_discovered(store, tmp_path):
                         package,
                         str(tmp_path),
                         compile_commands="auto",
-                        clang_session=ClangSession()).run()
+                        clang_session=clang).run()
   assert stats["flag_source"].startswith("discovered:")
   assert stats["compile_db_fallbacks"] == []
   assert store.get("symbol", "::a_fn") is not None
@@ -157,7 +156,7 @@ def test_parse_request_flags_schema_wire_field():
                       flag_groups=None).flags_schema is None
 
 
-def test_run_tags_db_flag_request_with_schema(store, tmp_path, monkeypatch):
+def test_run_tags_db_flag_request_with_schema(store, clang, tmp_path, monkeypatch):
   """Pipeline-level: a request whose flags came from the DB carries
   flags_schema="cdb-v1"; heuristic mode leaves it None."""
   import ai_librarian.indexer.pipeline as pipeline_module
@@ -189,13 +188,13 @@ def test_run_tags_db_flag_request_with_schema(store, tmp_path, monkeypatch):
                 package,
                 str(tmp_path),
                 compile_commands="auto",
-                clang_session=ClangSession()).run()
+                clang_session=clang).run()
   request = captured["request"]
   assert request.flag_groups is not None
   assert request.flags_schema == "cdb-v1"
 
 
-def test_run_heuristic_request_has_no_schema(store, tmp_path, monkeypatch):
+def test_run_heuristic_request_has_no_schema(store, clang, tmp_path, monkeypatch):
   """Heuristic mode (resolver → None): flags_schema stays None."""
   import ai_librarian.indexer.pipeline as pipeline_module
   root = os.path.join(str(tmp_path), "ws")
@@ -219,7 +218,7 @@ def test_run_heuristic_request_has_no_schema(store, tmp_path, monkeypatch):
                 package,
                 str(tmp_path),
                 compile_commands="auto",
-                clang_session=ClangSession()).run()
+                clang_session=clang).run()
   request = captured["request"]
   assert request.flag_groups is None
   assert request.flags_schema is None

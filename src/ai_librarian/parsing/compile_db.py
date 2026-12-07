@@ -246,7 +246,7 @@ def _generator_command(package_root):
     if not os.path.exists(os.path.join(package_root, sentinel)):
       continue
     if argv is _MAKE_GENERATOR:
-      _LOG.info("make project detected (%s): make dry-run generator", sentinel)
+      _LOG.info("Make project detected (%s): make dry-run generator", sentinel)
       return _MAKE_GENERATOR
     # The argv templates may embed SCRATCH_DIR_NAME / DB_FILE_NAME.
     return [
@@ -332,7 +332,7 @@ def generate_compile_db(package_root,
   try:
     os.makedirs(scratch)  # must not pre-exist: stale state would poison it
   except OSError:
-    _LOG.warning("compile-db scratch %s already present, skipping", scratch)
+    _LOG.warning("Compile-db scratch %s already present, skipping", scratch)
     return None
   try:
     run = runner or _default_runner
@@ -343,18 +343,18 @@ def generate_compile_db(package_root,
       # soft-fail contract — degrade to heuristic flags.
       returncode, stderr = None, _cap(str(exc).encode("utf-8", errors="replace"))
     if returncode != 0:
-      _LOG.warning("compile-db configure for %s failed (rc=%s, %.200s)", root,
+      _LOG.warning("Compile-db configure for %s failed (rc=%s, %.200s)", root,
                    returncode, stderr or b"")
       return None
     produced = os.path.join(scratch, DB_FILE_NAME)
     entries = load_compile_db(produced)
     if not entries or not _usable(entries, root):
-      _LOG.warning("compile-db for %s unusable (empty or foreign)", root)
+      _LOG.warning("Compile-db for %s unusable (empty or foreign)", root)
       return None
     _rewrite_scratch_paths(entries, scratch, root)
     target = os.path.join(root, DB_FILE_NAME)
     _write_db(target, entries)
-    _LOG.info("compile-db generated for %s (%d entries)", root, len(entries))
+    _LOG.info("Compile-db generated for %s (%d entries)", root, len(entries))
     return target
   finally:
     shutil.rmtree(scratch, ignore_errors=True)
@@ -609,7 +609,7 @@ def group_entries(entries,
   ordered = sorted(by_flags.items(), key=lambda pair: (-len(pair[1]), pair[0]))
   if len(ordered) > cap:
     merged = len(ordered) - cap
-    _LOG.warning("compile-db groups capped at %d (merged %d into the largest)", cap,
+    _LOG.warning("Compile-db groups capped at %d (merged %d into the largest)", cap,
                  merged)
     if on_degradation is not None:
       on_degradation("groups-capped",
@@ -722,7 +722,7 @@ def resolve_flag_source(package_root,
     if entries is not None:
       return entries, f"explicit:{mode}"
     explicit_miss = miss
-    _LOG.warning("configured compile_commands %s unusable for %s", mode, root)
+    _LOG.warning("Configured compile_commands %s unusable for %s", mode, root)
   discovery_miss = None
   for candidate in (
       os.path.join(root, DB_FILE_NAME),

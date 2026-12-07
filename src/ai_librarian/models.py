@@ -427,8 +427,8 @@ class CallEdge(CallEdgeBase):
   the intent; the dependency graph must never turn them into edges, since
   false edges would poison ``dependency_tree_hash``.
 
-  ``declared_path``/``declared_file`` carry libclang *declaration* evidence
-  (C++ tier 1): the callee's declared qualified path (`Eigen::Matrix`) and
+  ``declared_path``/``declared_file`` carry libclang *declaration*
+  evidence: the callee's declared qualified path (`Eigen::Matrix`) and
   the realpath'd, package-root-relative file declaring it. Structural
   (tree-sitter) edges leave both None — spelling evidence only. The
   declaration home is authoritative over the call's spelling: attribution

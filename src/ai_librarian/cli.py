@@ -159,7 +159,7 @@ def _index_one(target,
   missing-dependencies result without tallying it — the retry pass
   decides the final outcome, and only *that* outcome counts.
   """
-  _LOG.info("indexing %s", target)
+  _LOG.info("Indexing %s", target)
   loaded = None
   try:
     loaded = load_source(
@@ -211,11 +211,11 @@ def _index_one(target,
     # failure (exit code 1) for deployments that must never index with
     # guessed flags.
     for reason, detail in stats.get("compile_db_fallbacks") or ():
-      _LOG.warning("compile-db-fallback[%s] %s: %s", reason, package.package_id, detail)
+      _LOG.warning("Compile-db fallback[%s] %s: %s", reason, package.package_id, detail)
       if config.indexer["compile_db_fallback_fatal"]:
         tally.record("compile-db-fallback", f"{package.package_id}: "
                      f"{reason}: {detail}")
-    _LOG.info("indexed %s: %s symbols, %s llm calls, %s websearch calls",
+    _LOG.info("Indexed %s: %s symbols, %s llm calls, %s websearch calls",
               package.package_id, stats.get("symbols",
                                             "?"), stats.get("llm_calls", "?"),
               stats.get("websearch_calls", 0))
@@ -224,7 +224,7 @@ def _index_one(target,
     if not defer_missing:
       tally.record("missing-dependencies", str(error))
     else:
-      _LOG.info("deferring %s: %s", target, error)
+      _LOG.info("Deferring %s: %s", target, error)
     return None
   except Exception as error:  # failure policy: tally, keep going
     tally.record("indexing", f"{target}: {error}")
@@ -291,7 +291,7 @@ def _discover_externals(config, store, package_id):
     name = raw.split(":", 1)[1] if ":" in raw else raw
     target = _resolve_cli_target(name, config)
     if target is None:
-      _LOG.info("no source root contains %r; skipped", name)
+      _LOG.info("No source root contains %r; skipped", name)
       continue
     candidates.append((name, target))
   return candidates

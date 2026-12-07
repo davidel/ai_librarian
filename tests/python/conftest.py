@@ -30,3 +30,24 @@ def index_store(tmp_path):
 @pytest.fixture
 def fake_transport():
   return FakeLLM()
+
+
+@pytest.fixture
+def clang():
+  """Live clang session for C++ pipeline tests; skipped when absent.
+
+  The C++ pipeline hard-requires libclang-ng — a package without it
+  fails loudly in production, so the fixture is the test-side
+  equivalent: no session, no C++ pipeline test. Library availability
+  is probed through the toolchain prefix (the same check production
+  raises on).
+  """
+  from ai_librarian.parsing.clang_ng_backend import ClangUnavailable
+  from ai_librarian.parsing.clang_session import ClangSession
+
+  session = ClangSession()
+  try:
+    session.toolchain_prefix()
+  except ClangUnavailable as exc:
+    pytest.skip(f"libclang unavailable: {exc}")
+  return session

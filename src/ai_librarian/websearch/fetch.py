@@ -210,7 +210,7 @@ def fetch_url(http, url, max_chars=24000):
       if not location:
         raise FetchError(f"Redirect from {current} without a Location header")
       current = urljoin(current, location)
-      _LOG.debug("following redirect to %s", current)
+      _LOG.debug("Following redirect to %s", current)
       continue
     if response.status != 200:
       raise FetchError(f"HTTP {response.status} from {current}")

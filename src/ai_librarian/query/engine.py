@@ -183,7 +183,7 @@ class SearchEngine:
     except sqlite3.Error as error:
       # A malformed FTS5 expression must never kill a search: degrade to
       # vector-only recall, mirroring the rewrite/rerank degradation.
-      _LOG.warning("lexical search failed (%s); vector channel only", error)
+      _LOG.warning("Lexical search failed (%s); vector channel only", error)
       lexical_hits = []
     semantic_hits = [hit["symbol_id"] for hit in self._search_semantic(semantic)]
     fused = _reciprocal_rank_fusion([lexical_hits, semantic_hits])
@@ -209,7 +209,7 @@ class SearchEngine:
           validate=_validate_rewrite,
       )
     except GatewayError as error:
-      _LOG.warning("query rewrite failed (%s); using the raw query", error)
+      _LOG.warning("Query rewrite failed (%s); using the raw query", error)
       return query, query, []
     return raw["lexical"], raw["semantic"], raw.get("keywords") or []
 
@@ -220,7 +220,7 @@ class SearchEngine:
     try:
       embedding = self._gateway.embed(text)
     except GatewayError as error:
-      _LOG.warning("embedding failed (%s); vector channel skipped", error)
+      _LOG.warning("Embedding failed (%s); vector channel skipped", error)
       return []
     return self._store.search_vector(embedding, self._fetch_k)
 
@@ -232,7 +232,7 @@ class SearchEngine:
     summary_by_id = self._summaries_for(pool)
     missing = [sid for sid in pool if sid not in summary_by_id]
     if missing:
-      _LOG.warning("rerank pool incomplete (%d missing); using fused order",
+      _LOG.warning("Rerank pool incomplete (%d missing); using fused order",
                    len(missing))
       return [symbol_id for symbol_id, _ in fused]
     candidates = "\n".join(f"{sid}, {summary_by_id[sid]}" for sid in pool)
@@ -244,7 +244,7 @@ class SearchEngine:
           validate=_validate_rerank(pool),
       )
     except GatewayError as error:
-      _LOG.warning("rerank failed (%s); using fused order", error)
+      _LOG.warning("Rerank failed (%s); using fused order", error)
       return [symbol_id for symbol_id, _ in fused]
     return raw["ranking"] + [sid for sid, _ in fused if sid not in set(raw["ranking"])]
 

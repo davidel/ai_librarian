@@ -1,4 +1,4 @@
-"""Tier-1 C++ declaration attribution unit tests (public API only).
+"""C++ declaration attribution unit tests (public API only).
 
 Covers the reverse include index contract and the aggregate_usage
 declaration path: declared home wins over spelling, package-internal
@@ -105,7 +105,7 @@ def test_declared_edge_without_resolver_behaves_as_before():
 
 
 def test_python_spelling_contract_untouched():
-  # The spelling branch keeps its exact pre-tier-1 behavior for Python
+  # The spelling branch keeps its exact pre-existing behavior for Python
   # callers: bindings resolve, roots group on the first dotted segment.
   edge = CallEdge(callee_name="read_csv", call_kind="attribute", receiver="pd")
   usage = aggregate_usage({"src/app.py": _result([edge], bindings=["pd=pandas"])})

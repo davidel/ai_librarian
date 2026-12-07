@@ -71,7 +71,7 @@ def _read_span(path, start_line, end_line):
     with open(path, encoding="utf-8", errors="replace") as handle:
       lines = handle.readlines()
   except OSError as error:
-    _LOG.warning("source read failed for %r: %s", path, error)
+    _LOG.warning("Source read failed for %r: %s", path, error)
     return None
   if not lines or start_line > len(lines):
     return None
@@ -189,7 +189,7 @@ class SourceFetcher:
     for dep_id in self._store.dependencies(symbol_id):
       record = self._store.get("symbol", dep_id)
       if record is None:
-        _LOG.warning("dependency %r of %r has no record; skipped", dep_id, symbol_id)
+        _LOG.warning("Dependency %r of %r has no record; skipped", dep_id, symbol_id)
         continue
       package_id = record.get("package_id")
       if package_id == owner_package_id:

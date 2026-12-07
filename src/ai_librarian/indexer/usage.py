@@ -40,7 +40,7 @@ and unimported names are invisible here by design. The summarize loop's
 in-loop websearch (6.6) covers what this pass cannot attribute — missing
 evidence must degrade to "unknown", not to a wrong verdict.
 
-C++ tier-1 declaration evidence joins the same surface: a ``CallEdge``
+C++ declaration evidence joins the same surface: a ``CallEdge``
 carrying ``declared_path``/``declared_file`` attributes by the callee's
 declared home — the lane root that owns the declaring header (reverse
 include index) — instead of by call spelling, so a call spelled
@@ -133,13 +133,12 @@ def aggregate_usage(parse_results, declared_root_for_file=None):
     parse_results: ``ParseResult`` mapping from the parse stage, keyed by
       package-relative file path.
     declared_root_for_file: optional callable (absolute declared-file
-      realpath -> lane root or None) for C++ tier-1 declaration
+      realpath -> lane root or None) for C++ declaration
       evidence. Called once per distinct declared file; a resolved
       root groups that edge's APIs under the lane key with the declared
       path as the API string; None results leave those edges to
       spelling attribution or the drop below. Omitted by pure-Python
       callers — the surface is identical to the spelling-only contract.
-
   Returns:
     dict[str, dict]: import lane root -> ``{"apis": sorted list of
     qualified APIs, "call_sites": int, "symbols": sorted symbol ids}``.

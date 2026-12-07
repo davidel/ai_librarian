@@ -1,4 +1,4 @@
-"""IndexPipeline tier-1 C++ attribution e2e (public API only).
+"""IndexPipeline C++ declaration-attribution e2e (public API only).
 
 A C++ package includes an external header (``<apifoo/aphostap>``) and
 calls ``Apfoo::greet()``; a real ClangSession parses the package and a
@@ -55,8 +55,8 @@ def apifoo_sysroot(tmp_path):
   """A tiny external ecosystem: <apifoo/aphostap> declares Apfoo::greet.
 
   Bracket includes against a real sysroot dir are the EXTERNAL case the
-  tier-1 index is built from; a quoted include would classify INTERNAL
-  (package files) and never reach the index.
+  reverse include index is built from; a quoted include would classify
+  INTERNAL (package files) and never reach the index.
   """
   sysroot = tmp_path / "sysroot"
   (sysroot / "apifoo").mkdir(parents=True)
@@ -107,7 +107,7 @@ def _gateway():
                     retry_max_wait_s=1.0)
 
 
-def test_tier1_declared_home_wins_over_spelling(store, clang, tmp_path, apifoo_sysroot):
+def test_declared_home_wins_over_spelling(store, clang, tmp_path, apifoo_sysroot):
   root = os.path.join(str(tmp_path), "ws")
   os.makedirs(root)
   _write(
@@ -129,7 +129,7 @@ def test_tier1_declared_home_wins_over_spelling(store, clang, tmp_path, apifoo_s
   searcher = _SentinelSearcher()
   stats = IndexPipeline(store,
                         _gateway(),
-                        _package("local:pkg-tier1", "ws"),
+                        _package("local:pkg-declared", "ws"),
                         root,
                         compile_commands="auto",
                         clang_session=clang,

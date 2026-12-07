@@ -92,7 +92,7 @@ def _queue_summaries(transport, count, model="m1"):
     transport.queue(model, json.dumps(dict(_SUMMARY)))
 
 
-def test_cpp_quoted_sibling_include_is_internal(store, tmp_path):
+def test_cpp_quoted_sibling_include_is_internal(store, clang, tmp_path):
   """Fix 1 (public seam): quoted sibling include resolves INTERNAL."""
   transport = FakeLLM(model="m1")
   _write(
@@ -113,13 +113,13 @@ def test_cpp_quoted_sibling_include_is_internal(store, tmp_path):
   gateway = _gateway(transport)
   _queue_summaries(transport, 8)
   package = _package(package_id="local:fmtmini", name="fmtmini", language="cpp")
-  IndexPipeline(store, gateway, package, str(tmp_path)).run()
+  IndexPipeline(store, gateway, package, str(tmp_path), clang_session=clang).run()
   verdicts = store.get("symbol", "pkg:local:fmtmini:imports")
   assert verdicts is not None, "imports verdict map must be persisted"
   assert verdicts["cpp:base.h"] == ["INTERNAL", None]
 
 
-def test_cpp_dir_anchor_resolves_nested_quoted_include(store, tmp_path):
+def test_cpp_dir_anchor_resolves_nested_quoted_include(store, clang, tmp_path):
   """Directory chains are anchors too: "detail/base.h" INTERNAL."""
   transport = FakeLLM(model="m1")
   _write(str(tmp_path), "detail/base.h", "#include <utility>\n")
@@ -131,7 +131,7 @@ def test_cpp_dir_anchor_resolves_nested_quoted_include(store, tmp_path):
   gateway = _gateway(transport)
   _queue_summaries(transport, 8)
   package = _package(package_id="local:anchormini", name="anchormini", language="cpp")
-  IndexPipeline(store, gateway, package, str(tmp_path)).run()
+  IndexPipeline(store, gateway, package, str(tmp_path), clang_session=clang).run()
   verdicts = store.get("symbol", "pkg:local:anchormini:imports")
   assert verdicts is not None
   assert verdicts["cpp:detail/base.h"] == ["INTERNAL", None]
@@ -232,27 +232,29 @@ def test_ifdef_branch_descent_finds_classes():
 # vanished with no signal: parse_errors was never populated.
 
 
-def test_zero_symbol_cpp_file_flagged_in_parse_errors(store, tmp_path):
-  """Fix 6 (public seam): zero-symbol file is flagged, not silent."""
+def test_zero_symbol_cpp_file_flagged_in_parse_errors(store, clang, tmp_path):
+  """Zero-symbol files surface as soft warnings, never silent."""
   _write(str(tmp_path), "mystery.h", "struct;\n")
   transport = FakeLLM(model="m1")
   gateway = _gateway(transport)
   _queue_summaries(transport, 8)
   package = _package(package_id="local:zeromini", name="zeromini", language="cpp")
-  stats = IndexPipeline(store, gateway, package, str(tmp_path)).run()
+  stats = IndexPipeline(store, gateway, package, str(tmp_path),
+                        clang_session=clang).run()
   assert stats["parse_errors"], "zero-symbol file must be flagged"
   assert sorted(stats["parse_errors"]) == ["mystery.h"]
   assert "possible unparsable region" in stats["parse_errors"]["mystery.h"]
 
 
-def test_clean_package_has_no_parse_errors(store, tmp_path):
+def test_clean_package_has_no_parse_errors(store, clang, tmp_path):
   """A well-formed file must NOT land in parse_errors."""
   _write(str(tmp_path), "clean.h", "int clean_function(int v) { return v; }\n")
   transport = FakeLLM(model="m1")
   gateway = _gateway(transport)
   _queue_summaries(transport, 8)
   package = _package(package_id="local:cleanmini", name="cleanmini", language="cpp")
-  stats = IndexPipeline(store, gateway, package, str(tmp_path)).run()
+  stats = IndexPipeline(store, gateway, package, str(tmp_path),
+                        clang_session=clang).run()
   assert stats["parse_errors"] == {}
 
 

@@ -1,6 +1,6 @@
 """Reverse include index: declared file -> import-root lane key.
 
-One side table for C++ tier-1 attribution: maps the realpath of a
+One side table for C++ declaration attribution: maps the realpath of a
 resolved include target to the lane root of the spelling that pulled
 it in. Built purely from parse-stage evidence — the session's resolve
 events (written spelling, includer, resolved realpath) joined against

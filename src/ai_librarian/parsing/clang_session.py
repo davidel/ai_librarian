@@ -393,8 +393,6 @@ class ClangSession:
               pass
           if len(covered) >= len(rel_files):
             break
-      if not symbols and not events:
-        raise ClangUnavailable(f"session parse produced nothing: {root}")
       if ast_dir:
         try:
           _write_events(events_path, events)
@@ -414,10 +412,16 @@ class ClangSession:
       shutil.rmtree(work_dir, ignore_errors=True)
 
 
+#: Wrapper-filename mark: the aggregate wrapper TU the session parses
+#: (outside the package root, under the cache dir) is bookkeeping, not
+#: a package file — the walk filters it by this prefix.
+_WRAPPER_PREFIX = "__ai_librarian_session_"
+
+
 def _wrapper_name(rel_path):
   """Deterministic wrapper filename for one package-relative file."""
   digest = hashlib.sha1(rel_path.encode("utf-8")).hexdigest()[:12]
-  return f"__ai_librarian_session_{digest}.cpp"
+  return f"{_WRAPPER_PREFIX}{digest}.cpp"
 
 
 def _read_file_text(package_root, rel):
@@ -567,6 +571,13 @@ def _walk_one(c, out, seen_ids, package_root, def_keys=None):
   real = os.path.realpath(loc.name)
   rel = os.path.relpath(real, package_root).replace(os.sep, "/")
   if rel.startswith(".."):
+    return
+  # The aggregate wrapper TU is session bookkeeping, not a package
+  # file: cursors landing on the wrapper (its own #include lines are
+  # declaration contexts) must not surface as package symbols — the
+  # zero-symbol accounting treats every rel key as a package file.
+  if rel.startswith("clang-session/") and os.path.basename(rel).startswith(
+      _WRAPPER_PREFIX):
     return
   qname = qualified_name(c)
   if not c.spelling or not qname:
