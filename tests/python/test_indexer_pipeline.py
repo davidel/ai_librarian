@@ -922,7 +922,7 @@ def test_cpp_unresolvable_lane_searches_cpp_language(store, clang, tmp_path):
 
 # ---------------------------------------------------------------------------
 # Per-API websearch lane with a global TTL cache
-# (docs/WEBSEARCH_PER_API_GLOBAL_CACHE.md, design section 11)
+# (per-API websearch change, design section 11, git f3840de)
 # ---------------------------------------------------------------------------
 
 _SUMMARY_TEXT = "io_context represents the executor of asio"

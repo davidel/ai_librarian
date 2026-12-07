@@ -157,3 +157,13 @@ real keys (keys live in the proxy's env on the trusted host;
   layer ever lands, re-evaluate `pydantic-ai` (sync `run_sync`,
   provider-agnostic) for *that* layer — not for the bounded tool
   loops shipped today.
+- **Per-API websearch cache pruning.** The global
+  `websearch:api:{root}:{api}` records accumulate forever (GC-safe
+  but unbounded). A later change could sweep them with an LRU or
+  last-hit refresh once real runs show the table is worth cleaning.
+- **Deep-header C++ attribution.** Known v1 limitation of the per-API
+  lane: an API used only through a transitive header attributes to
+  the direct include's root, or degrades to unknown when that direct
+  include is not package-resolvable. Deep-header APIs never
+  mis-attribute to a wrong root; they land in the unknown-root lane.
+  Revisit if attribution misses show up in the e2e3 corpora.

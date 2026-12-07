@@ -1308,7 +1308,7 @@ def _materialize_websearch(raw_websearch, config, environ):
               raw_websearch.get("max_unknown_apis",
                                 DEFAULTS["websearch"]["max_unknown_apis"]),
               "websearch.max_unknown_apis"),
-      # Per-API websearch budgets (doc: WEBSEARCH_PER_API_GLOBAL_CACHE).
+      # Per-API websearch budgets (per-API websearch change, git f3840de).
       # requests_per_minute is None = unlimited (the LLM rate-limiter
       # pattern); cache_ttl_s >= 0 with 0 = never expire.
       "max_searches_per_package":

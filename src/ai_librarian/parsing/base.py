@@ -263,7 +263,7 @@ class LanguageAdapter:
   def search_api_query(root, api_name):
     """Targeted websearch query for one used API of a root.
 
-    Per-API lane query shape (doc: WEBSEARCH_PER_API_GLOBAL_CACHE):
+    Per-API lane query shape (per-API websearch change, git f3840de):
     ``"{root} python {api} reference documentation"`` — one API per
     search so the top hit documents that API, not the library at large.
     """

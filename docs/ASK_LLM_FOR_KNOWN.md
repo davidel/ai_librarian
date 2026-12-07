@@ -4,7 +4,7 @@
 
 Proposal. Not implemented.
 
-> **Note:** This plan may not be fully valid after `docs/WEBSEARCH_PER_API_GLOBAL_CACHE.md`. The only idea from this document that we will likely pursue is the **"unknown_api" LLM tagging** during summarization — letting the LLM self-report which external APIs it doesn't know, so those symbols can be deferred instead of failing. The broader "curate-known registry via live LLM/websearch" idea from this doc is superseded by the per-API websearch + global cache approach.
+> **Note:** This plan may not be fully valid after the per-API websearch + global cache design landed 2026-12 (git `f3840de`). The only idea from this document that we will likely pursue is the **"unknown_api" LLM tagging** during summarization — letting the LLM self-report which external APIs it doesn't know, so those symbols can be deferred instead of failing. The broader "curate-known registry via live LLM/websearch" idea from this doc is superseded by the per-API websearch + global cache approach.
 
 ## Motivation
 
