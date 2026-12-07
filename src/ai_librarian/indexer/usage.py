@@ -31,9 +31,6 @@ the signal for "this package needs websearch for pandas API docs."
 
 Why sets not lists: deduplicate APIs, call sites, and symbols so the
 usage surface is compact and comparable across runs.
-calls) matches a binding is attributed to the imported dotted path,
-keeping three counters per module root: distinct qualified APIs, call
-sites, and consumer symbols.
 
 Attribution is deliberately conservative — evidence, not proof. Matches
 must be exact, or a clean attribute-traversal prefix (longest prefix
@@ -42,6 +39,18 @@ dropped, never guessed: dynamic dispatch, ``getattr``-built receivers,
 and unimported names are invisible here by design. The summarize loop's
 in-loop websearch (6.6) covers what this pass cannot attribute — missing
 evidence must degrade to "unknown", not to a wrong verdict.
+
+C++ tier-1 declaration evidence joins the same surface: a ``CallEdge``
+carrying ``declared_path``/``declared_file`` attributes by the callee's
+declared home — the lane root that owns the declaring header (reverse
+include index) — instead of by call spelling, so a call spelled
+``Eigen::Matrix`` groups under root ``cpp:eigen3`` with the API string
+taken from the declared path (``Eigen::Matrix``), not from the call
+spelling. A declaration no external include pulled in is
+package-internal wiring and the call is dropped from the surface
+rather than attributed to a wrong root. ``qualified_api`` stays a pure
+spelling function: declaration evidence is resolved by
+`aggregate_usage` before spelling attribution is ever consulted.
 """
 
 _DOT = "."
@@ -76,7 +85,8 @@ def qualified_api(edge, bindings):
     binding ``np=numpy``; the plain dotted path itself for a from-imported
     callable (``from numpy import linalg`` + ``linalg(...)`` ->
     ``numpy.linalg``). ``call_kind == "self"`` edges are intra-class and
-    always None.
+    always None. Declaration evidence never reaches here:
+    `aggregate_usage` resolves it first.
   """
   if edge.call_kind == "self":
     return None
@@ -116,27 +126,59 @@ def qualified_api(edge, bindings):
   return _DOT.join(parts)
 
 
-def aggregate_usage(parse_results):
+def aggregate_usage(parse_results, declared_root_for_file=None):
   """Per-module-root usage surface across one parsed package.
 
   Args:
     parse_results: ``ParseResult`` mapping from the parse stage, keyed by
       package-relative file path.
+    declared_root_for_file: optional callable (absolute declared-file
+      realpath -> lane root or None) for C++ tier-1 declaration
+      evidence. Called once per distinct declared file; a resolved
+      root groups that edge's APIs under the lane key with the declared
+      path as the API string; None results leave those edges to
+      spelling attribution or the drop below. Omitted by pure-Python
+      callers — the surface is identical to the spelling-only contract.
 
   Returns:
-    dict[str, dict]: first component of the attributed dotted path (the
-    import root the gate classifies) -> ``{"apis": sorted list of
+    dict[str, dict]: import lane root -> ``{"apis": sorted list of
     qualified APIs, "call_sites": int, "symbols": sorted symbol ids}``.
     Roots with zero attributable calls are absent — absence is the
     signal, not an empty record.
   """
   usage = {}
+  # Declared-file -> lane-root cache; the sentinel-free dict means a
+  # resolved-None file never re-invokes the callable.
+  declared_roots = {}
   for result in parse_results.values():
     bindings = parse_bindings(result.module_imports.bindings)
-    if not bindings:
-      continue
     for symbol in result.symbols:
       for edge in symbol.calls or ():
+        if edge.declared_file is not None and declared_root_for_file is not None:
+          if edge.declared_file not in declared_roots:
+            declared_roots[edge.declared_file] = declared_root_for_file(
+                edge.declared_file)
+          root = declared_roots[edge.declared_file]
+          if root is not None:
+            # Declaration evidence is authoritative over the call's
+            # spelling: the API string is the declared qualified path
+            # (bindings and callee spelling are not consulted).
+            api = edge.declared_path or f"{root}::{edge.callee_name}"
+            record = usage.setdefault(root, {
+                "apis": set(),
+                "call_sites": 0,
+                "symbols": set(),
+            })
+            record["apis"].add(api)
+            record["call_sites"] += 1
+            record["symbols"].add(symbol.symbol_id)
+            continue
+        # No declaration root (unindexed header, dependent template, or
+        # package-internal declaration): spelling attribution under the
+        # file's binding map. Binding-less files drop here — a
+        # spelling-only C++ edge contributes nothing to any root.
+        if not bindings:
+          continue
         api = qualified_api(edge, bindings)
         if api is None:
           continue

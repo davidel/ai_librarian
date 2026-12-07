@@ -410,9 +410,11 @@ CallEdgeBase = namedtuple(
         "callee_name",
         "call_kind",
         "resolved_target",
+        "declared_path",
+        "declared_file",
     ],
 )
-CallEdgeBase.__new__.__defaults__ = ("", None)
+CallEdgeBase.__new__.__defaults__ = ("", None, None, None)
 
 
 class CallEdge(CallEdgeBase):
@@ -423,7 +425,14 @@ class CallEdge(CallEdgeBase):
   extraction time. Unresolved edges are deliberately kept (with
   ``resolved_target=None``) so the Phase 3 import-resolution gate can see
   the intent; the dependency graph must never turn them into edges, since
-  false edges would poison ``dependency_tree_hash`` and SCC collapse.
+  false edges would poison ``dependency_tree_hash``.
+
+  ``declared_path``/``declared_file`` carry libclang *declaration* evidence
+  (C++ tier 1): the callee's declared qualified path (`Eigen::Matrix`) and
+  the realpath'd, package-root-relative file declaring it. Structural
+  (tree-sitter) edges leave both None — spelling evidence only. The
+  declaration home is authoritative over the call's spelling: attribution
+  happens where the callee is declared, not how the call is spelled.
 
   Attributes:
     receiver: Source text of the receiver expression ("" for a bare call).
@@ -432,6 +441,11 @@ class CallEdge(CallEdgeBase):
     call_kind: One of ``plain`` (bare name), ``self``, ``class``,
       ``attribute`` (``obj.method()``), ``namespace`` (``ns::f()``).
     resolved_target: ``symbol_id`` of the resolved symbol, or None.
+    declared_path: Declared qualified path of the callee (libclang C++
+      evidence), e.g. ``Eigen::Matrix``; None for spelling-only edges.
+    declared_file: Realpath'd, package-root-relative file that declares
+      the callee (sibling evidence to ``declared_path``); None when the
+      declaration is unknown (dependent templates).
   """
 
   CALL_KINDS = (
@@ -442,17 +456,27 @@ class CallEdge(CallEdgeBase):
       "namespace",
   )
 
-  def __new__(cls, callee_name, call_kind, receiver="", resolved_target=None):
+  def __new__(cls,
+              callee_name,
+              call_kind,
+              receiver="",
+              resolved_target=None,
+              declared_path=None,
+              declared_file=None):
     if call_kind not in cls.CALL_KINDS:
       raise ValueError(f"CallEdge.call_kind must be one of {cls.CALL_KINDS!r}")
     _require_type("callee_name", callee_name, str)
     _require_type("receiver", receiver, str, allow_none=True)
+    _require_type("declared_path", declared_path, str, allow_none=True)
+    _require_type("declared_file", declared_file, str, allow_none=True)
     return super().__new__(
         cls,
         receiver=receiver,
         callee_name=callee_name,
         call_kind=call_kind,
         resolved_target=resolved_target,
+        declared_path=declared_path,
+        declared_file=declared_file,
     )
 
   def __getnewargs__(self):
@@ -461,8 +485,9 @@ class CallEdge(CallEdgeBase):
     # here predates the field order). Emitting values in __new__'s own
     # parameter order keeps round-trips faithful; without this, a
     # CallEdge unpickles as (receiver, callee_name, ...) mis-routed
-    # into (callee_name, call_kind, ...) and validation explodes.
-    return (self.callee_name, self.call_kind, self.receiver, self.resolved_target)
+    # into (callee_name, call_kind, ...) and dodges validation.
+    return (self.callee_name, self.call_kind, self.receiver, self.resolved_target,
+            self.declared_path, self.declared_file)
 
   def to_dict(self):
     return dict(self._asdict())

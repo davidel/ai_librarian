@@ -63,6 +63,7 @@ from ai_librarian.config import (
     INDEXER_MAX_WORKERS,
 )
 from ai_librarian.indexer.graph import SymbolGraph
+from ai_librarian.indexer.include_index import build_reverse_index
 from ai_librarian.indexer.source_loader import gitignore_dirs, is_ignored_dir
 from ai_librarian.indexer.usage import aggregate_usage
 from ai_librarian.llm import prompts
@@ -396,6 +397,11 @@ class IndexPipeline:
     self._summaries = {}
     self._graph_symbols = {}
     self._usage = {}
+    # Tier-1 C++ declaration attribution (see the gate stage): lane root
+    # per absolute declared-file realpath; empty for Python runs.
+    self._declared_roots_by_file = {}
+    self.cpp_declared_edges = 0
+    self.cpp_attributed_calls = 0
     #: per-unresolvable-root lane decision, filled by the gate stage.
     self._websearch_lanes = {}
     #: root -> digest, seeded from the persisted side record at run
@@ -549,6 +555,13 @@ class IndexPipeline:
         # 6.5: per-import-root usage surface (distinct APIs / call sites
         # / consumer symbols), computed pre-gate from the parse alone.
         "usage_surface": self._usage,
+        # Tier-1 C++ declaration attribution: call edges carrying
+        # libclang declaration evidence (declared_path/declared_file),
+        # and how many of those attributed to an external lane root
+        # through the reverse include index (0 for Python runs and for
+        # C++ without libclang).
+        "cpp_declared_edges": self.cpp_declared_edges,
+        "cpp_attributed_calls": self.cpp_attributed_calls,
         # 6.6: lane decisions + web I/O spent this run.
         "websearch_lanes": dict(self._websearch_lanes),
         "websearch_calls": self.websearch_calls,
@@ -854,11 +867,6 @@ class IndexPipeline:
         indexed_names,
         system_include_dirs=self._probed_system_include_dirs(),
     )
-    # Usage surface is computed from the parse alone (pure AST join, no
-    # LLM): per import root, the qualified APIs the package actually
-    # calls. Attached to the run stats and later used to decide between
-    # the reindex and websearch lanes for unresolvable externals.
-    self._usage = aggregate_usage(parse_results)
     externals = []
     unresolvables = []
     adapters = {language: adapter_for_language(language) for language in languages()}
@@ -926,6 +934,42 @@ class IndexPipeline:
           f"Unresolved external dependencies in {package.package_id}: "
           f"{externals} — index the providing packages first or extend the "
           "known-ecosystem registry")
+    # Tier-1 C++ attribution: usage surface is computed AFTER the gate
+    # verdicts exist, because declaration evidence resolves through the
+    # reverse include index (declared file -> lane root of the spelling
+    # that pulled it in). Pure-Python runs compute the same surface as
+    # before (no declared files exist). The index is built purely from
+    # parse evidence — the session's resolve events joined with the
+    # gate's external/unresolvable verdict map (keys are
+    # ``{language}:{raw}``; the gate classified every external, so its
+    # raw spelling -> lane root covers the spellings the session
+    # resolved).
+    spelling_roots = {}
+    if package.language == "cpp":
+      for key, verdict in gate.mapping.items():
+        _lang, sep, raw = key.partition(":")
+        if sep and verdict[0] in (IMPORT_EXTERNAL, IMPORT_EXTERNAL_UNRESOLVABLE):
+          spelling_roots[raw] = self._lane_root(raw, package.language)
+    self._declared_roots_by_file = build_reverse_index(self._resolve_events or (),
+                                                       spelling_roots)
+    declared_root_for_file = (self._declared_roots_by_file.get
+                              if self._declared_roots_by_file else None)
+    self._usage = aggregate_usage(parse_results, declared_root_for_file)
+    # Deliberately spelling-path-aware: an edge counts as declared when
+    # it carries evidence; it counts as attributed when the declaration
+    # resolved through the index AND the edge took the declaration path
+    # (a package-internal declaration drops, not spelling-falls-back).
+    self.cpp_declared_edges = 0
+    self.cpp_attributed_calls = 0
+    for result in parse_results.values():
+      for symbol in result.symbols:
+        for edge in symbol.calls or ():
+          if edge.declared_file is None:
+            continue
+          self.cpp_declared_edges += 1
+          if declared_root_for_file is not None and (self._declared_roots_by_file.get(
+              edge.declared_file) is not None):
+            self.cpp_attributed_calls += 1
     if unresolvables:
       policy = self._websearch_policy()
       if policy == "never":

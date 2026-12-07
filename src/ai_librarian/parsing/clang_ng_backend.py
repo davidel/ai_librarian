@@ -422,6 +422,16 @@ def collect_calls(cursor):
   to the expression spelling. All sites are kept as evidence —
   resolution and package filtering happen in the graph stage, matching
   the structural backend's contract.
+
+  When ``referenced`` resolves to a declaration cursor, the edge also
+  carries *declaration evidence*: the declared qualified path (built
+  by ``qualified_name``, inline namespaces transparent) and the
+  realpath of the file that declares it. Attributing by the declared
+  home instead of the call's spelling is what lets ``Eigen::Matrix``
+  attribute to root ``eigen3`` while the callee is spelled with the
+  namespace ``Eigen``. Spelling-only edges (dependent templates) keep
+  today's shape — evidence degrades to "unknown", never to a wrong
+  verdict.
   """
   from clang import cindex
 
@@ -445,7 +455,18 @@ def collect_calls(cursor):
           break
     if not name:
       continue
-    edges.append(CallEdge(callee_name=name, call_kind="plain"))
+    declared_path = None
+    declared_file = None
+    if ref is not None and ref.spelling:
+      declared_path = qualified_name(ref)
+      decl_loc = ref.location.file
+      if decl_loc is not None and decl_loc.name:
+        declared_file = os.path.realpath(decl_loc.name)
+    edges.append(
+        CallEdge(callee_name=name,
+                 call_kind="plain",
+                 declared_path=declared_path,
+                 declared_file=declared_file))
   return tuple(edges)
 
 
