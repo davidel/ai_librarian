@@ -305,5 +305,6 @@ independently committable.
 ## Open questions
 
 1. **Per-API symbol attribution depth** — §7 proposes storing per-API symbol ids at persist time; if the `usage.py` extension proves hairy, the interim is render-for-all-symbols-touching-the-root (over-sharing, never under-sharing).
-2. **C++ attribution** — needs its own proposal (include-segment joins or clang cursor resolution).
-3. **Cache pruning** — global records accumulate forever (GC-safe but unbounded). A later change could sweep `websearch:api:*` keys with an LRU or last-hit refresh. Not in this change-set.
+2. **C++ per-API symbols bridge** — libclang attribution (declared home, commit be1d6fc) already produces (api, symbol_id) pairs naturally; feeding them into the §7 `symbols` field is open, scope-guarded on the `usage.py` join extension proving clean. Interim remains render-for-all-symbols-touching-the-root (over-sharing, never under-sharing).
+3. **C++ chain-folding limitation (v1)** — clang folds external-to-external include chains: a declaration seen through a transitive header attributes to the direct include's root, or degrades to unknown when that direct include is not package-resolvable. Deep-header APIs never mis-attribute to a wrong root; they land in the unknown-root lane. Known v1 limitation; revisit if attribution misses show up in the e2e3 corpora.
+4. **Cache pruning** — global records accumulate forever (GC-safe but unbounded). A later change could sweep `websearch:api:*` keys with an LRU or last-hit refresh. Not in this change-set.
