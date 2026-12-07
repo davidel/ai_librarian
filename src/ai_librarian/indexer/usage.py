@@ -82,7 +82,10 @@ def qualified_api(edge, bindings):
     return None
   if edge.call_kind == "plain":
     # ``from x import y`` + ``y(...)``: the callee name resolves directly.
-    return bindings.get(edge.callee_name)
+    # Relative imports (``from .mod_a import helper``) bind to a
+    # leading-dot path: intra-package wiring, never an external root.
+    path = bindings.get(edge.callee_name)
+    return None if path is None or path.startswith(_DOT) else path
   # Attribute call: the receiver must name a binding, either exactly or
   # as the longest attribute-traversal prefix (``np.linalg`` with
   # binding ``np=numpy`` attributes to ``numpy`` with suffix ``linalg``).
@@ -100,7 +103,11 @@ def qualified_api(edge, bindings):
     if best_name is not None:
       path = bindings[best_name]
       suffix = edge.receiver[len(best_name) + len(_DOT):]
-  if path is None:
+  # Relative-import bindings (``from .mod_a import helper`` binds
+  # ``helper=.mod_a.helper``) resolve to a leading-dot path whose root
+  # component is empty: intra-package wiring, never an external import
+  # root — drop it like the gate's local-module classification does.
+  if path is None or path.startswith(_DOT):
     return None
   parts = [path]
   if suffix:

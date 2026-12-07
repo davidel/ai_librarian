@@ -752,6 +752,26 @@ def test_usage_unknown_receivers_and_self_calls_are_dropped():
                        bindings) is None
 
 
+def test_usage_relative_imports_never_form_a_root():
+  """Relative imports are intra-package wiring: binding values carry a
+  leading dot, whose root component is the empty string. Attributing a
+  call to that phantom root would pollute the usage surface with a
+  ``""`` record (inert today, but it leaks into run stats and would
+  confuse the per-API websearch loop)."""
+  bindings = parse_bindings(["helper=.mod_a.helper", "helper2=.mod_b"])
+  # Plain call through a from-import: from .mod_a import helper
+  assert qualified_api(CallEdge(receiver="", callee_name="helper", call_kind="plain"),
+                       bindings) is None
+  # Attribute call through a bound relative module: from . import mod_a
+  assert qualified_api(
+      CallEdge(receiver="helper2", callee_name="call", call_kind="attribute"),
+      bindings) is None
+  # Absolute counterparts keep attributing.
+  absolute = parse_bindings(["helper=real.mod_a.helper"])
+  assert qualified_api(CallEdge(receiver="", callee_name="helper", call_kind="plain"),
+                       absolute) == "real.mod_a.helper"
+
+
 def test_usage_aggregation_counts_apis_sites_and_symbols(store, tmp_path):
   """KNOWN imports surface their usage too (no fail-fast, stats returned).
 
