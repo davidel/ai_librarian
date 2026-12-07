@@ -11,8 +11,7 @@ from ai_librarian.config.coerce import (
     _as_str,
     _env_list_value,
 )
-from ai_librarian.config.defaults import (
-    DEFAULTS,)
+from ai_librarian.config.defaults import DEFAULTS
 from ai_librarian.config.errors import ConfigError
 from ai_librarian.config.model import Config
 from ai_librarian.config.profiles import (

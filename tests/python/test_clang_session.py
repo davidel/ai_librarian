@@ -11,7 +11,8 @@ import os
 import pytest
 
 from ai_librarian.parsing.clang_ng_backend import ClangUnavailable
-from ai_librarian.parsing.clang_session import ClangSession, umbrella_candidates
+from ai_librarian.parsing.clang_plan import umbrella_candidates
+from ai_librarian.parsing.clang_session import ClangSession
 
 
 def _write(tmp_path, rel, content):
