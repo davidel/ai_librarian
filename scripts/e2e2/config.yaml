@@ -64,8 +64,8 @@ llm:
       #                          # /openai/v1/ works with plain openai
       # api_version: "2024-02-01"
 
-# Local build artifacts; gitignored via .gitignore in this folder.
-index_store_uri: "sqlite:scripts/e2e2/build/index.db"
+# Build artifacts live under the session scratch dir, never in-tree.
+index_store_uri: "sqlite:.chatty/scratch/e2e2/build/index.db"
 
 source_lookup_paths:
   - "scripts/e2e2"
