@@ -117,7 +117,7 @@ def _results_from_payload(payload, snippet_key, url_key="url"):
 class SearchBackend:
   """Abstract search backend over one API."""
 
-  name = "abstract"
+  NAME = "abstract"
 
   def __init__(self, http):
     self._http = http
@@ -129,7 +129,7 @@ class SearchBackend:
 class TavilySearch(SearchBackend):
   """Tavily REST API, keyed by `TAVILY_API_KEY`."""
 
-  name = "tavily"
+  NAME = "tavily"
   _ENDPOINT = "https://api.tavily.com/search"
 
   def __init__(self, http, api_key, endpoint=None):
@@ -158,7 +158,7 @@ class TavilySearch(SearchBackend):
 class BraveSearch(SearchBackend):
   """Brave Search API, keyed by `BRAVE_API_KEY`."""
 
-  name = "brave"
+  NAME = "brave"
   _ENDPOINT = "https://api.search.brave.com/res/v1/web/search"
 
   def __init__(self, http, api_key, endpoint=None):
@@ -191,7 +191,7 @@ class GoogleCustomSearch(SearchBackend):
   Both credentials are required; the API caps `num` at 10.
   """
 
-  name = "google"
+  NAME = "google"
   _ENDPOINT = "https://www.googleapis.com/customsearch/v1"
 
   def __init__(self, http, api_key, cx, endpoint=None):
@@ -219,7 +219,7 @@ class GoogleCustomSearch(SearchBackend):
 class SerperSearch(SearchBackend):
   """Serper.dev Google-flavored SERP API (`SERPER_API_KEY`)."""
 
-  name = "serper"
+  NAME = "serper"
   _ENDPOINT = "https://google.serper.dev/search"
 
   def __init__(self, http, api_key, endpoint=None):
@@ -248,7 +248,7 @@ class SerperSearch(SearchBackend):
 class SerpApiSearch(SearchBackend):
   """SerpApi Google-flavored SERP API (`SERPAPI_API_KEY`)."""
 
-  name = "serpapi"
+  NAME = "serpapi"
   _ENDPOINT = "https://serpapi.com/search"
 
   def __init__(self, http, api_key, endpoint=None):
@@ -283,7 +283,7 @@ class BrightDataSearch(SearchBackend):
   before parsing, while plain-JSON payloads pass through unchanged.
   """
 
-  name = "brightdata"
+  NAME = "brightdata"
   _ENDPOINT = "https://api.brightdata.com/request"
 
   def __init__(self, http, api_key, zone, endpoint=None):
@@ -346,7 +346,7 @@ class BrightDataSearch(SearchBackend):
 class SearxngSearch(SearchBackend):
   """Self-hosted SearXNG instance with the JSON format enabled."""
 
-  name = "searxng"
+  NAME = "searxng"
 
   def __init__(self, http, base_url):
     super().__init__(http)
@@ -457,7 +457,7 @@ class DuckDuckGoSearch(SearchBackend):
   the keyless path work out of the box.
   """
 
-  name = "duckduckgo"
+  NAME = "duckduckgo"
   _ENDPOINT = "https://html.duckduckgo.com/html/"
 
   def search(self, query, max_results):
@@ -494,7 +494,7 @@ class YahooSearch(SearchBackend):
   and result URLs come wrapped in Yahoo click-tracking redirects.
   """
 
-  name = "yahoo"
+  NAME = "yahoo"
   _URL = "https://search.yahoo.com/search?p="
 
   def search(self, query, max_results):
@@ -535,11 +535,11 @@ class WebSearch:
       try:
         results = backend.search(query, max_results)
       except (HttpTransportError, FetchGuardError, ValueError) as exc:
-        _LOG.debug("Websearch backend %s failed: %s", backend.name, exc)
+        _LOG.debug("Websearch backend %s failed: %s", backend.NAME, exc)
         continue
       if results:
         return results
-      _LOG.debug("Websearch backend %s returned no results", backend.name)
+      _LOG.debug("Websearch backend %s returned no results", backend.NAME)
     return []
 
 
