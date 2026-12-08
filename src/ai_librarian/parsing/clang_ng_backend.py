@@ -342,8 +342,6 @@ def _probe_system_include_dirs():
   return dirs
 
 
-# -- TU parse and cursor walk ------------------------------------------------
-
 KIND_MAP = {
     "CLASS_DECL": ("class", True),
     "STRUCT_DECL": ("struct", True),

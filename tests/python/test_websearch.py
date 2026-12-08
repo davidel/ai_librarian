@@ -131,9 +131,6 @@ def _blank_pdf():
   return buffer.getvalue()
 
 
-# ---------------------------------------------------------------- guard --
-
-
 def test_guard_rejects_non_http_schemes():
   for url in ("file:///etc/passwd", "ftp://example.com/x", "gopher://x"):
     with pytest.raises(FetchGuardError):
@@ -171,9 +168,6 @@ def test_guard_requires_hostname_and_nonempty_string():
   for url in ("", "   ", "http:///path", "https://"):
     with pytest.raises(FetchGuardError):
       guard_url(url, resolve=False)
-
-
-# -------------------------------------------------------------- search --
 
 
 def test_tavily_and_brave_normalize_payloads():
@@ -512,9 +506,6 @@ def test_yahoo_scrapes_and_unwraps_click_tracking():
   }]
 
 
-# --------------------------------------------------------------- fetch --
-
-
 def test_fetch_html_keeps_paragraph_blank_lines():
   http = FakeHttp()
   http.queue(
@@ -602,9 +593,6 @@ def test_fetch_http_error_raises_fetch_error():
     fetch_url(http, "https://example.com/missing")
 
 
-# ----------------------------------------------------------- PDF paths --
-
-
 def test_fetch_pdf_page_markers_and_text():
   pytest.importorskip("pypdf")
   http = FakeHttp()
@@ -667,9 +655,6 @@ def test_fetch_ocr_fallback_produces_page_markers(monkeypatch):
   text = fetch_url(http, "https://example.com/scanned.pdf", max_chars=500)
   assert "--- Page 1 (OCR) ---" in text
   assert "SCANNED WORDS" in text
-
-
-# ------------------------------------------------- browser headers --
 
 
 def test_browser_headers_fingerprint_and_randomized_user_agent():

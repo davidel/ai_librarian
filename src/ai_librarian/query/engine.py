@@ -190,8 +190,6 @@ class SearchEngine:
     ordering = self._rerank(query, keywords, fused, rerank)
     return self._materialize(ordering, limit)
 
-  # -- stages ----------------------------------------------------------
-
   def _store_has_packages(self):
     for _ in self._store.scan("package"):
       return True

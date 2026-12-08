@@ -217,7 +217,6 @@ class LLMGateway:
           for entry, transport in zip(lane_entries, embed_transports, strict=False)
       ]
 
-  # ------------------------------------------------------------- helpers ---
   def _pick_entry(self, start_index):
     """Return the first usable (not cooling-off) entry index, or None."""
     return self._pick_from(self._entries, start_index)

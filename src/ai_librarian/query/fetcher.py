@@ -128,8 +128,6 @@ class SourceFetcher:
       result["internal_deps"] = self._internal_deps(symbol_id, record.get("package_id"))
     return result
 
-  # -- source resolution ------------------------------------------------
-
   def _resolve_source(self, package_id, coordinates, package):
     """Local text when a declared root holds the file, else the URL."""
     url = viewer_url(package.get("repo_url"), package.get("version"),
@@ -174,8 +172,6 @@ class SourceFetcher:
     raise LookupError(f"{relative_path!r} of {package_id!r} resolves under several"
                       f" source roots: {hits} — trim `source_lookup_paths` or set"
                       " `lookup_paths.symbol` to `first_match`")
-
-  # -- dependency closure ------------------------------------------------
 
   def _internal_deps(self, symbol_id, owner_package_id):
     """Depth-1 callees living in other indexed packages.

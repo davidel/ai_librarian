@@ -1713,8 +1713,6 @@ class IndexPipeline:
     self._deferred_clear(members)
     return (1, len(members))
 
-  # -- freshness ------------------------------------------------------
-
   def _item_is_fresh(self, members, inputs):
     # A deferred member is never fresh: its summary/vector must be
     # repaired even though its structural record may already exist.
@@ -1791,8 +1789,6 @@ class IndexPipeline:
     if stored is not None:
       return stored.get("summary") or ""
     return ""
-
-  # -- prompt + LLM ---------------------------------------------------
 
   def _build_prompt(self, item, inputs):
     dep_lines = "\n".join(f"- {dep_id}: {summary or '(no summary yet)'}"

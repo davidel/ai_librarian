@@ -101,9 +101,6 @@ def _gateway(profile, transports, embed_transports=None, cool_off_s=0.0):
                     retry_max_wait_s=0.01)
 
 
-# --------------------------------------------------------- config surface --
-
-
 def test_lane_defaults_inherit_from_profile():
   profile = _profile({
       "llm": {

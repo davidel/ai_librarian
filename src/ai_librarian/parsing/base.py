@@ -288,8 +288,6 @@ class LanguageAdapter:
     """
     return "tree_sitter"
 
-  # -- helpers shared by all adapters -----------------------------------
-
   @staticmethod
   def normalized_serialization(node, source):
     """Serialize a subtree for hashing: drop comments, collapse whitespace.

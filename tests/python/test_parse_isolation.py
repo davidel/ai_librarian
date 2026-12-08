@@ -33,10 +33,6 @@ from ai_librarian.parsing.proto import (
     success,
 )
 
-# ---------------------------------------------------------------------------
-# Executor: fake spawner (no real processes), idle watchdog, crash mapping.
-# ---------------------------------------------------------------------------
-
 
 class _FakeProcess:
   """Models the process-like surface the executor observes.
@@ -156,11 +152,6 @@ def test_executor_never_blocks_past_idle_deadline():
   assert reply.failure.detail.endswith("no batch parsed yet)")
 
 
-# ---------------------------------------------------------------------------
-# worker.serve: exception → failure reply; heartbeat wiring.
-# ---------------------------------------------------------------------------
-
-
 def test_serve_wraps_exceptions_as_failure_reply():
 
   class _BoomSession:
@@ -209,13 +200,6 @@ def _serve(request):
 def _tmp_pkg(name):
   import tempfile
   return os.path.join(tempfile.gettempdir(), name)
-
-
-# ---------------------------------------------------------------------------
-# Boundary tripwires: proto stays dependency-free; worker imports stay
-# tame; executor never touches clang; the parent's parse stage wires
-# the executor through the public constructor.
-# ---------------------------------------------------------------------------
 
 
 def test_proto_module_imports_nothing_from_clang_or_parsing():
@@ -310,12 +294,6 @@ def _request():
                       files=None,
                       texts_by_rel=None,
                       cache_dir=None)
-
-
-# ---------------------------------------------------------------------------
-# Real-spawn smoke test (bundled libclang, skip-guarded like the other
-# clang tests) plus an in-child serve() happy path.
-# ---------------------------------------------------------------------------
 
 
 def _clang_available():

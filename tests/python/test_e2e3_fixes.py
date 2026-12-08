@@ -17,7 +17,6 @@ from ai_librarian.llm.transport import FakeLLM
 from ai_librarian.models import PackageRecord
 from ai_librarian.parsing.cpp_adapter import CppAdapter
 
-# --- fix 1: _local_modules contributes C++ anchors --------------------
 # C++ files must contribute directory and file-name anchors to the
 # gate's local-modules set, so quoted sibling includes ("core.h",
 # "detail/base.h") resolve INTERNAL instead of EXTERNAL (which would
@@ -161,7 +160,6 @@ def test_function_pointer_mixed_with_real_function():
   assert "real_function" in names
 
 
-# --- fix 3: template_declaration discovers inner definitions ----------
 # fmt/nlohmann-style headers are mostly template classes; before the
 # fix, 13/16 fmt headers were silently empty.
 
@@ -198,7 +196,6 @@ def test_namespaced_template_class_members_extracted():
   assert "detail::container_buffer.push_back" in names
 
 
-# --- fix 4: preproc containers are descended into ---------------------
 # Include guards wrap the entire body of real-world headers; a walker
 # that stopped at them extracted nothing.
 

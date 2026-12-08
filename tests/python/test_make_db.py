@@ -50,9 +50,6 @@ def _entries(root, path):
     return json.load(handle)
 
 
-# --------------------------------------------------------------- parser
-
-
 def test_flat_project(tmp_path):
   stream = b"""make: Entering directory '/pkg'
 cc -O2 -Iinclude -c main.c -o main.o
@@ -160,9 +157,6 @@ def test_runner_crash_is_soft(tmp_path):
   assert make_db.generate_make_db(str(tmp_path), runner=broken) is None
 
 
-# ------------------------------------------------------------------ run
-
-
 def test_timeout_maps_to_none(tmp_path):
   path = make_db.generate_make_db(str(tmp_path),
                                   runner=_fake_runner(None, None, "timeout after 1s"))
@@ -200,9 +194,6 @@ def test_env_hardening(tmp_path):
   # let the real-make integration test cover env behavior.
   make_db.generate_make_db(str(tmp_path), runner=run)
   assert seen == [["make", "-Bnkw", "-j1", "--print-directory"]]
-
-
-# ------------------------------------------------------------- dispatch
 
 
 def test_dispatch_via_generate_compile_db(tmp_path):
@@ -267,9 +258,6 @@ cc -Iinc -c main.c -o main.o
   assert any("-Iinc" in entry["arguments"] for entry in entries)
 
 
-# ------------------------------------------------- real make (skip-able)
-
-
 @pytest.mark.skipif(not _make_available(), reason="make not installed")
 def test_real_make_dry_run(tmp_path):
   _write(tmp_path, "main.c", "int main(void) { return 0; }\n")
@@ -316,9 +304,6 @@ def test_real_make_env_hardening(tmp_path, monkeypatch):
   assert path is not None
   entries = _entries(tmp_path, path)
   assert [entry["file"] for entry in entries] == ["main.c"]
-
-
-# ------------------------------------------- compiledb cross-validation
 
 
 @pytest.mark.skipif(not (_make_available() and _compiledb_available()),

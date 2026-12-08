@@ -39,7 +39,6 @@ class _CppHeaderData:
 
 
 class _CppScanMixin:
-  # -- module header --------------------------------------------------------
 
   def _collect_header(self, module_node, source, file_path, namespace=""):
     """Module-scope context + namespace-scope C++ constant symbols.
@@ -242,8 +241,6 @@ class _CppScanMixin:
     if len(preview) > 80:
       preview = preview[:77] + "..."
     return symbol, (name, preview)
-
-  # -- include extraction --------------------------------------------------
 
   def _extract_includes(self, module_node, source):
     """Split includes into system (angle) and local (quoted).

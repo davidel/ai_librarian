@@ -279,10 +279,6 @@ class _OneShotProcess:
     self._thread.join(timeout=timeout)
 
 
-# ---------------------------------------------------------------------------
-# Real-spawn smoke: one child serves two requests; spawn counted.
-# ---------------------------------------------------------------------------
-
 _SPAWN_COUNT = {"n": 0}
 _SPAWN_LOCK = threading.Lock()
 

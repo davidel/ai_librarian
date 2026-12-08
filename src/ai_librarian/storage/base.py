@@ -58,7 +58,6 @@ class IndexStore:
   #: frozenset of capability names this backend supports.
   CAPABILITIES = frozenset()
 
-  # ----------------------------------------------------------- KV core ---
   def get(self, kind, key):
     """Return the JSON blob stored under (kind, key), or None if absent."""
     raise NotImplementedError
@@ -80,7 +79,6 @@ class IndexStore:
     """Return the number of records stored under `kind`."""
     raise NotImplementedError
 
-  # ------------------------------------------------- completion markers --
   def set_completed(self, marker):
     """Record that the named pipeline stage/package is complete."""
     raise NotImplementedError
@@ -89,7 +87,6 @@ class IndexStore:
     """Return True if `marker` was previously recorded complete."""
     raise NotImplementedError
 
-  # ------------------------------------------------- optional features ---
   def search_text(self, query, limit=10):
     """Full-text search over indexed symbol text; returns up to `limit`
     hits. Raises `UnsupportedCapabilityError` if not supported."""

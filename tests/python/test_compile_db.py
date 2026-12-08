@@ -50,9 +50,6 @@ def _timeout_runner(argv, cwd, timeout_s):
   return None, b"timed out"
 
 
-# ---------------------------------------------------------------- filter
-
-
 def test_resolve_flags_keeps_semantic_flags():
   argv = [
       "clang++", "-std=c++20", "-DFOO=1", "-I/work/inc", "-c", "-o", "a.o", "-g", "-O2",
@@ -87,9 +84,6 @@ def test_resolve_flags_keeps_fno_and_target():
                                             "x86_64-linux-gnu", "-mavx2", "-nostdinc++")
 
 
-# ----------------------------------------------------------------- load
-
-
 def test_load_accepts_legacy_command_form(tmp_path):
   path = _db(tmp_path, [{
       "directory": str(tmp_path),
@@ -106,9 +100,6 @@ def test_load_rejects_malformed_and_empty(tmp_path):
   _write(tmp_path, "broken.json", "{not json")
   assert compile_db.load_compile_db(broken) is None
   assert compile_db.load_compile_db(os.path.join(tmp_path, "nope.json")) is None
-
-
-# ------------------------------------------------------------- grouping
 
 
 def _entries_for(root, specs):
@@ -196,9 +187,6 @@ def test_group_cap_merges_tail_into_largest(tmp_path):
   assert fallback == ("-DFLAG0=1",)
 
 
-# ----------------------------------------------------------- fingerprint
-
-
 def test_fingerprint_stable_and_sensitive(tmp_path):
   _write(tmp_path, "CMakeLists.txt", "add_library(a a.cpp)\n")
   first = compile_db.fingerprint_build_defs(str(tmp_path))
@@ -215,9 +203,6 @@ def test_fingerprint_none_without_build_defs(tmp_path):
 def test_fingerprint_skips_hidden_dirs(tmp_path):
   _write(tmp_path, ".compile-db-scratch/CMakeLists.txt", "junk")
   assert compile_db.fingerprint_build_defs(str(tmp_path)) is None
-
-
-# ------------------------------------------------------------ generation
 
 
 def test_generate_writes_db_to_package_root(tmp_path):
@@ -343,9 +328,6 @@ def test_generate_never_overwrites_existing_db_on_failure(tmp_path):
   assert open(existing, encoding="utf-8").read() == before
 
 
-# ------------------------------------------------------------ precedence
-
-
 def test_resolve_flag_source_discovery_first(tmp_path):
   path = _db(tmp_path, [{
       "directory": str(tmp_path),
@@ -412,9 +394,6 @@ def test_resolve_flag_source_unusable_db_falls_through(tmp_path):
       "file": "foreign.cpp",
   }])
   assert compile_db.resolve_flag_source(str(tmp_path), mode="auto") == (None, None)
-
-
-# ------------------------------------------------- degradation reporting
 
 
 def _record(reasons):

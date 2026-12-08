@@ -255,9 +255,6 @@ def test_git_clone_keys_via_environment():
   assert config.git_allow_file_targets is False
 
 
-# --------------------------------------------------------- [websearch] ----
-
-
 def test_websearch_defaults_are_keyless_and_usable():
   """Default chain = the two keyless backends; default config never errors."""
   config = load_config(environ={})

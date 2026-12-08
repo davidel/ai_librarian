@@ -23,8 +23,6 @@ from ai_librarian.parsing.clang_ng_backend import ClangUnavailable
 from ai_librarian.parsing.clang_session import ClangSession
 from ai_librarian.parsing.cpp_adapter import CppAdapter
 
-# --- session fixture --------------------------------------------------------
-
 
 @pytest.fixture(scope="module")
 def clang():
@@ -50,8 +48,6 @@ def _real_rescue(session):
 
   return _rescue
 
-
-# --- fixtures --------------------------------------------------------------
 
 # Mirrors the fmt pattern: the macro is DEFINED in one header
 # (`defs.h`, via backslash continuations, inside an include guard) and
@@ -92,8 +88,6 @@ WIDGET_END_NAMESPACE
 PLAIN_HEADER = 'class simple { void do_it(); };\n'
 
 SHIM_HEADER = '#include "simple.h"\n'
-
-# --- the macro-namespace rescue -------------------------------------------
 
 
 def test_macro_namespace_openers_rescue_with_correct_names(clang, tmp_path):
@@ -162,9 +156,6 @@ def test_resolve_backend_tags_route_without_extracting(clang, tmp_path):
   assert adapter.resolve_backend("simple.h", PLAIN_HEADER) == "tree_sitter"
 
 
-# --- shim / zero-code files -----------------------------------------------
-
-
 def test_pure_include_shim_stays_unrescued(tmp_path):
   """A no-code header yields zero symbols and that is correct."""
   root = str(tmp_path)
@@ -174,9 +165,6 @@ def test_pure_include_shim_stays_unrescued(tmp_path):
   result = CppAdapter(rescue_fn=_real_rescue(clang)).extract_file("shim.h", SHIM_HEADER)
   assert result.backend == "tree_sitter"
   assert result.symbols == []
-
-
-# --- direct backend contract ----------------------------------------------
 
 
 def _write_header(root, name, content):

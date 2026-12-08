@@ -227,8 +227,6 @@ class PythonAdapter(LanguageAdapter):
         ),
     )
 
-  # -- module header ------------------------------------------------------
-
   def _collect_header(self, root, source, file_path):
     """Module-scope context + top-level global symbols.
 
@@ -299,8 +297,6 @@ class PythonAdapter(LanguageAdapter):
         has_body=True,
     )
     return symbol, (name, preview)
-
-  # -- import extraction -------------------------------------------------
 
   def _extract_imports(self, module_node, source):
     """Collect import statements and the binding map for call attribution.
@@ -391,8 +387,6 @@ class PythonAdapter(LanguageAdapter):
           name_text = _node_text(child, source).strip()
           bindings.append(f"{name_text}={module_text}.{name_text}")
     return bindings
-
-  # -- symbol extraction ---------------------------------------------------
 
   def _extract_function(self,
                         node,

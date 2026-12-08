@@ -237,7 +237,6 @@ class SQLiteIndexStore(IndexStore):
         with self._conn:
           yield
 
-  # ----------------------------------------------------------- KV core ---
   def _require_kind(self, kind):
     if kind in _KV_KINDS:
       return f"kv_{kind}"
@@ -287,7 +286,6 @@ class SQLiteIndexStore(IndexStore):
       row = self._conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
     return row[0]
 
-  # ------------------------------------------------- completion markers --
   def set_completed(self, marker):
     """Record that the named pipeline stage/package is complete."""
     with self._write_scope():
@@ -303,7 +301,6 @@ class SQLiteIndexStore(IndexStore):
                                (f"completed:{marker}",)).fetchone()
     return row is not None
 
-  # ------------------------------------------------------- text search ---
   def _search_text(self, query, limit=10):
     """Full-text search over indexed symbol text (FTS5), returns up to `limit` hits."""
     tokens = re.sub(r"[^\w ]+", " ", query).split()
@@ -335,7 +332,6 @@ class SQLiteIndexStore(IndexStore):
       ).fetchall()
     return [{"symbol_id": r[0], "score": -r[1]} for r in rows]
 
-  # -------------------------------------------------------- transaction --
   def _transaction(self):
     return _ConnectionTransaction(self)
 

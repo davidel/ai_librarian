@@ -920,11 +920,6 @@ def test_cpp_unresolvable_lane_searches_cpp_language(store, clang, tmp_path):
   assert "cpp:<myfuncs/math_ops.hpp>" in verdicts
 
 
-# ---------------------------------------------------------------------------
-# Per-API websearch lane with a global TTL cache
-# (per-API websearch change, design section 11, git f3840de)
-# ---------------------------------------------------------------------------
-
 _SUMMARY_TEXT = "io_context represents the executor of asio"
 
 

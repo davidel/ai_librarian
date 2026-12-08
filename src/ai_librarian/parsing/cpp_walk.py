@@ -96,8 +96,6 @@ class _CppWalkMixin:
         return True
     return False
 
-  # -- symbol extraction ----------------------------------------------------
-
   def _walk(self, node, source, file_path, namespace, out):
     """Depth-first walk emitting ExtractedSymbols into ``out``.
 
