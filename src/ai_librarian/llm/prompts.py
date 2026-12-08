@@ -116,7 +116,7 @@ Documentation excerpt (fetched from the web for this API):
 
 Return STRICT raw JSON with exactly this field:
 {{
-  "summary": "concise description of what this API does, <= 200 characters"
+  "summary": "concise description of what this API does, <= {api_summary_budget} characters"
 }}
 """
 

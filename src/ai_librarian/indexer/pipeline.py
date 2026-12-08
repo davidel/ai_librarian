@@ -1231,7 +1231,8 @@ class IndexPipeline:
           prompt=prompts.EXTERNAL_API_SUMMARY_PROMPT.format(api_name=api_name,
                                                             root=root,
                                                             excerpt=excerpt or
-                                                            "(no docs found)"),
+                                                            "(no docs found)",
+                                                            api_summary_budget=200),
           validate=_validate_api_summary,
       )
     except GatewayError as error:
