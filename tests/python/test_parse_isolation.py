@@ -237,7 +237,7 @@ def test_pipeline_constructs_executor_for_clang_packages():
   params = inspect.signature(IndexPipeline.__init__).parameters
   assert "parse_idle_timeout_s" in params
   assert "parse_pool" in params
-  src = _read("ai_librarian/indexer/pipeline.py")
+  src = _read("ai_librarian/indexer/parse_stage.py")
   assert "ParseExecutor(" in src
   assert "ParseRequest(" in src
 
@@ -250,15 +250,16 @@ def test_pipeline_rescue_goes_through_the_parse_runner():
   from ai_librarian.indexer.pipeline import IndexPipeline
   params = inspect.signature(IndexPipeline.__init__).parameters
   assert "clang_session" in params
-  src = _read("ai_librarian/indexer/pipeline.py")
-  # The adapter is constructed with the pipeline's rescue hook.
-  assert "adapter_cls(rescue_fn=self._rescue_parse)" in src
-  # The rescue itself sends a ParseRequest through _run_parse.
-  assert "def _rescue_parse(" in src
-  assert "self._run_parse(request)" in src
+  src = _read("ai_librarian/indexer/parse_stage.py")
+  # The adapter is constructed with the stage's rescue hook.
+  assert "adapter_cls(rescue_fn=self.rescue_parse)" in src
+  # The rescue itself sends a ParseRequest through run_parse.
+  assert "def rescue_parse(" in src
+  assert "self.run_parse(request)" in src
   # No adapter anywhere receives a live session: the session object
   # only flows to the pipeline ctor and the system-include probe.
   assert "clang_session=self._clang_session" not in src
+  assert "clang_session=self._p._clang_session" not in src
 
 
 def _read(dotted):

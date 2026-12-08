@@ -1,0 +1,321 @@
+"""The parse stage: isolated parse execution for one package.
+
+Owns the clang-session wiring, the per-file rescue ladder, and the
+compile_commands.json flag resolution. The parent process never
+loads libclang; parses run in a freshly spawned child (see
+parsing/executor.py).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+
+from ai_librarian.indexer.errors import IndexingError
+from ai_librarian.indexer.sources import file_stamp, walk_source_files
+from ai_librarian.models import ModuleImports
+from ai_librarian.parsing import cpp_adapter
+from ai_librarian.parsing.base import ParseResult, get_adapter
+from ai_librarian.parsing.compile_db import (
+    DEFAULT_GENERATE_TIMEOUT_S,
+    DEFAULT_MAX_GROUPS,
+    build_flag_groups,
+    resolve_flag_source,
+)
+from ai_librarian.parsing.executor import ParseExecutor
+from ai_librarian.parsing.proto import ParseRequest
+
+_LOG = logging.getLogger(__name__)
+
+
+class ParseStage:
+  """Executes the parse stage against the live pipeline.
+
+  Args:
+    p: the IndexPipeline whose frozen wiring (store, gateway,
+      package, workspace, clang knobs, state) the stage reads and
+      whose RunState it fills.
+  """
+
+  def __init__(self, p):
+    self._p = p
+
+  def probed_system_include_dirs(self):
+    """Case-2 system dirs from the session's backend, or ``None``.
+
+    The probe (``<driver> -E -xc++ -v``) asks the toolchain itself for
+    its include search path; the result is memoized on the backend. No
+    session/backend, or no compiler driver on the host → ``None``: the
+    gate then falls back to the adapter's compiler-internal name set
+    (the documented degradation contract).
+    """
+    if self._p._clang_session is None:
+      return None
+    try:
+      dirs = self._p._clang_session.backend.system_include_dirs()
+    except Exception:
+      return None
+    return dirs or None
+
+  def record_flag_degradation(self, reason, detail):
+    """One compile-db → heuristic degradation (a tally event).
+
+    Appended to `compile_db_fallbacks` (surfaced via run stats) and
+    warned at point of occurrence, so the run log says *why* a
+    package got heuristic flags without flipping the exit code.
+    """
+    self._p._state.compile_db_fallbacks.append((reason, detail))
+    _LOG.warning("Compile-db fallback[%s] for %s: %s", reason,
+                 self._p._package.package_id, detail)
+
+  def flag_groups_for(self, package_root):
+    """Resolved flag_groups for one package, or ``None`` (heuristic).
+
+    Resolved once per run and cached. Every resolution failure —
+    missing tool, configure crash, unusable DB — is soft (the resolver
+    returns ``None``) and the heuristic wrapper flags stay in charge,
+    exactly as before this feature. The configured mode strings come
+    from `config.py` (`compile_commands`: "auto"/"off"/path).
+    """
+    if self._p._state.flag_source is not None:
+      return self._p._state.flag_groups
+    mode = self._p._compile_commands or "auto"
+    if mode == "off":
+      self._p._state.flag_source = "off"
+      return None
+    entries, source = resolve_flag_source(
+        package_root,
+        mode=mode,
+        on_degradation=self.record_flag_degradation,
+        timeout_s=(self._p._compile_db_timeout_s if self._p._compile_db_timeout_s
+                   is not None else DEFAULT_GENERATE_TIMEOUT_S),
+        max_groups=(self._p._compile_db_max_groups if self._p._compile_db_max_groups
+                    is not None else DEFAULT_MAX_GROUPS),
+        generate=None)
+    if entries is None:
+      self._p._state.flag_source = "heuristic"
+      _LOG.info("Compile-db unavailable for %s: heuristic flags", package_root)
+      return None
+    self._p._state.flag_source = source
+    self._p._state.flag_groups = build_flag_groups(
+        entries,
+        package_root,
+        max_groups=(self._p._compile_db_max_groups if self._p._compile_db_max_groups
+                    is not None else DEFAULT_MAX_GROUPS),
+        on_degradation=self.record_flag_degradation)
+    _LOG.info("Compile-db %s for %s", source, package_root)
+    return self._p._state.flag_groups
+
+  def session_parse(self):
+    """One isolated clang parse over the whole workspace; outcome|None.
+
+    The package parse runs in a freshly spawned child (see
+    parsing/executor.py): the parent never loads libclang. The injected
+    ``clang_session`` stays the clang-capability flag and the
+    system-include probe source; the actual parse is delegated. On
+    executor failure (crash/exception/hang) the run raises — C++ has no
+    structural fallback to degrade into.
+    """
+    package = self._p._package
+    if package.language != "cpp":
+      return None
+    cpp_files = [
+        rel for rel, full in walk_source_files(self._p._workspace)
+        if get_adapter(rel) is cpp_adapter.CppAdapter
+    ]
+    if not cpp_files:
+      return None
+    # _parse_stage hard-fails before this helper can run without a
+    # session; the guard keeps the helper total for direct callers.
+    if self._p._clang_session is None:
+      return None
+    workspace = os.path.realpath(self._p._workspace)
+    flag_groups = self.flag_groups_for(workspace)
+    request = ParseRequest(
+        package_root=workspace,
+        files=cpp_files,
+        texts_by_rel=None,
+        cache_dir=self._p._session_cache_dir,
+        flag_groups=flag_groups,
+        # DB flags parse under the cdb-v1 cache schema so a future
+        # flag-semantics bump invalidates only those caches (heuristic
+        # keys stay byte-identical, warm caches keep hitting).
+        flags_schema="cdb-v1" if flag_groups is not None else None,
+    )
+    try:
+      reply = ParseExecutor(idle_timeout_s=self._p._parse_idle_timeout_s).run(request)
+    except Exception as exc:
+      raise IndexingError(f"Parse executor failed for {self._p._package.package_id}: "
+                          f"{exc} — C++ indexing has no structural fallback to degrade "
+                          "into") from exc
+    if reply.failure is not None:
+      raise IndexingError(
+          f"Isolated parse failed for {self._p._package.package_id}: "
+          f"{reply.failure.reason} ({reply.failure.detail}) — C++ indexing "
+          "has no structural fallback to degrade into")
+    # The child's outcome is already the record the pipeline consumes
+    # (symbols, resolve_events, imports_by_file, tus_parsed); downstream
+    # stages are unchanged, and the per-file rescue ladder keeps
+    # existing untouched for clang-down environments.
+    return reply.outcome
+
+  def run_parse(self, request):
+    """Run one ParseRequest; pool when wired, else a one-shot child.
+
+    Both paths watch the same idle watchdog: a silent child dies at
+    ``parse_idle_timeout_s`` of no heartbeats regardless of which
+    runner owns it.
+    """
+    if self._p._parse_pool is not None:
+      return self._p._parse_pool.run(request)
+    return ParseExecutor(idle_timeout_s=self._p._parse_idle_timeout_s).run(request)
+
+  def rescue_parse(self, target, content, package_root=None):
+    """Single-file rescue through the spawned child; ParseResult|None.
+
+    Signature matches the adapters' ``rescue_fn`` hook (the adapter
+    resolves ``target`` to an absolute path; the child re-derives the
+    package-root-relative name via realpath, so either form works).
+    ``None`` (clang down, child crash/hang, or every parse fatal)
+    degrades to the structural result — the adapters' documented
+    fallback contract.
+
+    Symbols are filtered to the target file: the session walk
+    attributes each cursor by its defining ``location.file``, so the
+    outcome also carries the closure's headers — whereas the old
+    per-file wrapper parse over-attributed them to the rescue target.
+    Resolve events from a rescue parse are dropped: the package-level
+    session pass already produced the run's verdict evidence, and the
+    old per-file backend never fed the run's event ledger either.
+    """
+    real_root = os.path.realpath(package_root or os.path.dirname(target))
+    rel = os.path.relpath(target, real_root).replace(os.sep, "/")
+    flag_groups = self.flag_groups_for(real_root)
+    request = ParseRequest(package_root=real_root,
+                           files=[rel],
+                           texts_by_rel={rel: content},
+                           cache_dir=self._p._session_cache_dir,
+                           flag_groups=flag_groups,
+                           flags_schema="cdb-v1" if flag_groups is not None else None)
+    reply = self.run_parse(request)
+    if reply.failure is not None:
+      return None
+    outcome = reply.outcome
+    symbols = [s for s in outcome.symbols if s.relative_path == rel]
+    if not symbols:
+      return None
+    imports = outcome.imports_by_file.get(rel) or ()
+    return ParseResult(
+        symbols=symbols,
+        module_imports=ModuleImports.build(
+            imports={
+                "cpp_system": [r for r in imports if r.startswith("<")],
+                "cpp_local": [r[1:-1] for r in imports if not r.startswith("<")],
+            }),
+        module_header=None,
+        backend="libclang")
+
+  def run(self):
+    """Parse every dispatchable file; errors skip with a warning.
+
+    Stage 1 of the pipeline. Produces one ParseResult per source file
+    containing ExtractedSymbol records and ModuleImports.
+
+    C++ packages hard-require the clang session: without it the stage
+    raises (install the indexer extra) — attribution needs real
+    declaration evidence, and structural spelling-only parsing cannot
+    provide it. With it, the single covering pass replaces
+    O(files x closure) per-file parses; the per-file ladder stays as
+    the fallback for any file the session could not cover.
+
+    Parse flow per file:
+
+      source_bytes (open in binary) -> utf-8 decode (replace errors)
+      -> adapter_cls.parse(full, source_text) -> ParseResult
+        - symbols: ExtractedSymbol per definition (name, qualified_name,
+          kind, signature, parameters, line spans, ast_hash)
+        - module_imports: raw import/include strings from the file header
+        - module_header: comments/docstrings at top of file
+
+    Non-source files (manifests, docs) are skipped silently — they are
+    not parse targets.
+
+    Failure handling:
+      - Decode/read errors: logged, file skipped, continue
+      - Adapter exceptions: logged, file skipped, continue
+      - Session-derived imports keep bracket spellings (<...> for
+        system includes, "..." for local) so the gate can distinguish
+        them later
+      - Symbols are keyed by relative path (posix separators) so they
+        match the gate's import roots
+    """
+    if self._p._package.language == "cpp" and self._p._clang_session is None:
+      raise IndexingError(
+          "C++ indexing requires libclang-ng: "
+          "install the indexer extra (pip install 'ai-librarian[index]') "
+          f"— package {self._p._package.package_id} cannot be parsed")
+    results = {}
+    parsed = 0
+    parse_exceptions = {}
+    zero_symbol_files = {}
+    session = self.session_parse()
+    by_rel = {}
+    if session is not None:
+      for symbol in session.symbols:
+        by_rel.setdefault(symbol.relative_path, []).append(symbol)
+    for rel, full in walk_source_files(self._p._workspace):
+      adapter_cls = get_adapter(rel)
+      if adapter_cls is None:
+        continue  # non-source files (manifests, docs) are not errors
+      try:
+        with open(full, "rb") as handle:
+          source_bytes = handle.read()
+        source_text = source_bytes.decode("utf-8", errors="replace")
+        if session is not None and rel in by_rel:
+          # Session-derived imports keep the written bracket spellings;
+          # the adapter's cpp_local convention strips the quotes, so
+          # the gate sees identical raw strings either way.
+          raws = session.imports_by_file.get(rel, ())
+          result = ParseResult(
+              symbols=list(by_rel[rel]),
+              module_imports=ModuleImports.build(
+                  imports={
+                      "cpp_system": [r for r in raws if r.startswith("<")],
+                      "cpp_local": [r[1:-1] for r in raws if not r.startswith("<")],
+                  }),
+              module_header=None,
+              backend="clang-session")
+        else:
+          adapter = adapter_cls(rescue_fn=self.rescue_parse)
+          result = adapter.extract_file(rel,
+                                        source_text,
+                                        package_root=self._p._workspace)
+      except Exception as error:  # parse failure never kills the run
+        parse_exceptions[rel] = str(error)
+        _LOG.warning("Parse failed for %s: %s", rel, error)
+        continue
+      if not result.symbols and result.module_imports is not None:
+        # A parsed-but-empty result on a non-trivial file is how
+        # structural parse degradation surfaces (the whole file
+        # devolves into one error node); never silently zero-symbol.
+        empty_note = ("Parsed but produced no symbols (possible "
+                      "unparsable region); see parse_health")
+        zero_symbol_files[rel] = empty_note
+        _LOG.warning("Parse produced no symbols for %s: %s", rel, empty_note)
+      results[rel] = result
+      self._p._state.file_texts[rel] = source_text
+      self._p._store.set(
+          "filestamp", f"{self._p._package.package_id}:{rel}", {
+              **file_stamp(full),
+              "content_hash":
+                  "sha256:" + hashlib.sha256(source_bytes).hexdigest(),
+          })
+      parsed += 1
+    self._p._state.parse_errors = dict(parse_exceptions, **zero_symbol_files)
+    self._p._state.parse_exceptions = parse_exceptions
+    self._p._state.zero_symbol_files = zero_symbol_files
+    self._p._state.resolve_events = session.resolve_events if session else []
+    _LOG.info("Parsed %s files (%s session TUs)", parsed,
+              session.tus_parsed if session else "no")
+    return results

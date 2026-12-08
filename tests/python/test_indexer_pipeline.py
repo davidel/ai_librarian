@@ -14,17 +14,16 @@ import time
 import pytest
 
 from ai_librarian.config.loader import load_config
-from ai_librarian.indexer.pipeline import (
+from ai_librarian.indexer.errors import IndexingError, MissingDependenciesError
+from ai_librarian.indexer.import_gate import (
     IMPORT_EXTERNAL,
     IMPORT_EXTERNAL_UNRESOLVABLE,
     IMPORT_INTERNAL,
     IMPORT_KNOWN,
     ImportGate,
-    IndexingError,
-    IndexPipeline,
-    MissingDependenciesError,
-    module_context_block,
 )
+from ai_librarian.indexer.pipeline import IndexPipeline
+from ai_librarian.indexer.summarize import module_context_block
 from ai_librarian.indexer.usage import parse_bindings, qualified_api
 from ai_librarian.llm.gateway import GatewayError, LLMGateway
 from ai_librarian.llm.prompts import SUMMARY_PROMPT, summary_budgets
@@ -1293,7 +1292,7 @@ def test_cpp_session_parse_carries_flag_groups(store, clang, tmp_path, monkeypat
   # The pipeline resolves the DB once per run and passes the wire form
   # on the session ParseRequest; heuristic mode (resolver -> None) and
   # "off" both keep flag_groups=None (backward compatible).
-  import ai_librarian.indexer.pipeline as pipeline_module
+  import ai_librarian.indexer.parse_stage as parse_stage_module
   root = os.path.join(str(tmp_path), "ws")
   _write(root, "a.cpp", "int a_fn() { return 1; }\n")
   package = _package(package_id="local:fg", name="fg", language="cpp")
@@ -1302,7 +1301,7 @@ def test_cpp_session_parse_carries_flag_groups(store, clang, tmp_path, monkeypat
   _queue_summaries(transport, 4)
   captured = {}
 
-  real = pipeline_module.ParseExecutor
+  real = parse_stage_module.ParseExecutor
 
   class _CaptureExecutor(real):
 
@@ -1310,9 +1309,9 @@ def test_cpp_session_parse_carries_flag_groups(store, clang, tmp_path, monkeypat
       captured["request"] = request
       return super().run(request)
 
-  monkeypatch.setattr(pipeline_module, "ParseExecutor", _CaptureExecutor)
+  monkeypatch.setattr(parse_stage_module, "ParseExecutor", _CaptureExecutor)
   monkeypatch.setattr(
-      pipeline_module, "resolve_flag_source", lambda *args, **kwargs: ([{
+      parse_stage_module, "resolve_flag_source", lambda *args, **kwargs: ([{
           "directory": root,
           "arguments": ["clang++", "-DFROM_DB=1", "-c", "a.cpp"],
           "file": "a.cpp",

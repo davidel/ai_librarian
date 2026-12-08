@@ -1,0 +1,690 @@
+"""The summarize stage: LLM summaries, embeddings, repair loop.
+
+Stage 5 of the pipeline: builds work items from the symbol graph
+in topological order, prompts per item (flat or SCC cluster),
+validates LLM responses against the summary schema, persists
+member rows, and runs the deferred-ledger repair rounds.
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import logging
+
+from ai_librarian.indexer.errors import IndexingError
+from ai_librarian.indexer.persist import (
+    EmbeddingFailedError,
+    embedding_text,
+    persist_structural_member,
+    upsert_embedded,
+)
+from ai_librarian.llm import prompts
+from ai_librarian.llm.gateway import GatewayError
+from ai_librarian.models import (
+    SourceCoordinate,
+    SymbolMetadata,
+    content_digest,
+)
+from ai_librarian.parsing.registry import (
+    EcosystemClassification,
+    KnownEcosystemRegistry,
+)
+
+_LOG = logging.getLogger(__name__)
+
+
+def module_context_block(header, cap=15):
+  """The `Module context:` prompt block for one file's header.
+
+  Import/include lines, using-directives, alias bindings, and module
+  globals (name = value preview), each section capped at `cap` lines
+  with a "(+N more)" marker when truncated. Empty when the header is
+  None or carries nothing. The cap is the `max_context_lines` config
+  value; the globals shown here include ones promoted to searchable
+  "global" symbols.
+  """
+  if header is None:
+    return ""
+  lines = []
+  if header.import_lines:
+    for line in header.import_lines[:cap]:
+      lines.append(f"  {line}")
+    if len(header.import_lines) > cap:
+      lines.append(f"  (+{len(header.import_lines) - cap} more)")
+  if header.using_directives:
+    for directive in header.using_directives[:cap]:
+      lines.append(f"  {directive}")
+    if len(header.using_directives) > cap:
+      lines.append(f"  (+{len(header.using_directives) - cap} more)")
+  if header.bindings:
+    shown = ", ".join(header.bindings[:cap])
+    more = ("" if len(header.bindings) <= cap else
+            f" (+{len(header.bindings) - cap} more)")
+    lines.append(f"  Bindings: {shown}{more}")
+  if header.constants:
+    for name, preview in header.constants[:cap]:
+      lines.append(f"  {name} = {preview}")
+    if len(header.constants) > cap:
+      lines.append(f"  (+{len(header.constants) - cap} more)")
+  if not lines:
+    return ""
+  return "Module context:\n" + "\n".join(lines)
+
+
+# Minimal summary entry for structural-only metadata: items deferred
+# before (or without) an LLM response get empty-summary records that
+# the repair pass overwrites.
+_NO_SUMMARY_ENTRY = {
+    "summary": "",
+    "returns_desc": None,
+    "parameters_desc": {},
+}
+
+
+def returns_suffix(returns_desc):
+  """The pipeline-appended returns clause; shared with the validators
+  so the length cap applies to the exact stored composition."""
+
+  return f" Returns: {returns_desc}" if returns_desc else ""
+
+
+def flat_summary_validator(max_summary_chars=300):
+  """Validator factory for the single-symbol summary schema.
+
+  ``summary``/``returns_desc``/``keywords`` are required (the prompt
+  asks for them); ``parameters_desc`` may be omitted when the symbol
+  has no parameters. The summary cap mirrors the prompt's instruction
+  and `SymbolMetadata`'s construction check: feeding it back as a
+  validation problem drives the corrective-retry loop instead of
+  crashing at construction. LLM ``keywords`` are accepted but not
+  stored — `SymbolMetadata` carries no keywords field and parse-time
+  keywords (decorators, C++ specifiers) already feed the embedding
+  text.
+  """
+
+  def validate(raw):
+    if not isinstance(raw, dict):
+      return "the response must be a JSON object"
+    allowed = {"summary", "parameters_desc", "returns_desc", "keywords"}
+    unknown = set(raw) - allowed
+    if unknown:
+      return f"unknown fields: {sorted(unknown)}"
+    for field in ("summary", "returns_desc", "keywords"):
+      if field not in raw:
+        return f"missing field: {field}"
+    if not isinstance(raw["summary"], str) or not raw["summary"].strip():
+      return "summary must be a non-empty string"
+    if not isinstance(raw["returns_desc"], str):
+      return "returns_desc must be a string"
+    # The pipeline composes the stored blurb as
+    # "<summary> Returns: <returns_desc>"; the cap applies to the
+    # composed string, exactly what SymbolMetadata enforces.
+    composed = raw["summary"] + returns_suffix(raw.get("returns_desc") or "")
+    if len(composed) > max_summary_chars:
+      return (f"summary must be <= {max_summary_chars} characters"
+              f" (composed blurb would be {len(composed)})")
+    if (not isinstance(raw["keywords"], list) or
+        not all(isinstance(k, str) for k in raw["keywords"])):
+      return "keywords must be a list of strings"
+    params = raw.get("parameters_desc")
+    if params is not None and not isinstance(params, dict):
+      return "parameters_desc must be an object"
+    return None
+
+  return validate
+
+
+def cluster_summary_validator(members, max_summary_chars=300):
+  """Validator bound to a cluster's member ids (corrective retry loop)."""
+
+  def validate(raw):
+    if not isinstance(raw, dict) or set(raw) != {"symbols"}:
+      return ('the response must be a JSON object with exactly the key '
+              '"symbols"')
+    entries = raw["symbols"]
+    if not isinstance(entries, list):
+      return '"symbols" must be a list'
+    seen = set()
+    for entry in entries:
+      if not isinstance(entry, dict):
+        return "every entry must be a JSON object"
+      symbol_id = entry.get("symbol_id")
+      if symbol_id not in members:
+        return f"unknown symbol_id {symbol_id!r}; expected {sorted(members)}"
+      if symbol_id in seen:
+        return f"duplicate entry for {symbol_id!r}"
+      seen.add(symbol_id)
+      for field in ("summary", "returns_desc"):
+        if not isinstance(entry.get(field), str):
+          return f"{field} must be a string for {symbol_id!r}"
+      composed = entry["summary"] + returns_suffix(entry.get("returns_desc") or "")
+      if len(composed) > max_summary_chars:
+        return (f"summary must be <= {max_summary_chars} characters for"
+                f" {symbol_id!r} (composed blurb would be {len(composed)})")
+      params = entry.get("parameters_desc")
+      if params is not None and not isinstance(params, dict):
+        return f"parameters_desc must be an object for {symbol_id!r}"
+    missing = set(members) - seen
+    if missing:
+      return f"missing summaries for {sorted(missing)}"
+    return None
+
+  return validate
+
+
+class SummarizeStage:
+  """Executes the summarize stage against the live pipeline.
+
+  Args:
+    p: the IndexPipeline whose frozen wiring (store, gateway,
+      package, knobs) and RunState the stage reads and fills.
+  """
+
+  def __init__(self, p):
+    self._p = p
+
+  def run(self, parse_results, graph):
+    self._p._state.graph_symbols = graph.symbols
+    # Module-scope context per file (imports/bindings/using/globals)
+    # for the summary prompts and the summary freshness hash.
+    self._p._state.module_headers = {
+        rel: result.module_header
+        for rel, result in parse_results.items()
+        if result.module_header
+    }
+    levels = graph.topological_levels()
+    clusters = graph.sccs()
+    items = self.build_work_items(graph, levels, clusters)
+    self.probe_embedding_dimension()
+    self.rehydrate_deferred()
+    self._p._state.item_reverse_deps = self.build_reverse_deps(items, graph)
+    llm_calls = 0
+    skipped = 0
+    batched = {}
+    for item in items:
+      batched.setdefault(item["level"], []).append(item)
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=self._p._max_workers) as pool:
+      for level in sorted(batched):
+        futures = [
+            pool.submit(self.process_item, item, graph) for item in batched[level]
+        ]
+        for future in futures:
+          calls, fresh = future.result()
+          llm_calls += calls
+          skipped += fresh
+      # Repair rounds: retry deferred items until a round stops making
+      # progress. Repairing an item un-blocks its cascade consumers, so
+      # one healed item can unlock several; transient failures heal
+      # here, permanent ones stay deferred for the next run.
+      stuck = set()
+      for _round in range(self._p._deferred_retry_rounds):
+        pending = [
+            item for item in items if any(
+                member in self._p._deferred.members()
+                for member in item["members"]) and tuple(item["members"]) not in stuck
+        ]
+        if not pending:
+          break
+        # Circuit breaker (N-11): an item that fails again with the
+        # same last_error it already carried is deterministically
+        # failing — re-submitting it burns a chat round-trip every
+        # round (worse: an embed-deferred item whose chat succeeds
+        # counts as "progress" forever). Record it as stuck and skip it
+        # for the rest of this run; the next run retries it.
+        before = {
+            tuple(item["members"]): self._p._deferred.error_signature(item["members"])
+            for item in pending
+        }
+        progressed = 0
+        for level in sorted({item["level"] for item in pending}):
+          futures = [
+              pool.submit(self.process_item, item, graph)
+              for item in pending
+              if item["level"] == level
+          ]
+          for future in futures:
+            calls, _fresh = future.result()
+            llm_calls += calls
+            progressed += calls
+        for key, signature in before.items():
+          if signature is None:
+            continue  # healed this round
+          now = self._p._deferred.error_signature(list(key))
+          if now != signature:
+            continue  # the failure changed: keep retrying
+          if now[0].startswith("cascade:"):
+            continue  # stuck upstream is not the item's own defect
+          stuck.add(key)
+        if not progressed:
+          break
+    return {
+        "symbols": len(graph.symbols),
+        "llm_calls": llm_calls,
+        "skipped_fresh": skipped,
+        "deferred_symbols": self._p._deferred.count(),
+    }
+
+  def build_reverse_deps(self, items, graph):
+    """member id -> items consuming it (static edges + containment).
+
+    The cascade skip consults this map: when any dependency item is
+    deferred, the consumer is deferred too — summarizing it now would
+    bake "(no summary yet)" placeholders into its prompt and index.
+    """
+    reverse = {}
+    for item in items:
+      dep_ids = set(self.static_dependencies(item["members"], graph))
+      dep_ids.update(item.get("methods", ()))
+      for dep_id in dep_ids:
+        reverse.setdefault(dep_id, []).append(item)
+    return reverse
+
+  def rehydrate_deferred(self):
+    """Seed the pipeline's ledger from the previous run's side record."""
+    self._p._deferred.rehydrate()
+
+  def probe_embedding_dimension(self):
+    """One probe call pins the transport's vector dimension.
+
+    The store's vector table has a fixed width; a transport whose
+    output does not match the configured dimension would corrupt every
+    row, so the mismatch fails the run before any upsert.
+    """
+    expected = self._p._gateway.profile.embedding_dimension
+    probe = self._p._gateway.embed("ai-librarian:dimension-probe")
+    if len(probe) != expected:
+      raise IndexingError(
+          f"Embedding dimension mismatch: transport produced {len(probe)} "
+          f"dimensions but the profile expects {expected} — fix the "
+          "[llm.*.embedding] dimension or switch the model, then reindex")
+    return expected
+
+  def build_work_items(self, graph, levels, clusters):
+    """Ordered work items: cluster calls, then class calls.
+
+    A class inside a multi-symbol SCC is summarized by that cluster's
+    call and must not get its own item (no double-processing). Classes
+    outside clusters become class items forced *after* their methods'
+    level (containment ordering, not a graph edge).
+    """
+    class_ids = {
+        symbol_id for symbol_id, symbol in graph.symbols.items()
+        if symbol.kind in ("class", "struct")
+    }
+    items = []
+    covered = set()
+    for cluster in clusters:
+      members = list(cluster)
+      if all(member in class_ids for member in members):
+        continue  # pure-class clusters become class items below
+      covered.update(members)
+      items.append({
+          "kind": "cluster",
+          "members": members,
+          "level": min(levels[member] for member in members),
+      })
+    containment = {}
+    for method_id, class_id in graph.containment_pairs():
+      containment.setdefault(class_id, []).append(method_id)
+    for class_id in sorted(class_ids):
+      if class_id in covered:
+        continue
+      method_levels = [
+          levels[member] for member in containment.get(class_id, []) if member in levels
+      ]
+      level = (max(method_levels) + 1) if method_levels else 0
+      items.append({
+          "kind": "class",
+          "members": [class_id],
+          "level": level,
+          "methods": containment.get(class_id, []),
+      })
+    return items
+
+  def process_item(self, item, graph):
+    """Failure policy wrapper: defer on LLM errors, never crash.
+
+    A failed item's members land in the deferred ledger instead of
+    silently disappearing; the repair rounds and the next run retry
+    them, and consumer items cascade-defer until then.
+    """
+    try:
+      return self.process_item_inner(item, graph)
+    except EmbeddingFailedError as error:
+      # Chat succeeded, embed failed: the members already persisted
+      # structurally inside _upsert_member.
+      self._p._deferred.mark(item["members"], "embed", error)
+      _LOG.warning("Embedding failed for %s: %s", item["members"], error)
+      return (0, 0)
+    except GatewayError as error:
+      # Chat never produced a summary: persist the structural rows so
+      # the symbols stay text-searchable despite the deferral.
+      for member in item["members"]:
+        persist_structural_member(
+            self._p._store, sorted(self.static_dependencies([member], graph)),
+            self.build_member_metadata(member, _NO_SUMMARY_ENTRY, graph))
+      self._p._deferred.mark(item["members"], "llm", error)
+      _LOG.warning("Summarization failed for %s: %s", item["members"], error)
+      return (0, 0)
+    except Exception as error:  # last resort: the failure policy is
+      # defer, never crash — a single item must cost its members a
+      # repairable deferral, not the whole package run (observed live:
+      # a construction-time ValueError escaped here, failed the
+      # futures loop, and lost the in-memory deferred ledger).
+      for member in item["members"]:
+        persist_structural_member(
+            self._p._store, sorted(self.static_dependencies([member], graph)),
+            self.build_member_metadata(member, _NO_SUMMARY_ENTRY, graph))
+      self._p._deferred.mark(item["members"], "unexpected", error)
+      _LOG.warning("Unexpected failure for %s: %s", item["members"], error)
+      return (0, 0)
+
+  def process_item_inner(self, item, graph):
+    members = item["members"]
+    inputs = self.item_inputs(item, graph)
+    blocked = self._p._deferred.members()
+    dep_ids = set(self.static_dependencies(members, graph))
+    dep_ids.update(item.get("methods", ()))
+    for dep_id in sorted(dep_ids):
+      if dep_id not in blocked or dep_id in members:
+        continue  # intra-item edges cannot block; only foreign deps do
+      for member in members:
+        persist_structural_member(
+            self._p._store, sorted(self.static_dependencies([member], graph)),
+            self.build_member_metadata(member, _NO_SUMMARY_ENTRY, graph))
+      self._p._deferred.mark(members, f"cascade:{dep_id.lstrip(':')}",
+                             "upstream dependency deferred")
+      return (0, 0)
+    if self.item_is_fresh(members, inputs):
+      return (0, len(members))
+    # Embed-only repair: summaries are hash-fresh and the item sits in
+    # the ledger as embed-deferred — skip the chat round-trip and
+    # re-embed straight from the stored records.
+    marked = self._p._deferred.lookup(members)
+    if marked and marked["reason"] == "embed" and self.summary_is_fresh(
+        members, inputs):
+      for member in members:
+        stored = self._p._store.get("symbol", member) or {}
+        entry = {
+            "summary": stored.get("summary") or "",
+            "returns_desc": None,
+            "parameters_desc": stored.get("parameters_desc") or {},
+        }
+        self.upsert_member(member, entry, inputs, graph)
+      self._p._deferred.clear(members)
+      return (0, 0)
+    prompt = self.build_prompt(item, inputs)
+    if len(members) == 1:
+      member = members[0]
+      raw = self._p._gateway.chat_json(
+          prompt,
+          system=prompts.SUMMARY_SYSTEM,
+          validate=flat_summary_validator(self._p._max_summary_chars),
+      )
+      entry = {
+          "symbol_id": member,
+          "summary": raw["summary"],
+          "returns_desc": raw["returns_desc"],
+          "parameters_desc": raw.get("parameters_desc") or {},
+      }
+      self.upsert_member(member, entry, inputs, graph)
+      self._p._deferred.clear(members)
+      return (1, 0)
+    raw = self._p._gateway.chat_json(
+        prompt,
+        system=prompts.SUMMARY_CLUSTER_SYSTEM,
+        validate=cluster_summary_validator(members, self._p._max_summary_chars),
+    )
+    by_id = {entry["symbol_id"]: entry for entry in raw["symbols"]}
+    for member in members:
+      self.upsert_member(member, by_id[member], inputs, graph)
+    self._p._deferred.clear(members)
+    return (1, len(members))
+
+  def item_is_fresh(self, members, inputs):
+    # A deferred member is never fresh: its summary/vector must be
+    # repaired even though its structural record may already exist.
+    if any(member in self._p._deferred.members() for member in members):
+      return False
+    return self.summary_is_fresh(members, inputs)
+
+  def summary_is_fresh(self, members, inputs):
+    """Hash-based freshness of the *summaries* (vector not consulted)."""
+    for member in members:
+      stored = self._p._store.get("symbol", member)
+      record = self._p._store.get("symbol", f"index:{member}") or {}
+      if stored is None:
+        return False
+      if stored["coordinates"]["ast_hash"] != inputs["member_hashes"][member]:
+        return False
+      if record.get("summary_input_hash") != inputs["input_hash"]:
+        return False
+    return True
+
+  def item_inputs(self, item, graph):
+    """Everything the LLM sees and the freshness hash covers.
+
+    Context deps are the members' static callees plus, for class
+    items, the method summaries the class prompt is built from.
+    """
+    members = item["members"]
+    dep_ids = set(self.static_dependencies(members, graph))
+    dep_ids.update(item.get("methods", ()))
+    dep_context = [(dep_id, self.current_summary(dep_id)) for dep_id in sorted(dep_ids)]
+    parts = []
+    member_hashes = {}
+    for member in members:
+      symbol = graph.symbols[member]
+      member_hashes[member] = symbol.ast_hash
+      parts.append([member, symbol.ast_hash])
+    for dep_id, _summary in dep_context:
+      dep_symbol = graph.symbols.get(dep_id)
+      parts.append([dep_id, dep_symbol.ast_hash if dep_symbol else "?"])
+    # The module context (imports/using/globals) is part of the
+    # summary's prompt input: editing any of it must invalidate.
+    for member in members:
+      symbol = graph.symbols[member]
+      parts.append(["module_context", self.module_context_block(symbol.relative_path)])
+    parts.append(["context", [text for _id, text in dep_context]])
+    return {
+        "member_hashes": member_hashes,
+        "dep_context": dep_context,
+        "input_hash": content_digest(parts),
+    }
+
+  @staticmethod
+  def static_dependencies(members, graph):
+    """Static callees of the members via the memoized adjacency map.
+
+    O(members) per call: this sits on the summarize stage's hot path
+    (once per work item, in front of the freshness skip) — the old
+    per-item scan of all edges was O(items x edges), measured at ~46s
+    of pure-Python CPU on fmt and minutes on abseil.
+    """
+    adjacency = graph.adjacency()
+    deps = set()
+    for member in members:
+      deps.update(adjacency.get(member, ()))
+    return deps
+
+  def current_summary(self, symbol_id):
+    """This run's summary when available, else the stored one."""
+    fresh = self._p._state.summaries.get(symbol_id)
+    if fresh is not None:
+      return fresh
+    stored = self._p._store.get("symbol", symbol_id)
+    if stored is not None:
+      return stored.get("summary") or ""
+    return ""
+
+  def build_prompt(self, item, inputs):
+    dep_lines = "\n".join(f"- {dep_id}: {summary or '(no summary yet)'}"
+                          for dep_id, summary in inputs["dep_context"])
+    context = f"\n\nDependency summaries:\n{dep_lines or '(none)'}"
+    extra = self.web_context_for(item)
+    if extra:
+      context += extra
+    blocks = [self.symbol_source_block(member) for member in item["members"]]
+    summary_budget, returns_budget = prompts.summary_budgets(self._p._max_summary_chars)
+    if len(item["members"]) == 1:
+      member = item["members"][0]
+      symbol = self._p._state.graph_symbols[member]
+      return prompts.SUMMARY_PROMPT.format(
+          qualified_name=symbol.qualified_name,
+          signature=symbol.signature or "(none)",
+          source_context="\n\n".join(blocks) + context,
+          summary_budget=summary_budget,
+          returns_budget=returns_budget,
+      )
+    return prompts.SUMMARY_CLUSTER_PROMPT.format(
+        cluster_context="\n\n".join(blocks),
+        dependency_summaries=(dep_lines or "(none)") + extra,
+        summary_budget=summary_budget,
+        returns_budget=returns_budget,
+    )
+
+  def web_context_for(self, item):
+    """KNOWN usage + persisted websearch findings as prompt context.
+
+    Context lines appended to the dependency-summaries block:
+    1. KNOWN roots with a usage surface — the model should lean on its
+       prior knowledge (``uses pandas.read_csv``), never search.
+    2. Unresolvable roots with persisted findings, in either key
+       shape: a ``root|api`` key renders the per-API summary line
+       (``- {api} ({title}): {summary}``) only for symbols attributed
+       to that API by this run's usage surface (``api_symbols``), a
+       bare ``root`` key renders the root-level fallback digest
+       (title + excerpt). Not-found markers (empty title/summary/excerpt)
+       render nothing.
+    Empty when the item touches neither.
+    """
+    package = self._p._package
+    members = set(item["members"])
+    known_roots = sorted(
+        root for root in self._p._state.usage
+        if root not in self._p._state.websearch_lanes and
+        KnownEcosystemRegistry.classify(root) is EcosystemClassification.KNOWN and
+        members.intersection(self._p._state.usage[root]["symbols"]))
+    # Findings-key shapes split first so the lane decoder sees the
+    # root part, not the joined key. Per-API entries render only for
+    # symbols this run attributed to that API (usage[root]
+    # ["api_symbols"]); the not-found markers carry an empty summary
+    # and render nothing.
+    api_lines = []
+    root_lines = []
+    web_roots = []
+    for key, digest in sorted(self._p._state.websearch_findings.items()):
+      if "|" in key:
+        root, api_name = key.split("|", 1)
+        using = set(
+            self._p._state.usage.get(root, {}).get("api_symbols", {}).get(api_name, ()))
+        if not members.intersection(using):
+          continue
+        summary = digest.get("summary") or ""
+        if not summary:
+          continue  # not-found marker: nothing authoritative to show
+        api_lines.append(
+            f"- {api_name} ({digest.get('title') or 'no title'}): {summary}")
+        continue
+      root = key
+      if not (self._p._lane_language(root) != package.language or members.intersection(
+          self._p._state.usage.get(root, {}).get("symbols", ()))):
+        continue
+      web_roots.append(root)
+      fallback = "(fetch failed; treat as unknown)"
+      root_lines.append(f"- {root} ({digest.get('title') or 'no title'}): "
+                        f"{digest.get('excerpt') or fallback}")
+    lines = []
+    if known_roots:
+      api_lines_known = "\n".join(
+          f"- {root}: {', '.join(self._p._state.usage[root]['apis'][:8])}"
+          for root in known_roots)
+      lines.append("\n\nWell-known dependencies in use (rely on prior "
+                   f"knowledge of these):\n{api_lines_known}")
+    if api_lines:
+      lines.append("\n\nWeb research for unknown dependencies "
+                   "(APIs summarized from the web):\n" + "\n".join(api_lines))
+    if root_lines:
+      lines.append("\n\nWeb research for unknown dependencies "
+                   f"(from {', '.join(web_roots)}):\n" + "\n".join(root_lines))
+    return "".join(lines)
+
+  def module_context_block(self, relative_path):
+    header = (self._p._state.module_headers or {}).get(relative_path)
+    return module_context_block(header, self._p._max_context_lines)
+
+  def symbol_source_block(self, symbol_id):
+    symbol = self._p._state.graph_symbols[symbol_id]
+    text = self._p._state.file_texts.get(symbol.relative_path, "")
+    module_context = self.module_context_block(symbol.relative_path)
+    lines = text.splitlines()
+    chunk = "\n".join(lines[max(symbol.start_line - 1, 0):symbol.end_line])
+    header = ""
+    if symbol.parent_symbol_id:
+      parent = self._p._state.graph_symbols.get(symbol.parent_symbol_id)
+      if parent is not None:
+        ptext = self._p._state.file_texts.get(parent.relative_path, "")
+        header = "\n".join(ptext.splitlines()[max(parent.start_line -
+                                                  1, 0):parent.start_line + 2]) + "\n"
+    if module_context:
+      module_context += "\n"
+    return (f"{module_context}"
+            f"### {symbol_id} ({symbol.kind})\n"
+            f"signature: {symbol.signature or '(none)'}\n"
+            f"{header}{chunk}")
+
+  def upsert_member(self, member, entry, inputs, graph):
+    symbol = self._p._state.graph_symbols[member]
+    metadata = self.build_member_metadata(member, entry, graph)
+    try:
+      embedding = self._p._gateway.embed(embedding_text(metadata, symbol))
+    except GatewayError as error:
+      # Summary intact, vector missing: persist structurally (keeps the
+      # symbol text-searchable) and mark the item embed-deferred. The
+      # freshness marker lets the repair pass go embed-only.
+      persist_structural_member(self._p._store,
+                                sorted(self.static_dependencies([member], graph)),
+                                metadata)
+      self._p._store.set(
+          "symbol", f"index:{member}", {
+              "summary_input_hash": inputs["input_hash"],
+              "updated_at_version": self._p._package.version,
+          })
+      self._p._state.summaries[member] = metadata.summary
+      raise EmbeddingFailedError(str(error)) from error
+    upsert_embedded(self._p._store, member, metadata,
+                    sorted(self.static_dependencies([member], graph)), embedding)
+    self._p._store.set(
+        "symbol", f"index:{member}", {
+            "summary_input_hash": inputs["input_hash"],
+            "updated_at_version": self._p._package.version,
+        })
+    self._p._state.summaries[member] = metadata.summary
+
+  def build_member_metadata(self, member, entry, graph):
+    symbol = self._p._state.graph_symbols[member]
+    summary = entry["summary"] + returns_suffix(entry.get("returns_desc"))
+    package = self._p._package
+    coordinates = SourceCoordinate(
+        package_id=package.package_id,
+        version=package.version,
+        relative_path=symbol.relative_path,
+        start_line=symbol.start_line,
+        end_line=symbol.end_line,
+        ast_hash=symbol.ast_hash,
+    )
+    metadata = SymbolMetadata(
+        symbol_id=symbol.symbol_id,
+        package_id=package.package_id,
+        parent_symbol_id=symbol.parent_symbol_id,
+        kind=symbol.kind,
+        qualified_name=symbol.qualified_name,
+        signature=symbol.signature,
+        summary=summary,
+        parameters_desc=dict(entry.get("parameters_desc") or {}),
+        coordinates=coordinates,
+        decl_coordinates=symbol.decl_coordinates,
+        max_summary_chars=self._p._max_summary_chars,
+    )
+    return metadata

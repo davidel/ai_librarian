@@ -59,12 +59,10 @@ from ai_librarian import service
 from ai_librarian.config.defaults import QUERY_SEARCH_LIMIT
 from ai_librarian.config.loader import load_config
 from ai_librarian.config.overrides import overrides_from_specs
+from ai_librarian.indexer.errors import MissingDependenciesError
+from ai_librarian.indexer.import_gate import IMPORT_EXTERNAL
 from ai_librarian.indexer.install_spec import generate_install_spec
-from ai_librarian.indexer.pipeline import (
-    IMPORT_EXTERNAL,
-    IndexPipeline,
-    MissingDependenciesError,
-)
+from ai_librarian.indexer.pipeline import IndexPipeline
 from ai_librarian.indexer.source_loader import (
     SourceLoadError,
     cleanup_loaded_source,

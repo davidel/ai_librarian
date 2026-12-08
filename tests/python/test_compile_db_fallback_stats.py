@@ -159,7 +159,7 @@ def test_parse_request_flags_schema_wire_field():
 def test_run_tags_db_flag_request_with_schema(store, clang, tmp_path, monkeypatch):
   """Pipeline-level: a request whose flags came from the DB carries
   flags_schema="cdb-v1"; heuristic mode leaves it None."""
-  import ai_librarian.indexer.pipeline as pipeline_module
+  import ai_librarian.indexer.parse_stage as parse_stage_module
   root = os.path.join(str(tmp_path), "ws")
   _write(root, "a.cpp", "int a_fn() { return 1; }\n")
   package = _package("local:fgschema", "fgschema")
@@ -175,7 +175,7 @@ def test_run_tags_db_flag_request_with_schema(store, clang, tmp_path, monkeypatc
       captured["request"] = request
       return super().run(request)
 
-  monkeypatch.setattr(pipeline_module, "ParseExecutor", _CaptureExecutor)
+  monkeypatch.setattr(parse_stage_module, "ParseExecutor", _CaptureExecutor)
   _write(
       str(tmp_path), "compile_commands.json",
       json.dumps([{
@@ -196,7 +196,7 @@ def test_run_tags_db_flag_request_with_schema(store, clang, tmp_path, monkeypatc
 
 def test_run_heuristic_request_has_no_schema(store, clang, tmp_path, monkeypatch):
   """Heuristic mode (resolver → None): flags_schema stays None."""
-  import ai_librarian.indexer.pipeline as pipeline_module
+  import ai_librarian.indexer.parse_stage as parse_stage_module
   root = os.path.join(str(tmp_path), "ws")
   _write(root, "a.cpp", "int a_fn() { return 1; }\n")
   package = _package("local:fgnoschema", "fgnoschema")
@@ -212,7 +212,7 @@ def test_run_heuristic_request_has_no_schema(store, clang, tmp_path, monkeypatch
       captured["request"] = request
       return super().run(request)
 
-  monkeypatch.setattr(pipeline_module, "ParseExecutor", _CaptureExecutor)
+  monkeypatch.setattr(parse_stage_module, "ParseExecutor", _CaptureExecutor)
   IndexPipeline(store,
                 gateway,
                 package,
