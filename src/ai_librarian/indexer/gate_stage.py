@@ -65,10 +65,12 @@ class GateStage:
     )
     externals = []
     unresolvables = []
+    adapter_cls = adapter_for_language(package.language)
+    groups = adapter_cls.IMPORT_GROUPS if adapter_cls else ()
     for rel, result in sorted(parse_results.items()):
       imports = result.module_imports
-      for group in imports.imports:
-        for raw in imports.imports[group]:
+      for group in groups:
+        for raw in imports.imports.get(group, ()):
           language = package.language
           verdict = gate.classify(raw, language)
           if verdict[0] != IMPORT_EXTERNAL:
