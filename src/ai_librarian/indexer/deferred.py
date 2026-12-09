@@ -9,8 +9,6 @@ breaker. The ledger is mutated from worker threads; every map access
 is guard-method only — nothing outside this module touches the dict.
 """
 
-from __future__ import annotations
-
 import threading
 
 

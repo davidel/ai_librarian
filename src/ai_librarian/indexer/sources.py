@@ -6,8 +6,6 @@ artifact directory) so user-ignored directories and session
 bookkeeping never enter the index or the usage census.
 """
 
-from __future__ import annotations
-
 import os
 
 from ai_librarian.indexer.source_loader import gitignore_dirs, is_ignored_dir

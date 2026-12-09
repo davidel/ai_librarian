@@ -228,38 +228,95 @@ def test_executor_module_never_touches_clang():
   assert not any(name == "clang" or name.startswith("clang.") for name in imported)
 
 
-def test_pipeline_constructs_executor_for_clang_packages():
-  # Public surface only: IndexPipeline signature carries the knobs, and
-  # the parse stage module wires ParseExecutor + ParseRequest.
-  import inspect
+def test_cpp_package_without_clang_session_refuses_to_index(tmp_path):
+  """A C++ package needs real declaration evidence to be indexed.
 
+  Structural spelling-only parsing cannot provide it, so the pipeline
+  must refuse up front rather than silently degrade. Behavioural: the
+  public entry point raises, no internals inspected.
+  """
+  from ai_librarian.indexer.errors import IndexingError
   from ai_librarian.indexer.pipeline import IndexPipeline
-  params = inspect.signature(IndexPipeline.__init__).parameters
-  assert "parse_idle_timeout_s" in params
-  assert "parse_pool" in params
-  src = _read("ai_librarian/indexer/parse_stage.py")
-  assert "ParseExecutor(" in src
-  assert "ParseRequest(" in src
+  from ai_librarian.storage.sqlite_store import SQLiteIndexStore
+
+  root = tmp_path / "cpppkg"
+  root.mkdir()
+  (root / "mod.cpp").write_text("int f() { return 1; }\n", encoding="utf-8")
+  package = _package("local:cpppkg", "cpppkg", language="cpp")
+  with pytest.raises(IndexingError, match="requires libclang"):
+    IndexPipeline(SQLiteIndexStore(":memory:"), _gateway(), package, str(root)).run()
 
 
-def test_pipeline_rescue_goes_through_the_parse_runner():
-  """The per-file rescue hook is wired to the same runner as the
-  package session (executor or pool) — never a parent-side backend."""
-  import inspect
+def test_parse_stage_rescues_a_file_through_the_runner(tmp_path):
+  """The per-file rescue hook re-enters the same parse runner.
 
-  from ai_librarian.indexer.pipeline import IndexPipeline
-  params = inspect.signature(IndexPipeline.__init__).parameters
-  assert "clang_session" in params
-  src = _read("ai_librarian/indexer/parse_stage.py")
-  # The adapter is constructed with the stage's rescue hook.
-  assert "adapter_cls(rescue_fn=self.rescue_parse)" in src
-  # The rescue itself sends a ParseRequest through run_parse.
-  assert "def rescue_parse(" in src
-  assert "self.run_parse(request)" in src
-  # No adapter anywhere receives a live session: the session object
-  # only flows to the pipeline ctor and the system-include probe.
-  assert "clang_session=self._clang_session" not in src
-  assert "clang_session=self._p._clang_session" not in src
+  The adapter is handed ``rescue_parse`` and the rescue sends a real
+  ParseRequest through the runner, so a failed session parse still
+  yields symbols. Driven through the stage's public surface: the runner
+  is replaced with a recorder, and the result is what the stage returns.
+  """
+  from ai_librarian.indexer.parse_stage import ParseStage
+  from ai_librarian.parsing.base import get_adapter
+  from ai_librarian.parsing.proto import ParseOutcome, success
+
+  source = "int f() { return 1; }\n"
+  target = tmp_path / "mod.cpp"
+  target.write_text(source, encoding="utf-8")
+  seen = []
+
+  class _RecordingStage(ParseStage):
+
+    def run_parse(self, request):
+      seen.append(request)
+      adapter = get_adapter("mod.cpp")()
+      symbols = adapter.extract_file(request.files[0],
+                                     request.texts_by_rel[request.files[0]],
+                                     package_root=request.package_root).symbols
+      return success(
+          ParseOutcome(symbols=symbols,
+                       resolve_events=(),
+                       imports_by_file={request.files[0]: ()},
+                       parse_time_s=0.0,
+                       backend="libclang",
+                       tus_parsed=1,
+                       files_covered={request.files[0]}))
+
+  stage = _RecordingStage(_package("local:rescue", "rescue", language="cpp"),
+                          str(tmp_path),
+                          _NullStore(),
+                          clang_session=object())
+  result = stage.rescue_parse(str(target), source, package_root=str(tmp_path))
+  assert seen, "the rescue must go through the runner"
+  assert result is not None
+  assert [s.qualified_name for s in result.symbols] == ["f"]
+
+
+def _package(package_id, name, language="python", version="v1"):
+  from ai_librarian.models import PackageRecord
+  return PackageRecord(package_id=package_id,
+                       name=name,
+                       version=version,
+                       language=language,
+                       origin_type="local",
+                       root_folder_name=name)
+
+
+def _gateway():
+  """Minimal real gateway; the C++ refusal happens before any LLM call."""
+  from ai_librarian.config.loader import load_config
+  from ai_librarian.llm.gateway import LLMGateway
+  from ai_librarian.llm.transport import FakeLLM
+  config = load_config(environ={}, overrides={"llm": {"indexer_llm": {"model": "m1"}}})
+  profile = config.llm_profile("indexer_llm")
+  profile.embedding["dimension"] = FakeLLM.FAKE_DIM
+  return LLMGateway(profile, transports=[FakeLLM()])
+
+
+class _NullStore:
+  """Store stub: the rescue path only writes per-file stamps."""
+
+  def set(self, kind, key, blob):
+    pass
 
 
 def _read(dotted):

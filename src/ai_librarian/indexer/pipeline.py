@@ -79,19 +79,18 @@ from ai_librarian.indexer.import_gate import (
     resolve_external_source,
 )
 from ai_librarian.indexer.include_index import build_reverse_index
+from ai_librarian.indexer.lanes import (
+    lane_for_root,
+    lane_root,
+    websearch_policy,
+)
 from ai_librarian.indexer.parse_stage import ParseStage
 from ai_librarian.indexer.run_state import RunState
 from ai_librarian.indexer.sources import SESSION_CACHE_DIRNAME
 from ai_librarian.indexer.stats import build_run_stats
 from ai_librarian.indexer.summarize import SummarizeStage
 from ai_librarian.indexer.usage import aggregate_usage
-from ai_librarian.indexer.websearch import (
-    WebSearchStage,
-    lane_for_root,
-    lane_root,
-    local_modules,
-    websearch_policy,
-)
+from ai_librarian.indexer.websearch_stage import WebSearchStage
 from ai_librarian.models import disambiguate_overloads
 
 # Importing the adapter modules performs their `register_adapter`
@@ -172,6 +171,34 @@ class IndexPipeline:
         os.path.dirname(
             os.path.realpath(store.path)), SESSION_CACHE_DIRNAME) if getattr(
                 store, "path", None) not in (None, "", ":memory:") else None)
+    # Stages are constructed once, with their collaborators named
+    # explicitly: each constructor is the stage's whole contract, so a
+    # wiring mistake is a TypeError here instead of an AttributeError
+    # halfway through a run.
+    self._parse_stage = ParseStage(package,
+                                   workspace,
+                                   store,
+                                   clang_session=clang_session,
+                                   parse_pool=parse_pool,
+                                   session_cache_dir=self._session_cache_dir,
+                                   compile_commands=compile_commands,
+                                   compile_db_timeout_s=compile_db_timeout_s,
+                                   compile_db_max_groups=compile_db_max_groups,
+                                   parse_idle_timeout_s=parse_idle_timeout_s)
+    self._websearch_stage = WebSearchStage(package,
+                                           store,
+                                           gateway,
+                                           websearch_config=websearch_config,
+                                           web_searcher=web_searcher,
+                                           fetch_url_fn=fetch_url_fn)
+    self._summarize_stage = SummarizeStage(package,
+                                           store,
+                                           gateway,
+                                           self._deferred,
+                                           max_workers=max_workers,
+                                           deferred_retry_rounds=deferred_retry_rounds,
+                                           max_summary_chars=max_summary_chars,
+                                           max_context_lines=max_context_lines)
 
   def run(self):
     """Index the package; returns a stats dict for logging/tests.
@@ -242,31 +269,29 @@ class IndexPipeline:
     """
     # Fresh per-run state: tallies, findings, and caches reset here so
     # re-running a pipeline instance cannot inherit the last run's
-    # lanes/ledgers. Stage methods access this via the transitional
-    # self._* property bridges below until their modules move.
-    state = RunState(self._websearch_config)
-    self._state = state
-    # Stage 1: parse — the stage object is kept so the gate stage can
-    # consult the session's system-include probe (Case-2 dirs).
-    self._parse_stage_obj = ParseStage(self)
-    parse_results = self._parse_stage_obj.run()
+    # lanes/ledgers. It is a run local — never stored on self — and is
+    # handed to each stage explicitly.
+    state = RunState()
+    # Stage 1: parse. Fills the parse-owned state fields, including the
+    # system-include probe result the gate reads as a plain value.
+    parse_results = self._parse_stage.run(state)
     # Stage 2: import gate — classify every import root
-    gate = self._gate_stage(parse_results)
+    gate = self._gate_stage(parse_results, state)
     # Stage 3: websearch lane for unresolvable externals. The side
     # record seeds only bare-root fallback digests: per-API digests
     # live in the global TTL cache and are re-read there every run, so
     # an expired per-API record can never resurrect through the
     # per-package snapshot.
-    self._state.websearch_findings = {
+    state.websearch_findings = {
         key: digest for key, digest in (self._store.get(
             "symbol", f"pkg:{self._package.package_id}:websearch_findings") or {}
                                        ).items() if "|" not in key
     }
-    WebSearchStage(self).run()
+    self._websearch_stage.run(state)
     # Stage 4: build symbol graph (overloads disambiguated package-wide)
     graph = self._graph_stage(parse_results)
     # Stage 5: summarize symbols in topological order
-    stats = SummarizeStage(self).run(parse_results, graph)
+    stats = self._summarize_stage.run(state, parse_results, graph)
     # Stage 6: GC prune — remove stale symbols (source deleted/renamed)
     removed = self._gc_stage(graph)
     # Stage 7: persist bookkeeping
@@ -287,20 +312,20 @@ class IndexPipeline:
     self._deferred.persist()
     self._store.set_completed(
         f"package:{self._package.package_id}:{self._package.version}")
-    return build_run_stats(self._state, self._deferred, stats, removed, dep_tree_hash,
+    return build_run_stats(state, self._deferred, stats, removed, dep_tree_hash,
                            gate.mapping, self._package.package_id)
 
-  def _gate_stage(self, parse_results):
+  def _gate_stage(self, parse_results, state):
     indexed_names = []
     for record in self._store.scan("package"):
       name = record.get("root_folder_name") or ""
       if name:
         indexed_names.append(name)
     package = self._package
-    pkg_local_modules = local_modules(parse_results, package)
     gate = ImportGate(
         indexed_names,
-        system_include_dirs=self._parse_stage_obj.probed_system_include_dirs(),
+        system_include_dirs=state.system_include_dirs,
+        local_modules=ImportGate.local_view(parse_results, package),
     )
     externals = []
     unresolvables = []
@@ -315,7 +340,7 @@ class IndexPipeline:
           continue
         for group in adapter_cls.IMPORT_GROUPS:
           for raw in imports.imports.get(group, ()):
-            verdict = gate.classify(raw, language, pkg_local_modules)
+            verdict = gate.classify(raw, language)
             if verdict[0] != IMPORT_EXTERNAL:
               continue
             # File-relative import grammars (C++ quoted includes
@@ -385,26 +410,26 @@ class IndexPipeline:
         _lang, sep, raw = key.partition(":")
         if sep and verdict[0] in (IMPORT_EXTERNAL, IMPORT_EXTERNAL_UNRESOLVABLE):
           spelling_roots[raw] = lane_root(raw, package.language)
-    self._state.declared_roots_by_file = build_reverse_index(
-        self._state.resolve_events or (), spelling_roots)
-    declared_root_for_file = (self._state.declared_roots_by_file.get
-                              if self._state.declared_roots_by_file else None)
-    self._state.usage = aggregate_usage(parse_results, declared_root_for_file)
+    state.declared_roots_by_file = build_reverse_index(state.resolve_events or (),
+                                                       spelling_roots)
+    declared_root_for_file = (state.declared_roots_by_file.get
+                              if state.declared_roots_by_file else None)
+    state.usage = aggregate_usage(parse_results, declared_root_for_file)
     # Deliberately spelling-path-aware: an edge counts as declared when
     # it carries evidence; it counts as attributed when the declaration
     # resolved through the index AND the edge took the declaration path
     # (a package-internal declaration drops, not spelling-falls-back).
-    self._state.cpp_declared_edges = 0
-    self._state.cpp_attributed_calls = 0
+    state.cpp_declared_edges = 0
+    state.cpp_attributed_calls = 0
     for result in parse_results.values():
       for symbol in result.symbols:
         for edge in symbol.calls or ():
           if edge.declared_file is None:
             continue
-          self._state.cpp_declared_edges += 1
-          if declared_root_for_file is not None and (
-              self._state.declared_roots_by_file.get(edge.declared_file) is not None):
-            self._state.cpp_attributed_calls += 1
+          state.cpp_declared_edges += 1
+          if declared_root_for_file is not None and (state.declared_roots_by_file.get(
+              edge.declared_file) is not None):
+            state.cpp_attributed_calls += 1
     if unresolvables:
       policy = websearch_policy(self._websearch_config)
       if policy == "never":
@@ -421,7 +446,7 @@ class IndexPipeline:
       for _rel, raw in unresolvables:
         root = lane_root(raw, package.language)
         lanes[root] = lane_for_root(self._websearch_config, root)
-      self._state.websearch_lanes = lanes
+      state.websearch_lanes = lanes
     return gate
 
   def _graph_stage(self, parse_results):

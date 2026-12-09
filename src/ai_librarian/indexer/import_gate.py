@@ -9,11 +9,12 @@ The mapping is built once per run (never persisted — module docstring
 in pipeline.py explains why) and returned in the run stats.
 """
 
-from __future__ import annotations
-
 import os
 
-from ai_librarian.parsing.base import adapter_for_language
+from ai_librarian.parsing.base import (
+    adapter_for_language,
+    get_adapter,
+)
 from ai_librarian.parsing.registry import (
     EcosystemClassification,
     KnownEcosystemRegistry,
@@ -78,7 +79,7 @@ class ImportGate:
   docstring explains why) and returned in the run stats.
   """
 
-  def __init__(self, indexed_names, system_include_dirs=None):
+  def __init__(self, indexed_names, system_include_dirs=None, local_modules=None):
     self._index = {normalized_name(name): name for name in indexed_names}
     #: Case-2 directories of the three-case include rule: bracket
     #: includes whose target exists under one of these are SYSTEM
@@ -86,6 +87,11 @@ class ImportGate:
     #: pipeline passes the clang backend's probed toolchain search
     #: path; ``None`` degrades to the adapter's fallback contract.
     self._system_include_dirs = system_include_dirs
+    #: First rung of the ladder: names that exist inside the package
+    #: being indexed, so its own modules never classify EXTERNAL.
+    #: Run-scoped, so it arrives at construction with the other run
+    #: inputs instead of being threaded through every classify() call.
+    self._local_modules = local_modules or frozenset()
     self._adapter_for = {}
     self.mapping = {}
 
@@ -99,15 +105,39 @@ class ImportGate:
       self._adapter_for[language] = adapter
     return adapter
 
-  def classify(self, raw_import, language, local_modules):
+  @staticmethod
+  def local_view(parse_results, package):
+    """Names importable from inside the package being indexed.
+
+    Sibling files at the package root (``import mod_a``) and nested
+    packages (``import sub.thing``) are intra-package wiring; the gate
+    must never flag them EXTERNAL. Derived from the parse, so both
+    whole-package layouts (``pkg/mod.py`` with ``import pkg.mod``) and
+    flat root layouts (``mod.py`` with ``import mod``) resolve.
+    """
+    modules = set()
+    for rel in parse_results:
+      adapter_cls = get_adapter(rel)
+      if adapter_cls is None:
+        continue  # non-source extensions never contribute anchors
+      modules.update(adapter_cls.local_module_names(rel, package.name))
+    # The package's own root name is importable from within it (a
+    # sibling module may import ``<name>.other_module`` from a *flat*
+    # layout where the workspace root IS the package), in both its
+    # written and its normalized spelling.
+    modules.add(package.name)
+    modules.add(normalized_name(package.name))
+    return frozenset(modules)
+
+  def classify(self, raw_import, language):
     """Classify one raw import string; verdicts cached per run."""
     cache_key = f"{language}:{raw_import}"
     if cache_key not in self.mapping:
       adapter = self._adapter(language)
-      self.mapping[cache_key] = self._resolve(adapter, raw_import, local_modules)
+      self.mapping[cache_key] = self._resolve(adapter, raw_import)
     return self.mapping[cache_key]
 
-  def _resolve(self, adapter, raw_import, local_modules):
+  def _resolve(self, adapter, raw_import):
     """Shared ladder over adapter-declared root candidates.
 
     Data formats:
@@ -117,8 +147,6 @@ class ImportGate:
       * ``roots`` — list of candidate root strings extracted by the
         language adapter from ``raw_import``, e.g. ``["pandas"]``,
         ``["numpy"]``, ``["my_package"]``.
-      * ``local_modules`` — set of module names that exist inside the
-        package being indexed (e.g. ``{"core", "utils", "models"}``).
       * Return value — a ``(verdict, target)`` tuple where ``verdict``
         is one of ``IMPORT_INTERNAL``, ``IMPORT_KNOWN``,
         ``IMPORT_EXTERNAL``, ``IMPORT_EXTERNAL_UNRESOLVABLE`` and
@@ -131,7 +159,7 @@ class ImportGate:
       # headers (``<vector>``): KNOWN by definition.
       return (IMPORT_KNOWN, None)
     for root in roots:
-      verdict, target = self._match(adapter, root, local_modules, raw_import)
+      verdict, target = self._match(adapter, root, raw_import)
       if verdict != IMPORT_EXTERNAL:
         return verdict, target
     if adapter.is_builtin_import(raw_import, roots, self._system_include_dirs):
@@ -143,10 +171,10 @@ class ImportGate:
       return (IMPORT_KNOWN, None)
     return (IMPORT_EXTERNAL, raw_import)
 
-  def _match(self, adapter, root, local_modules, raw_import):
+  def _match(self, adapter, root, raw_import):
     """Ladder shared by all languages: local, indexed, registry."""
     normalized = adapter.normalize_root(root)
-    if root in local_modules or normalized in local_modules:
+    if root in self._local_modules or normalized in self._local_modules:
       return (IMPORT_INTERNAL, None)
     indexed = self._index.get(normalized)
     if indexed is not None:

@@ -1,106 +1,94 @@
 """Per-run mutable state for the indexing pipeline.
 
 One `RunState` instance is created by `IndexPipeline.run()` and handed
-explicitly to each stage. Nothing here outlives a run; the pipeline
-object itself stays safe to re-run (previously these fields lived on
-the pipeline, so a second `run()` silently inherited the previous
-run's tallies, findings, and caches).
+explicitly to each stage as a `run()` argument — never stored on a
+stage, so nothing here outlives a run and the pipeline object stays
+safe to re-run.
 
-Attribute groups (each documents the stage that owns it):
-  * parse stage — file_texts, module_headers, parse_errors,
-    resolve_events, flag_groups/flag_source/compile_db_fallbacks.
+Attribute groups (each documents the stage that fills it):
+  * parse stage — file_texts, module_headers, system_include_dirs,
+    parse_errors/exceptions, zero_symbol_files, resolve_events,
+    flag_groups/flag_source/compile_db_fallbacks.
   * gate stage — usage, declared_roots_by_file, cpp_declared_edges,
     cpp_attributed_calls, websearch_lanes.
-  * websearch stage — websearch_findings/lanes tallies, searches_this_run,
-    search_rate_limiter.
-  * summarize stage — summaries, graph_symbols, item-reverse-deps live on
-    the ledger and graph objects instead where ownership is tighter.
+  * websearch stage — websearch_findings, websearch_calls,
+    websearch_cache_hits/summaries/not_found/budget_skipped,
+    searches_this_run.
+  * summarize stage — graph_symbols, summaries, item_reverse_deps.
+
+Deliberately free of collaborator imports: a state bag must not depend
+on the LLM layer, so the websearch rate limiter is built by the stage
+that uses it, not here.
 """
-
-from __future__ import annotations
-
-from ai_librarian.llm.gateway import RateLimiter
 
 
 class RunState:
-  """All per-run mutable state; created fresh by every `run()` call.
+  """All per-run mutable state; created fresh by every `run()` call."""
 
-  Args:
-    websearch_config: resolved websearch policy dict, or None. Only
-      used to derive the optional rate limiter; the policy itself is
-      consulted by the websearch stage through the pipeline config.
-  """
-
-  def __init__(self, websearch_config=None):
+  def __init__(self):
     #: rel path -> source text (parse stage), consumed by summarize
     #: prompt blocks and embedding composition.
     self.file_texts = {}
     #: rel path -> ModuleImports header (parse stage); rendered into
     #: the "Module context:" block by module_context_block().
     self.module_headers = {}
+    #: Case-2 system include dirs probed from the clang session, or
+    #: None (parse stage). Published as a value so the gate reads it
+    #: without holding a live parse stage.
+    self.system_include_dirs = None
     #: rel path -> error string for files that failed to parse OR
     #: parsed to zero symbols (parse stage; run stats "parse_errors").
     self.parse_errors = {}
-    #: rel path -> str: files whose adapter.parse raised (actual
-    #: crashes; distinct from zero-symbol degradation). Run stats key
-    #: "parse_exceptions".
+    #: rel path -> exception text, i.e. parse_errors minus the
+    #: zero-symbol entries (parse stage; run stats).
     self.parse_exceptions = {}
-    #: rel path -> str: files that parsed but produced no symbols.
-    #: Run stats key "zero_symbol_files".
+    #: rel path -> error string for files that parsed but yielded no
+    #: symbols (parse stage; run stats).
     self.zero_symbol_files = {}
-    #: clang-session state: extracted resolution events (INTERNAL /
-    #: EXTERNAL rung evidence for the gate), filled by the parse stage.
+    #: Clang-session resolution events (inline / spell-root matched /
+    #: unresolved). The gate joins them with the C++ spelling roots.
     self.resolve_events = []
-    #: member id -> items consuming it as a dependency (cascade skip).
-    #: If a dependency item defers, all items in its reverse-dep list
-    #: are cascade-skipped with reason "cascade:<dep_member_id>".
-    self.item_reverse_deps = {}
-    #: symbol id -> the current summary string, the summarize stage's
-    #: intra-run cache consulted before every prompt build.
-    self.summaries = {}
-    #: symbol id -> SymbolRecord for the run's graph nodes (parse +
-    #: graph stage output; the summarize stage reads shapes from here).
-    self.graph_symbols = {}
-    #: compile_commands.json resolution, resolved once per run, lazily
-    #: on first C++ parse.
+    #: compile_commands.json flag groups per source root (parse stage),
+    #: None when the heuristic flag set is in force.
     self.flag_groups = None
+    #: Winning flag source: "discovered:…", "generated:…", "heuristic"
+    #: or "off" (parse stage; surfaced in run stats).
     self.flag_source = None
-    #: compile-db → heuristic degradations, one `(reason, detail)` pair
-    #: per contract ("every fallback records a tally event with the
-    #: reason"); surfaced in the run stats for the CLI's failure tally.
+    #: (reason, detail) pairs for compile-db -> heuristic degradations
+    #: (parse stage; surfaced in run stats).
     self.compile_db_fallbacks = []
-    #: raw import census per root (gate stage), feeding api-summary
-    #: context and the usage-driven prompt blocks.
+
+    # -- gate stage --------------------------------------------------
+    #: root -> {"symbols": set, "apis": [...], "api_symbols": {...}},
+    #: the static usage surface the websearch/summarize stages consume.
     self.usage = {}
-    # C++ declaration attribution (see the gate stage): lane root
-    # per absolute declared-file realpath; empty for Python runs.
-    self.declared_roots_by_file = {}
+    #: declared file -> reverse include index (C++ declaration attrib).
+    self.declared_roots_by_file = []
+    #: count of call edges carrying declaration evidence (run stats).
     self.cpp_declared_edges = 0
+    #: subset of the above whose declaration resolved through the index.
     self.cpp_attributed_calls = 0
-    #: per-unresolvable-root lane decision, filled by the gate stage.
+    #: lane root -> lane name for every unresolvable import root.
     self.websearch_lanes = {}
-    #: findings keys -> digest, seeded from the persisted side record
-    #: at run start and extended by the lane. Key shapes: a bare
-    #: ``root`` for zero-API root-level digests, ``f"{root}|{api}"``
-    #: for per-API digests (strings because the findings dict is
-    #: JSON-serialized into stats and the side record). Per-API entries
-    #: are re-read from the global TTL cache each run — only bare-root
-    #: fallback digests are seeded into this dict from the side record
-    #: (an expired per-API digest must not resurrect via the per-package
-    #: record).
+
+    # -- websearch lane ----------------------------------------------
+    #: findings key ("root" or "root|api") -> digest dict.
     self.websearch_findings = {}
-    #: run tally input: websearch calls issued by the lane.
-    self.websearch_calls = 0
-    #: run-wide search budget counter (see _ensure_search_budget).
+    #: searches issued this run (budget accounting).
     self.searches_this_run = 0
-    #: run tally counters for the per-API lane (additive in stats):
+    #: per-API cache hits, summaries produced, not-found markers, and
+    #: budget-skipped APIs (run stats).
+    self.websearch_calls = 0
     self.websearch_cache_hits = 0
     self.websearch_summaries = 0
     self.websearch_not_found = 0
     self.websearch_budget_skipped = 0
-    #: Optional websearch rate limiter (requests/minute) built from
-    #: config; None = unlimited (acquire() is then never called).
-    self.search_rate_limiter = None
-    if websearch_config is not None and websearch_config.get(
-        "requests_per_minute") is not None:
-      self.search_rate_limiter = RateLimiter(websearch_config["requests_per_minute"])
+
+    # -- summarize stage ---------------------------------------------
+    #: symbol id -> ExtractedSymbol for this run's graph.
+    self.graph_symbols = {}
+    #: symbol id -> summary produced this run (prompt context for
+    #: downstream items; the store holds the persisted copy).
+    self.summaries = {}
+    #: member id -> ids of items consuming it (cascade-defer lookup).
+    self.item_reverse_deps = {}

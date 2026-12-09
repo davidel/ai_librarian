@@ -434,26 +434,23 @@ def test_fresh_symbols_skipped_when_nothing_deferred(store, tmp_path):
 
 
 def test_import_gate_verdict_ladder():
-  gate = ImportGate(["requests_like"])
-  local = {"pkg"}
-  assert gate.classify("os.path", "python", local) == (IMPORT_KNOWN, None)
-  assert gate.classify("requests_like", "python",
-                       local) == (IMPORT_INTERNAL, "package:requests_like")
-  assert gate.classify("requests-like", "python",
-                       local) == (IMPORT_INTERNAL, "package:requests_like")
-  assert gate.classify("pkg.mod_a", "python", local) == (IMPORT_INTERNAL, None)
-  assert gate.classify("never_heard_of_it", "python",
-                       local) == (IMPORT_EXTERNAL, "never_heard_of_it")
+  gate = ImportGate(["requests_like"], local_modules={"pkg"})
+  assert gate.classify("os.path", "python") == (IMPORT_KNOWN, None)
+  assert gate.classify("requests_like",
+                       "python") == (IMPORT_INTERNAL, "package:requests_like")
+  assert gate.classify("requests-like",
+                       "python") == (IMPORT_INTERNAL, "package:requests_like")
+  assert gate.classify("pkg.mod_a", "python") == (IMPORT_INTERNAL, None)
+  assert gate.classify("never_heard_of_it",
+                       "python") == (IMPORT_EXTERNAL, "never_heard_of_it")
 
 
 def test_cpp_include_roots_and_language_headers():
-  gate = ImportGate([])
-  local = {"geom"}
-  assert gate.classify("<vector>", "cpp", local) == (IMPORT_KNOWN, None)
-  assert gate.classify("<eigen3/Eigen/Dense>", "cpp", local) == (IMPORT_KNOWN, None)
-  assert gate.classify('"geom/shape.hpp"', "cpp", local) == (IMPORT_INTERNAL, None)
-  assert gate.classify("<mystery/lib.h>", "cpp",
-                       local) == (IMPORT_EXTERNAL, "<mystery/lib.h>")
+  gate = ImportGate([], local_modules={"geom"})
+  assert gate.classify("<vector>", "cpp") == (IMPORT_KNOWN, None)
+  assert gate.classify("<eigen3/Eigen/Dense>", "cpp") == (IMPORT_KNOWN, None)
+  assert gate.classify('"geom/shape.hpp"', "cpp") == (IMPORT_INTERNAL, None)
+  assert gate.classify("<mystery/lib.h>", "cpp") == (IMPORT_EXTERNAL, "<mystery/lib.h>")
 
 
 def test_cpp_system_dirs_decide_the_verdict_by_existence(tmp_path):
@@ -466,20 +463,16 @@ def test_cpp_system_dirs_decide_the_verdict_by_existence(tmp_path):
   (sysroot / "sanitizer").mkdir(parents=True)
   (sysroot / "sanitizer" / "asan_interface.h").write_text("int x;\n")
   dirs = (str(tmp_path / "sysroot" / "usr" / "include"),)
-  gate = ImportGate([], system_include_dirs=dirs)
-  local = {"geom"}
-  assert gate.classify("<sanitizer/asan_interface.h>", "cpp",
-                       local) == (IMPORT_KNOWN, None)
-  assert gate.classify("<mystery/lib.h>", "cpp",
-                       local) == (IMPORT_EXTERNAL, "<mystery/lib.h>")
-  assert gate.classify("<linux/quiet.h>", "cpp",
-                       local) == (IMPORT_EXTERNAL, "<linux/quiet.h>")
+  gate = ImportGate([], system_include_dirs=dirs, local_modules={"geom"})
+  assert gate.classify("<sanitizer/asan_interface.h>", "cpp") == (IMPORT_KNOWN, None)
+  assert gate.classify("<mystery/lib.h>", "cpp") == (IMPORT_EXTERNAL, "<mystery/lib.h>")
+  assert gate.classify("<linux/quiet.h>", "cpp") == (IMPORT_EXTERNAL, "<linux/quiet.h>")
   # The zero-dirs probe (no toolchain on the host) degrades to the
   # compiler-internal name fallback, so the platform names honestly
   # become case 3 when nothing classifies them by existence.
-  bare = ImportGate([])
-  assert bare.classify("<sanitizer/asan_interface.h>", "cpp",
-                       local) == (IMPORT_EXTERNAL, "<sanitizer/asan_interface.h>")
+  bare = ImportGate([], local_modules={"geom"})
+  assert bare.classify("<sanitizer/asan_interface.h>",
+                       "cpp") == (IMPORT_EXTERNAL, "<sanitizer/asan_interface.h>")
 
 
 def test_cpp_local_anchors_win_before_system_dirs(tmp_path):
@@ -489,8 +482,8 @@ def test_cpp_local_anchors_win_before_system_dirs(tmp_path):
   # rung of the shared ladder).
   sysroot = tmp_path / "sysroot" / "usr" / "include"
   (sysroot / "geom").mkdir(parents=True)
-  gate = ImportGate([], system_include_dirs=(str(sysroot),))
-  assert gate.classify("<geom/shape.hpp>", "cpp", {"geom"}) == (IMPORT_INTERNAL, None)
+  gate = ImportGate([], system_include_dirs=(str(sysroot),), local_modules={"geom"})
+  assert gate.classify("<geom/shape.hpp>", "cpp") == (IMPORT_INTERNAL, None)
 
 
 def test_fail_fast_on_external_dependencies(store, tmp_path):
@@ -1264,6 +1257,42 @@ def test_websearch_root_fallback_for_evidence_free_roots(store, tmp_path):
   assert stats["websearch_calls"] == 1
   assert stats["websearch_summaries"] == 0
   assert store.get("symbol", "websearch:api:obscurepkg:obscurepkg.g") is None
+
+
+def test_root_fallback_lane_does_not_defer_symbols(store, tmp_path):
+  """A zero-API root's web digest must not break up the summarize stage.
+
+  Regression: both lane loops decode the lane key back to a language to
+  route the query template. That decoder was left behind on the old
+  pipeline object, so the root-fallback path raised on every item, the
+  failure policy swallowed it into an "unexpected" deferral, and the
+  digest silently never reached a prompt. The stage must not need the
+  pipeline at all, so the assertion is behavioural: the symbol gets
+  summarized instead of deferred.
+  """
+  root = os.path.join(str(tmp_path), "wsrootprompt")
+  # Imported but never called: the usage surface stays empty, so the
+  # root takes the zero-API fallback and the digest is keyed by the
+  # bare root (the shape that used to raise).
+  _write(root, "mod_a.py", "import obscurepkg\n\n\ndef unrelated():\n    return 42\n")
+  searcher = _RecordingSearcher()
+  transport = FakeLLM(model="m1")
+  _queue_summaries(transport, 2)
+  from ai_librarian.indexer.pipeline import IndexPipeline
+  stats = IndexPipeline(store,
+                        _gateway(transport),
+                        _package(package_id="local:wsrootprompt", name="wsrootprompt"),
+                        root,
+                        websearch_config=_ws_config(),
+                        web_searcher=searcher,
+                        fetch_url_fn=lambda url:
+                        "obscurepkg is a library for doing obscure things.").run()
+
+  findings = store.get("symbol", "pkg:local:wsrootprompt:websearch_findings")
+  assert "obscurepkg" in findings, "the root-level digest must be persisted"
+  deferred = store.get("symbol", "pkg:local:wsrootprompt:deferred") or {}
+  assert "::mod_a.unrelated" not in deferred, deferred
+  assert stats["deferred_symbols"] == 0, deferred
 
 
 def test_cpp_overloads_persist_with_distinct_ids(store, clang, tmp_path):
