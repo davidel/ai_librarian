@@ -1,0 +1,151 @@
+"""The import gate stage: classify imports, set websearch lanes, compute usage.
+
+Owns the import-classify loop formerly living in IndexPipeline._gate_stage.
+"""
+
+import logging
+
+from ai_librarian.indexer.errors import MissingDependenciesError
+from ai_librarian.indexer.import_gate import (
+    IMPORT_EXTERNAL,
+    IMPORT_EXTERNAL_UNRESOLVABLE,
+    IMPORT_INTERNAL,
+    ImportGate,
+    resolve_external_source,
+)
+from ai_librarian.indexer.include_index import build_reverse_index
+from ai_librarian.indexer.lanes import lane_for_root, lane_root, websearch_policy
+from ai_librarian.indexer.usage import aggregate_usage
+from ai_librarian.parsing.base import adapter_for_language
+
+_LOG = logging.getLogger(__name__)
+
+
+class GateStage:
+  """Classify every import root, persist verdicts, set websearch lanes.
+
+  Inputs: parse results + store-scanned indexed package names.
+  Outputs: an ImportGate (raw_import -> (verdict, target)) plus
+  run-state fields consumed by later stages:
+    declared_roots_by_file, usage, cpp_declared_edges,
+    cpp_attributed_calls, websearch_lanes.
+  """
+
+  def __init__(self, store, package, source_lookup_paths=(), websearch_config=None):
+    self._store = store
+    self._package = package
+    self._source_lookup_paths = list(source_lookup_paths or ())
+    self._websearch_config = websearch_config
+
+  def run(self, state, parse_results):
+    """Run the import gate stage.
+
+    Args:
+      state: RunState (mutated: declared_roots_by_file, usage,
+          cpp_declared_edges, cpp_attributed_calls, websearch_lanes).
+      parse_results: dict[str, ParseResult] keyed by relative path.
+
+    Returns:
+      ImportGate: the gate with its mapping populated.
+
+    Raises:
+      MissingDependenciesError: if resolvable externals exist, or
+          unresolvable externals exist with websearch policy=never.
+    """
+    package = self._package
+    indexed_names = []
+    for record in self._store.scan("package"):
+      name = record.get("root_folder_name") or ""
+      if name:
+        indexed_names.append(name)
+    gate = ImportGate(
+        indexed_names,
+        system_include_dirs=state.system_include_dirs,
+        local_modules=ImportGate.local_view(parse_results, package),
+    )
+    externals = []
+    unresolvables = []
+    for rel, result in sorted(parse_results.items()):
+      imports = result.module_imports
+      for group in imports.imports:
+        for raw in imports.imports[group]:
+          language = package.language
+          verdict = gate.classify(raw, language)
+          if verdict[0] != IMPORT_EXTERNAL:
+            continue
+          # File-relative rescue: a sibling module that parses in this
+          # run is intra-package wiring, not an external dependency.
+          adapter = adapter_for_language(language)
+          if adapter is not None:
+            resolved = adapter.resolve_file_relative(raw, rel)
+            if resolved is not None and resolved in parse_results:
+              gate.mapping[f"{language}:{raw}"] = (
+                  IMPORT_INTERNAL,
+                  None,
+              )
+              continue
+          # Probe configured lookup paths for the importable source.
+          roots = adapter.import_roots(raw) if adapter else (raw,)
+          if any(
+              resolve_external_source(root, self._source_lookup_paths) is None
+              for root in roots):
+            gate.mapping[f"{language}:{raw}"] = (
+                IMPORT_EXTERNAL_UNRESOLVABLE,
+                raw,
+            )
+            unresolvables.append((rel, raw))
+          else:
+            externals.append((rel, raw))
+    if externals or unresolvables:
+      # Verdicts are persisted even on the failure path: the CLI's
+      # auto-index reads them to discover which providers to index
+      # before retrying this package. EXTERNAL_UNRESOLVABLE entries are
+      # persisted too — the websearch lane reads them on the retry.
+      self._store.set("symbol", f"pkg:{package.package_id}:imports", {
+          raw: list(verdict) for raw, verdict in gate.mapping.items()
+      })
+    if externals:
+      raise MissingDependenciesError(
+          f"Unresolved external dependencies in {package.package_id}: "
+          f"{externals} — index the providing packages first or extend the "
+          "known-ecosystem registry")
+    # C++ attribution: usage surface computed after gate verdicts exist,
+    # because declaration evidence resolves through the reverse include
+    # index (declared file -> lane root of the spelling that pulled it
+    # in). Pure-Python runs compute the same surface as before (no
+    # declared files exist).
+    spelling_roots = {}
+    if package.language == "cpp":
+      for key, verdict in gate.mapping.items():
+        _lang, sep, raw = key.partition(":")
+        if sep and verdict[0] in (IMPORT_EXTERNAL, IMPORT_EXTERNAL_UNRESOLVABLE):
+          spelling_roots[raw] = lane_root(raw, package.language)
+    state.declared_roots_by_file = build_reverse_index(state.resolve_events or (),
+                                                       spelling_roots)
+    declared_root_for_file = (state.declared_roots_by_file.get
+                              if state.declared_roots_by_file else None)
+    state.usage = aggregate_usage(parse_results, declared_root_for_file)
+    state.cpp_declared_edges = 0
+    state.cpp_attributed_calls = 0
+    for result in parse_results.values():
+      for symbol in result.symbols:
+        for edge in symbol.calls or ():
+          if edge.declared_file is None:
+            continue
+          state.cpp_declared_edges += 1
+          if (declared_root_for_file is not None and
+              state.declared_roots_by_file.get(edge.declared_file) is not None):
+            state.cpp_attributed_calls += 1
+    if unresolvables:
+      policy = websearch_policy(self._websearch_config)
+      if policy == "never":
+        raise MissingDependenciesError(
+            f"Unresolvable external dependencies in {package.package_id} "
+            f"(no local source, websearch policy=never): {unresolvables} "
+            "— index the providing packages first")
+      lanes = {}
+      for _rel, raw in unresolvables:
+        root = lane_root(raw, package.language)
+        lanes[root] = lane_for_root(self._websearch_config, root)
+      state.websearch_lanes = lanes
+    return gate
