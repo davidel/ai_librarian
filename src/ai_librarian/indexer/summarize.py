@@ -1,6 +1,6 @@
 """The summarize stage: LLM summaries, embeddings, repair loop.
 
-Stage 5 of the pipeline: builds work items from the symbol graph
+Summarize stage of the pipeline: builds work items from the symbol graph
 in topological order, prompts per item (flat or SCC cluster),
 validates LLM responses against the summary schema, persists
 member rows, and runs the deferred-ledger repair rounds.
@@ -171,8 +171,41 @@ def cluster_summary_validator(members, max_summary_chars=300):
   return validate
 
 
+class _SummarizeContext:
+  """Summarize-private working state for one stage run.
+
+  Created inside `SummarizeStage.run()` and shared by reference with
+  worker threads, preserving the current shared-dict behavior.
+  External run views (file texts, usage, lanes, findings) are passed
+  in explicitly and are not owned here.
+  """
+
+  def __init__(self, graph, parse_results, file_texts, usage, websearch_lanes,
+               websearch_findings):
+    #: symbol id -> ExtractedSymbol, taken from the graph itself.
+    self.graph_symbols = graph.symbols
+    #: rel path -> module header, derived from this run's parse
+    #: results for prompt context and the freshness hash.
+    self.module_headers = {
+        rel: result.module_header
+        for rel, result in parse_results.items()
+        if result.module_header
+    }
+    #: symbol id -> summary produced this run (prompt context for
+    #: downstream items; the store holds the persisted copy).
+    self.summaries = {}
+    #: member id -> ids of items consuming it (cascade-defer lookup);
+    #: filled by `_build_reverse_deps` once work items exist.
+    self.item_reverse_deps = {}
+    #: External views supplied by the pipeline (not owned here).
+    self.file_texts = file_texts
+    self.usage = usage
+    self.websearch_lanes = websearch_lanes
+    self.websearch_findings = websearch_findings
+
+
 class SummarizeStage:
-  """Summarize every work item in dependency order (stage 5).
+  """Summarize every work item in dependency order (summarize stage).
 
   Owns the work-item ordering, the freshness hashing, the prompt
   construction and the in-run deferred repair rounds. Symbols are
@@ -208,21 +241,19 @@ class SummarizeStage:
     self._max_summary_chars = int(max_summary_chars)
     self._max_context_lines = max(1, int(max_context_lines))
 
-  def run(self, state, parse_results, graph):
-    state.graph_symbols = graph.symbols
+  def run(self, parse_results, graph, file_texts, usage, websearch_lanes,
+          websearch_findings):
     # Module-scope context per file (imports/bindings/using/globals)
-    # for the summary prompts and the summary freshness hash.
-    state.module_headers = {
-        rel: result.module_header
-        for rel, result in parse_results.items()
-        if result.module_header
-    }
+    # for the summary prompts and the summary freshness hash lives in
+    # the stage-private context, shared by reference with workers.
+    state = _SummarizeContext(graph, parse_results, file_texts, usage, websearch_lanes,
+                              websearch_findings)
     levels = graph.topological_levels()
     clusters = graph.sccs()
-    items = self.build_work_items(graph, levels, clusters)
-    self.probe_embedding_dimension()
-    self.rehydrate_deferred()
-    state.item_reverse_deps = self.build_reverse_deps(items, graph)
+    items = self._build_work_items(graph, levels, clusters)
+    self._probe_embedding_dimension()
+    self._rehydrate_deferred()
+    state.item_reverse_deps = self._build_reverse_deps(items, graph)
     llm_calls = 0
     skipped = 0
     batched = {}
@@ -231,7 +262,7 @@ class SummarizeStage:
     with concurrent.futures.ThreadPoolExecutor(max_workers=self._max_workers) as pool:
       for level in sorted(batched):
         futures = [
-            pool.submit(self.process_item, item, graph, state)
+            pool.submit(self._process_item, item, graph, state)
             for item in batched[level]
         ]
         for future in futures:
@@ -264,7 +295,7 @@ class SummarizeStage:
         progressed = 0
         for level in sorted({item["level"] for item in pending}):
           futures = [
-              pool.submit(self.process_item, item, graph, state)
+              pool.submit(self._process_item, item, graph, state)
               for item in pending
               if item["level"] == level
           ]
@@ -290,7 +321,7 @@ class SummarizeStage:
         "deferred_symbols": self._deferred.count(),
     }
 
-  def build_reverse_deps(self, items, graph):
+  def _build_reverse_deps(self, items, graph):
     """member id -> items consuming it (static edges + containment).
 
     The cascade skip consults this map: when any dependency item is
@@ -299,17 +330,17 @@ class SummarizeStage:
     """
     reverse = {}
     for item in items:
-      dep_ids = set(self.static_dependencies(item["members"], graph))
+      dep_ids = set(self._static_dependencies(item["members"], graph))
       dep_ids.update(item.get("methods", ()))
       for dep_id in dep_ids:
         reverse.setdefault(dep_id, []).append(item)
     return reverse
 
-  def rehydrate_deferred(self):
+  def _rehydrate_deferred(self):
     """Seed the pipeline's ledger from the previous run's side record."""
     self._deferred.rehydrate()
 
-  def probe_embedding_dimension(self):
+  def _probe_embedding_dimension(self):
     """One probe call pins the transport's vector dimension.
 
     The store's vector table has a fixed width; a transport whose
@@ -325,7 +356,7 @@ class SummarizeStage:
           "[llm.*.embedding] dimension or switch the model, then reindex")
     return expected
 
-  def build_work_items(self, graph, levels, clusters):
+  def _build_work_items(self, graph, levels, clusters):
     """Ordered work items: cluster calls, then class calls.
 
     A class inside a multi-symbol SCC is summarized by that cluster's
@@ -367,7 +398,7 @@ class SummarizeStage:
       })
     return items
 
-  def process_item(self, item, graph, state):
+  def _process_item(self, item, graph, state):
     """Failure policy wrapper: defer on LLM errors, never crash.
 
     A failed item's members land in the deferred ledger instead of
@@ -375,7 +406,7 @@ class SummarizeStage:
     them, and consumer items cascade-defer until then.
     """
     try:
-      return self.process_item_inner(item, graph, state)
+      return self._process_item_inner(item, graph, state)
     except EmbeddingFailedError as error:
       # Chat succeeded, embed failed: the members already persisted
       # structurally inside _upsert_member.
@@ -387,8 +418,8 @@ class SummarizeStage:
       # the symbols stay text-searchable despite the deferral.
       for member in item["members"]:
         persist_structural_member(
-            self._store, sorted(self.static_dependencies([member], graph)),
-            self.build_member_metadata(member, _NO_SUMMARY_ENTRY, graph, state))
+            self._store, sorted(self._static_dependencies([member], graph)),
+            self._build_member_metadata(member, _NO_SUMMARY_ENTRY, graph, state))
       self._deferred.mark(item["members"], "llm", error)
       _LOG.warning("Summarization failed for %s: %s", item["members"], error)
       return (0, 0)
@@ -399,35 +430,35 @@ class SummarizeStage:
       # futures loop, and lost the in-memory deferred ledger).
       for member in item["members"]:
         persist_structural_member(
-            self._store, sorted(self.static_dependencies([member], graph)),
-            self.build_member_metadata(member, _NO_SUMMARY_ENTRY, graph, state))
+            self._store, sorted(self._static_dependencies([member], graph)),
+            self._build_member_metadata(member, _NO_SUMMARY_ENTRY, graph, state))
       self._deferred.mark(item["members"], "unexpected", error)
       _LOG.warning("Unexpected failure for %s: %s", item["members"], error)
       return (0, 0)
 
-  def process_item_inner(self, item, graph, state):
+  def _process_item_inner(self, item, graph, state):
     members = item["members"]
-    inputs = self.item_inputs(item, graph, state)
+    inputs = self._item_inputs(item, graph, state)
     blocked = self._deferred.members()
-    dep_ids = set(self.static_dependencies(members, graph))
+    dep_ids = set(self._static_dependencies(members, graph))
     dep_ids.update(item.get("methods", ()))
     for dep_id in sorted(dep_ids):
       if dep_id not in blocked or dep_id in members:
         continue  # intra-item edges cannot block; only foreign deps do
       for member in members:
         persist_structural_member(
-            self._store, sorted(self.static_dependencies([member], graph)),
-            self.build_member_metadata(member, _NO_SUMMARY_ENTRY, graph, state))
+            self._store, sorted(self._static_dependencies([member], graph)),
+            self._build_member_metadata(member, _NO_SUMMARY_ENTRY, graph, state))
       self._deferred.mark(members, f"cascade:{dep_id.lstrip(':')}",
                           "upstream dependency deferred")
       return (0, 0)
-    if self.item_is_fresh(members, inputs):
+    if self._item_is_fresh(members, inputs):
       return (0, len(members))
     # Embed-only repair: summaries are hash-fresh and the item sits in
     # the ledger as embed-deferred — skip the chat round-trip and
     # re-embed straight from the stored records.
     marked = self._deferred.lookup(members)
-    if marked and marked["reason"] == "embed" and self.summary_is_fresh(
+    if marked and marked["reason"] == "embed" and self._summary_is_fresh(
         members, inputs):
       for member in members:
         stored = self._store.get("symbol", member) or {}
@@ -436,10 +467,10 @@ class SummarizeStage:
             "returns_desc": None,
             "parameters_desc": stored.get("parameters_desc") or {},
         }
-        self.upsert_member(member, entry, inputs, graph, state)
+        self._upsert_member(member, entry, inputs, graph, state)
       self._deferred.clear(members)
       return (0, 0)
-    prompt = self.build_prompt(item, inputs, state)
+    prompt = self._build_prompt(item, inputs, state)
     if len(members) == 1:
       member = members[0]
       raw = self._gateway.chat_json(
@@ -453,7 +484,7 @@ class SummarizeStage:
           "returns_desc": raw["returns_desc"],
           "parameters_desc": raw.get("parameters_desc") or {},
       }
-      self.upsert_member(member, entry, inputs, graph, state)
+      self._upsert_member(member, entry, inputs, graph, state)
       self._deferred.clear(members)
       return (1, 0)
     raw = self._gateway.chat_json(
@@ -463,18 +494,18 @@ class SummarizeStage:
     )
     by_id = {entry["symbol_id"]: entry for entry in raw["symbols"]}
     for member in members:
-      self.upsert_member(member, by_id[member], inputs, graph, state)
+      self._upsert_member(member, by_id[member], inputs, graph, state)
     self._deferred.clear(members)
     return (1, len(members))
 
-  def item_is_fresh(self, members, inputs):
+  def _item_is_fresh(self, members, inputs):
     # A deferred member is never fresh: its summary/vector must be
     # repaired even though its structural record may already exist.
     if any(member in self._deferred.members() for member in members):
       return False
-    return self.summary_is_fresh(members, inputs)
+    return self._summary_is_fresh(members, inputs)
 
-  def summary_is_fresh(self, members, inputs):
+  def _summary_is_fresh(self, members, inputs):
     """Hash-based freshness of the *summaries* (vector not consulted)."""
     for member in members:
       stored = self._store.get("symbol", member)
@@ -487,17 +518,17 @@ class SummarizeStage:
         return False
     return True
 
-  def item_inputs(self, item, graph, state):
+  def _item_inputs(self, item, graph, state):
     """Everything the LLM sees and the freshness hash covers.
 
     Context deps are the members' static callees plus, for class
     items, the method summaries the class prompt is built from.
     """
     members = item["members"]
-    dep_ids = set(self.static_dependencies(members, graph))
+    dep_ids = set(self._static_dependencies(members, graph))
     dep_ids.update(item.get("methods", ()))
     dep_context = [
-        (dep_id, self.current_summary(dep_id, state)) for dep_id in sorted(dep_ids)
+        (dep_id, self._current_summary(dep_id, state)) for dep_id in sorted(dep_ids)
     ]
     parts = []
     member_hashes = {}
@@ -514,7 +545,7 @@ class SummarizeStage:
       symbol = graph.symbols[member]
       parts.append(
           ["module_context",
-           self.module_context_block(symbol.relative_path, state)])
+           self._module_context_block(symbol.relative_path, state)])
     parts.append(["context", [text for _id, text in dep_context]])
     return {
         "member_hashes": member_hashes,
@@ -523,7 +554,7 @@ class SummarizeStage:
     }
 
   @staticmethod
-  def static_dependencies(members, graph):
+  def _static_dependencies(members, graph):
     """Static callees of the members via the memoized adjacency map.
 
     O(members) per call: this sits on the summarize stage's hot path
@@ -537,7 +568,7 @@ class SummarizeStage:
       deps.update(adjacency.get(member, ()))
     return deps
 
-  def current_summary(self, symbol_id, state):
+  def _current_summary(self, symbol_id, state):
     """This run's summary when available, else the stored one."""
     fresh = state.summaries.get(symbol_id)
     if fresh is not None:
@@ -547,14 +578,14 @@ class SummarizeStage:
       return stored.get("summary") or ""
     return ""
 
-  def build_prompt(self, item, inputs, state):
+  def _build_prompt(self, item, inputs, state):
     dep_lines = "\n".join(f"- {dep_id}: {summary or '(no summary yet)'}"
                           for dep_id, summary in inputs["dep_context"])
     context = f"\n\nDependency summaries:\n{dep_lines or '(none)'}"
-    extra = self.web_context_for(item, state)
+    extra = self._web_context_for(item, state)
     if extra:
       context += extra
-    blocks = [self.symbol_source_block(member, state) for member in item["members"]]
+    blocks = [self._symbol_source_block(member, state) for member in item["members"]]
     summary_budget, returns_budget = prompts.summary_budgets(self._max_summary_chars)
     if len(item["members"]) == 1:
       member = item["members"][0]
@@ -573,7 +604,7 @@ class SummarizeStage:
         returns_budget=returns_budget,
     )
 
-  def web_context_for(self, item, state):
+  def _web_context_for(self, item, state):
     """KNOWN usage + persisted websearch findings as prompt context.
 
     Context lines appended to the dependency-summaries block:
@@ -637,14 +668,14 @@ class SummarizeStage:
                    f"(from {', '.join(web_roots)}):\n" + "\n".join(root_lines))
     return "".join(lines)
 
-  def module_context_block(self, relative_path, state):
+  def _module_context_block(self, relative_path, state):
     header = (state.module_headers or {}).get(relative_path)
     return module_context_block(header, self._max_context_lines)
 
-  def symbol_source_block(self, symbol_id, state):
+  def _symbol_source_block(self, symbol_id, state):
     symbol = state.graph_symbols[symbol_id]
     text = state.file_texts.get(symbol.relative_path, "")
-    module_context = self.module_context_block(symbol.relative_path, state)
+    module_context = self._module_context_block(symbol.relative_path, state)
     lines = text.splitlines()
     chunk = "\n".join(lines[max(symbol.start_line - 1, 0):symbol.end_line])
     header = ""
@@ -661,9 +692,9 @@ class SummarizeStage:
             f"signature: {symbol.signature or '(none)'}\n"
             f"{header}{chunk}")
 
-  def upsert_member(self, member, entry, inputs, graph, state):
+  def _upsert_member(self, member, entry, inputs, graph, state):
     symbol = state.graph_symbols[member]
-    metadata = self.build_member_metadata(member, entry, graph, state)
+    metadata = self._build_member_metadata(member, entry, graph, state)
     try:
       embedding = self._gateway.embed(embedding_text(metadata, symbol))
     except GatewayError as error:
@@ -671,7 +702,7 @@ class SummarizeStage:
       # symbol text-searchable) and mark the item embed-deferred. The
       # freshness marker lets the repair pass go embed-only.
       persist_structural_member(self._store,
-                                sorted(self.static_dependencies([member], graph)),
+                                sorted(self._static_dependencies([member], graph)),
                                 metadata)
       self._store.set(
           "symbol", f"index:{member}", {
@@ -681,7 +712,7 @@ class SummarizeStage:
       state.summaries[member] = metadata.summary
       raise EmbeddingFailedError(str(error)) from error
     upsert_embedded(self._store, member, metadata,
-                    sorted(self.static_dependencies([member], graph)), embedding)
+                    sorted(self._static_dependencies([member], graph)), embedding)
     self._store.set(
         "symbol", f"index:{member}", {
             "summary_input_hash": inputs["input_hash"],
@@ -689,7 +720,7 @@ class SummarizeStage:
         })
     state.summaries[member] = metadata.summary
 
-  def build_member_metadata(self, member, entry, graph, state):
+  def _build_member_metadata(self, member, entry, graph, state):
     symbol = state.graph_symbols[member]
     summary = entry["summary"] + returns_suffix(entry.get("returns_desc"))
     package = self._package

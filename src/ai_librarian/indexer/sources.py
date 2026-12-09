@@ -14,10 +14,19 @@ from ai_librarian.indexer.source_loader import gitignore_dirs, is_ignored_dir
 #: (colocated with the index store). Its wrapper files are session
 #: bookkeeping; when the store sits inside the indexed workspace the
 #: walk must never treat them as package sources.
-#:
-#: (Moved from pipeline.py, which now derives the session directory
-#: itself from the store path but re-points at this constant.)
 SESSION_CACHE_DIRNAME = "clang-session"
+
+
+def session_cache_dir_for_store(store):
+  """AST persistence dir colocated with the index store, or `None`.
+
+  A non-`:memory:` sqlite backend reuses its directory; stores
+  without a filesystem path get no session cache.
+  """
+  path = getattr(store, "path", None)
+  if path in (None, "", ":memory:"):
+    return None
+  return os.path.join(os.path.dirname(os.path.realpath(path)), SESSION_CACHE_DIRNAME)
 
 
 def walk_source_files(workspace):

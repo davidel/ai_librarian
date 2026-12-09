@@ -1,7 +1,7 @@
 """Persist helpers for the summarize stage: symbol upserts and embeddings.
 
 Extracted from summarize.py (step 9 of the refactor plan): the three
-helpers `upsert_member` invokes synchronously (persist_structural,
+helpers `_upsert_member` invokes synchronously (persist_structural,
 upsert_embedded, embedding_text) and the `EmbeddingFailedError`
 contract it raises on embed failure. Failure semantics live here so
 the summarize stage reads one seam.
@@ -32,7 +32,7 @@ __all__ = [
 class EmbeddingFailedError(Exception):
   """Embedding failed after the structural row was persisted.
 
-  Raised by ``upsert_member`` so the item lands in the deferred
+  Raised by ``_upsert_member`` so the item lands in the deferred
   ledger while the symbol stays text-searchable (summary, no vector).
   """
 

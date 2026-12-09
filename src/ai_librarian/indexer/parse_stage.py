@@ -72,7 +72,7 @@ class ParseStage:
     self._flag_source = None
     self._compile_db_fallbacks = []
 
-  def probed_system_include_dirs(self):
+  def _probed_system_include_dirs(self):
     """Case-2 system dirs from the session's backend, or ``None``.
 
     The probe (``<driver> -E -xc++ -v``) asks the toolchain itself for
@@ -89,7 +89,7 @@ class ParseStage:
       return None
     return dirs or None
 
-  def record_flag_degradation(self, reason, detail):
+  def _record_flag_degradation(self, reason, detail):
     """One compile-db → heuristic degradation (a tally event).
 
     Appended to `compile_db_fallbacks` (surfaced via run stats) and
@@ -100,7 +100,7 @@ class ParseStage:
     _LOG.warning("Compile-db fallback[%s] for %s: %s", reason, self._package.package_id,
                  detail)
 
-  def flag_groups_for(self, package_root):
+  def _flag_groups_for(self, package_root):
     """Resolved flag_groups for one package, or ``None`` (heuristic).
 
     Resolved once per run and cached. Every resolution failure —
@@ -118,7 +118,7 @@ class ParseStage:
     entries, source = resolve_flag_source(
         package_root,
         mode=mode,
-        on_degradation=self.record_flag_degradation,
+        on_degradation=self._record_flag_degradation,
         timeout_s=(self._compile_db_timeout_s if self._compile_db_timeout_s is not None
                    else DEFAULT_GENERATE_TIMEOUT_S),
         max_groups=(self._compile_db_max_groups
@@ -134,11 +134,11 @@ class ParseStage:
         package_root,
         max_groups=(self._compile_db_max_groups
                     if self._compile_db_max_groups is not None else DEFAULT_MAX_GROUPS),
-        on_degradation=self.record_flag_degradation)
+        on_degradation=self._record_flag_degradation)
     _LOG.info("Compile-db %s for %s", source, package_root)
     return self._flag_groups
 
-  def session_parse(self):
+  def _session_parse(self):
     """One isolated clang parse over the whole workspace; outcome|None.
 
     The package parse runs in a freshly spawned child (see
@@ -162,7 +162,7 @@ class ParseStage:
     if self._clang_session is None:
       return None
     workspace = os.path.realpath(self._workspace)
-    flag_groups = self.flag_groups_for(workspace)
+    flag_groups = self._flag_groups_for(workspace)
     request = ParseRequest(
         package_root=workspace,
         files=cpp_files,
@@ -191,7 +191,7 @@ class ParseStage:
     # existing untouched for clang-down environments.
     return reply.outcome
 
-  def run_parse(self, request):
+  def _run_parse(self, request):
     """Run one ParseRequest; pool when wired, else a one-shot child.
 
     Both paths watch the same idle watchdog: a silent child dies at
@@ -202,7 +202,7 @@ class ParseStage:
       return self._parse_pool.run(request)
     return ParseExecutor(idle_timeout_s=self._parse_idle_timeout_s).run(request)
 
-  def rescue_parse(self, target, content, package_root=None):
+  def _rescue_parse(self, target, content, package_root=None):
     """Single-file rescue through the spawned child; ParseResult|None.
 
     Signature matches the adapters' ``rescue_fn`` hook (the adapter
@@ -222,14 +222,14 @@ class ParseStage:
     """
     real_root = os.path.realpath(package_root or os.path.dirname(target))
     rel = os.path.relpath(target, real_root).replace(os.sep, "/")
-    flag_groups = self.flag_groups_for(real_root)
+    flag_groups = self._flag_groups_for(real_root)
     request = ParseRequest(package_root=real_root,
                            files=[rel],
                            texts_by_rel={rel: content},
                            cache_dir=self._session_cache_dir,
                            flag_groups=flag_groups,
                            flags_schema="cdb-v1" if flag_groups is not None else None)
-    reply = self.run_parse(request)
+    reply = self._run_parse(request)
     if reply.failure is not None:
       return None
     outcome = reply.outcome
@@ -250,7 +250,7 @@ class ParseStage:
   def run(self, state):
     """Parse every dispatchable file; errors skip with a warning.
 
-    Stage 1 of the pipeline. Produces one ParseResult per source file
+    Parse stage of the pipeline. Produces one ParseResult per source file
     containing ExtractedSymbol records and ModuleImports.
 
     C++ packages hard-require the clang session: without it the stage
@@ -290,7 +290,7 @@ class ParseStage:
     parsed = 0
     parse_exceptions = {}
     zero_symbol_files = {}
-    session = self.session_parse()
+    session = self._session_parse()
     by_rel = {}
     if session is not None:
       for symbol in session.symbols:
@@ -318,7 +318,7 @@ class ParseStage:
               module_header=None,
               backend="clang-session")
         else:
-          adapter = adapter_cls(rescue_fn=self.rescue_parse)
+          adapter = adapter_cls(rescue_fn=self._rescue_parse)
           result = adapter.extract_file(rel, source_text, package_root=self._workspace)
       except Exception as error:  # parse failure never kills the run
         parse_exceptions[rel] = str(error)
@@ -333,7 +333,7 @@ class ParseStage:
         zero_symbol_files[rel] = empty_note
         _LOG.warning("Parse produced no symbols for %s: %s", rel, empty_note)
       results[rel] = result
-      state.file_texts[rel] = source_text
+      state.parse.file_texts[rel] = source_text
       self._store.set(
           "filestamp", f"{self._package.package_id}:{rel}", {
               **file_stamp(full),
@@ -341,17 +341,17 @@ class ParseStage:
                   "sha256:" + hashlib.sha256(source_bytes).hexdigest(),
           })
       parsed += 1
-    state.parse_errors = dict(parse_exceptions, **zero_symbol_files)
-    state.parse_exceptions = parse_exceptions
-    state.zero_symbol_files = zero_symbol_files
-    state.resolve_events = session.resolve_events if session else []
+    state.parse.parse_errors = dict(parse_exceptions, **zero_symbol_files)
+    state.parse.parse_exceptions = parse_exceptions
+    state.parse.zero_symbol_files = zero_symbol_files
+    state.parse.resolve_events = session.resolve_events if session else []
     # Publish the run-scoped parse outputs: the gate reads the
     # system-include probe as a *value*, so it never needs a live
     # ParseStage, and the run stats read the flag resolution report.
-    state.system_include_dirs = self.probed_system_include_dirs()
-    state.flag_groups = self._flag_groups
-    state.flag_source = self._flag_source
-    state.compile_db_fallbacks = list(self._compile_db_fallbacks)
+    state.parse.system_include_dirs = self._probed_system_include_dirs()
+    state.parse.flag_groups = self._flag_groups
+    state.parse.flag_source = self._flag_source
+    state.parse.compile_db_fallbacks = list(self._compile_db_fallbacks)
     _LOG.info("Parsed %s files (%s session TUs)", parsed,
               session.tus_parsed if session else "no")
     return results

@@ -3,11 +3,27 @@
 Extracted from pipeline.py (step 10 of the refactor plan): the
 `stats.update({...})` block in `run()` moves here as `build_run_stats`,
 plus the `_LOG.info` line it fed. `pipeline.run()` stays the sole
-owner of stage order and calls it at the end of stage 7.
+owner of stage order and calls it after the bookkeeping stage.
 
 Public surface:
-  build_run_stats(state, deferred, base_stats, removed, dep_tree_hash,
-                  gate_mapping) — the run summary dict
+  RunOutcome — the named bundle of final run artifacts consumed here.
+  build_run_stats(outcome) — the run summary dict
+
+The returned dictionary is a compatibility surface for `cli.py` and
+the tests; its keys must not change shape. Producers:
+
+  * base keys (`symbols`, `llm_calls`, `skipped_fresh`,
+    `deferred_symbols`) — summarize stage, copied from `base_stats`.
+  * `removed_stale` — GC stage.
+  * `dep_tree_hash` — graph dependency-tree hash.
+  * `import_mapping` — gate stage verdicts.
+  * `usage_surface`, `cpp_declared_edges`, `cpp_attributed_calls`,
+    `websearch_lanes` — gate stage.
+  * `websearch_calls`, `websearch_cache_hits`, `websearch_summaries`,
+    `websearch_not_found`, `websearch_budget_skipped`,
+    `websearch_findings` — websearch stage.
+  * `parse_errors`, `parse_exceptions`, `zero_symbol_files`,
+    `compile_db_fallbacks`, `flag_source` — parse stage.
 """
 
 import logging
@@ -15,63 +31,92 @@ import logging
 _LOG = logging.getLogger(__name__)
 
 __all__ = [
+    "RunOutcome",
     "build_run_stats",
 ]
 
 
-def build_run_stats(state, deferred, base_stats, removed, dep_tree_hash, gate_mapping,
-                    package_id):
-  """Assemble the run summary `stats` dict (pipeline stage 7 output).
+class RunOutcome:
+  """Final run artifacts consumed by `build_run_stats`.
+
+  A plain named bundle (no dataclass): the pipeline constructs it
+  with keywords from the completed run slices and stage outputs.
+  """
+
+  def __init__(self, parse_data, gate_data, websearch_data, base_stats, removed,
+               dep_tree_hash, gate_mapping, deferred, package_id):
+    #: Parse-owned run data (`RunState.parse`).
+    self.parse_data = parse_data
+    #: Gate-owned run data (`RunState.gate`).
+    self.gate_data = gate_data
+    #: Websearch-owned run data (`RunState.websearch`).
+    self.websearch_data = websearch_data
+    #: Summarize-stage base stats dict (copied, never mutated here).
+    self.base_stats = base_stats
+    #: Stale-symbol count removed by GC.
+    self.removed = removed
+    #: Graph dependency-tree change-detection hash.
+    self.dep_tree_hash = dep_tree_hash
+    #: raw_import -> (verdict, target) from the gate.
+    self.gate_mapping = gate_mapping
+    #: Deferred ledger (counted for `deferred_symbols`).
+    self.deferred = deferred
+    #: Package identifier for the summary log line.
+    self.package_id = package_id
+
+
+def build_run_stats(outcome):
+  """Assemble the run summary `stats` dict from a `RunOutcome`.
 
   `base_stats` comes from the summarize stage (symbols / llm_calls /
   skipped_fresh / deferred counters); `removed` / `dep_tree_hash` are
-  stage 6/7 products; `gate.mapping` drives the import-verdict map;
+  GC/graph products; `gate_mapping` drives the import-verdict map;
   `package_id` feeds the summary log line.
   """
-  stats = dict(base_stats)
+  stats = dict(outcome.base_stats)
   stats.update({
-      "removed_stale": removed,
-      "dep_tree_hash": dep_tree_hash,
-      "import_mapping": dict(gate_mapping),
+      "removed_stale": outcome.removed,
+      "dep_tree_hash": outcome.dep_tree_hash,
+      "import_mapping": dict(outcome.gate_mapping),
       # 6.5: per-import-root usage surface (distinct APIs / call sites
       # / consumer symbols), computed pre-gate from the parse alone.
-      "usage_surface": state.usage,
+      "usage_surface": outcome.gate_data.usage,
       # C++ declaration attribution: call edges carrying
       # libclang declaration evidence (declared_path/declared_file),
       # and how many of those attributed to an external lane root
       # through the reverse include index (0 for Python runs and for
       # C++ without libclang).
-      "cpp_declared_edges": state.cpp_declared_edges,
-      "cpp_attributed_calls": state.cpp_attributed_calls,
+      "cpp_declared_edges": outcome.gate_data.cpp_declared_edges,
+      "cpp_attributed_calls": outcome.gate_data.cpp_attributed_calls,
       # 6.6: lane decisions + web I/O spent this run. The per-API
       # counters are additive: cache hits (global TTL hits that skipped
       # both search and summary), summaries (fresh LLM summaries
       # persisted globally), not-found markers, and APIs skipped by
       # the run-wide search budget.
-      "websearch_lanes": dict(state.websearch_lanes),
-      "websearch_calls": state.websearch_calls,
-      "websearch_cache_hits": state.websearch_cache_hits,
-      "websearch_summaries": state.websearch_summaries,
-      "websearch_not_found": state.websearch_not_found,
-      "websearch_budget_skipped": state.websearch_budget_skipped,
-      "websearch_findings": dict(state.websearch_findings),
-      "deferred_symbols": deferred.count(),
+      "websearch_lanes": dict(outcome.gate_data.websearch_lanes),
+      "websearch_calls": outcome.websearch_data.websearch_calls,
+      "websearch_cache_hits": outcome.websearch_data.websearch_cache_hits,
+      "websearch_summaries": outcome.websearch_data.websearch_summaries,
+      "websearch_not_found": outcome.websearch_data.websearch_not_found,
+      "websearch_budget_skipped": outcome.websearch_data.websearch_budget_skipped,
+      "websearch_findings": dict(outcome.websearch_data.websearch_findings),
+      "deferred_symbols": outcome.deferred.count(),
       # Parse-health signal: files that failed to parse OR parsed to
       # zero symbols (tree-sitter ERROR nodes), so empty results can
       # never be silently conflated with clean parses.
-      "parse_errors": dict(state.parse_errors),
+      "parse_errors": dict(outcome.parse_data.parse_errors),
       # Separate parse exceptions (actual crashes) from zero-symbol
       # files (parsed but empty) so the scorer can distinguish them.
-      "parse_exceptions": dict(state.parse_exceptions),
-      "zero_symbol_files": dict(state.zero_symbol_files),
+      "parse_exceptions": dict(outcome.parse_data.parse_exceptions),
+      "zero_symbol_files": dict(outcome.parse_data.zero_symbol_files),
       # Tally events: `(reason, detail)` pairs for every
       # compile-db -> heuristic degradation this run recorded, plus the
       # winning flag source ("discovered:…", "generated:…", "heuristic",
       # "off") so the run summary states where flags came from.
-      "compile_db_fallbacks": list(state.compile_db_fallbacks),
-      "flag_source": state.flag_source,
+      "compile_db_fallbacks": list(outcome.parse_data.compile_db_fallbacks),
+      "flag_source": outcome.parse_data.flag_source,
   })
   _LOG.info("Indexed %s: %s symbols, %s llm calls, %s fresh skips, "
-            "%s deferred", package_id, stats["symbols"], stats["llm_calls"],
+            "%s deferred", outcome.package_id, stats["symbols"], stats["llm_calls"],
             stats["skipped_fresh"], stats["deferred_symbols"])
   return stats

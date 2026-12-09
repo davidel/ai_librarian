@@ -107,15 +107,22 @@ class WebSearchStage:
     Every failure degrades to a warned skip — the lane never fails a
     run; network weather is not an indexing verdict.
     """
-    for root, lane in state.websearch_lanes.items():
+    # Seed the side record's bare-root digests so an expired per-API
+    # record can never resurrect through the per-package snapshot.
+    state.websearch.websearch_findings = {
+        key: digest for key, digest in (self._store.get(
+            "symbol", f"pkg:{self._package.package_id}:websearch_findings") or {}
+                                       ).items() if "|" not in key
+    }
+    for root, lane in state.gate.websearch_lanes.items():
       if lane != "websearch":
         continue
-      apis = state.usage.get(root, {}).get("apis", [])
+      apis = state.gate.usage.get(root, {}).get("apis", [])
       if not apis:
         # Zero-API fallback (evidence-free roots): today's root-level
         # search + per-package digest, no LLM summary — the excerpt
         # describes a root, not one API.
-        if root in state.websearch_findings:
+        if root in state.websearch.websearch_findings:
           _LOG.info("Websearch lane reusing cached findings for %s", root)
           continue
         # The lane key's language prefix routes the query template to
@@ -126,7 +133,7 @@ class WebSearchStage:
         digest = self._web_search_call(state, root, query, apis)
         if digest is None:
           continue
-        state.websearch_findings[root] = digest
+        state.websearch.websearch_findings[root] = digest
         _LOG.info("Websearch lane documented %s (root-level)", root)
         continue
       # Per-API lane: cache first, then budget, then search+summarize.
@@ -136,19 +143,19 @@ class WebSearchStage:
       for api_name in apis[:max_apis]:
         digest = self._cached_api_digest(root, api_name)
         if digest is not None:
-          state.websearch_findings[f"{root}|{api_name}"] = digest
-          state.websearch_cache_hits += 1
+          state.websearch.websearch_findings[f"{root}|{api_name}"] = digest
+          state.websearch.websearch_cache_hits += 1
           continue
         if not self._ensure_search_budget(state, root, api_name):
           continue
-        state.searches_this_run += 1
+        state.websearch.searches_this_run += 1
         query = adapter.search_api_query(root, api_name)
         digest = self._search_fetch_summarize(state, root, api_name, query)
         if digest is None:
           continue  # LLM failure (or no searcher): nothing to show
-        state.websearch_findings[f"{root}|{api_name}"] = digest
+        state.websearch.websearch_findings[f"{root}|{api_name}"] = digest
     self._store.set("symbol", f"pkg:{self._package.package_id}:websearch_findings",
-                    state.websearch_findings)
+                    state.websearch.websearch_findings)
 
   def _cached_api_digest(self, root, api_name):
     """TTL-aware read of the global per-API record; None on miss/expiry.
@@ -184,7 +191,7 @@ class WebSearchStage:
       return None
     if self._rate_limiter is not None:
       self._rate_limiter.acquire()
-    state.websearch_calls += 1
+    state.websearch.websearch_calls += 1
     try:
       results = self._web_searcher.search(query, max_results=5)
     except Exception as error:
@@ -194,7 +201,7 @@ class WebSearchStage:
     if not results:
       _LOG.info("websearch lane: no results for %s (%s) — not-found marker", api_name,
                 root)
-      state.websearch_not_found += 1
+      state.websearch.websearch_not_found += 1
       marker = {
           "query": query,
           "title": "",
@@ -221,7 +228,7 @@ class WebSearchStage:
       # to a fresh excerpt would present a stale-looking summary as
       # authoritative. The next run re-searches and re-summarizes.
       return None
-    state.websearch_summaries += 1
+    state.websearch.websearch_summaries += 1
     digest = {
         "query": query,
         "title": top.get("title") or "",
@@ -264,7 +271,7 @@ class WebSearchStage:
     if self._web_searcher is None or self._fetch_url_fn is None:
       _LOG.warning("Websearch lane has no searcher configured; skipping %s", root)
       return None
-    state.websearch_calls += 1
+    state.websearch.websearch_calls += 1
     try:
       results = self._web_searcher.search(query, max_results=5)
     except Exception as error:
@@ -298,11 +305,11 @@ class WebSearchStage:
     next run retries them.
     """
     cap = (self._websearch_config or {}).get("max_searches_per_package", 20)
-    if state.searches_this_run < cap:
+    if state.websearch.searches_this_run < cap:
       return True
     _LOG.warning("websearch lane: search budget exhausted (%s) — skipping %s (%s)", cap,
                  root, api_name)
-    state.websearch_budget_skipped += 1
+    state.websearch.websearch_budget_skipped += 1
     return False
 
   def _fetch_max_chars(self):

@@ -7,6 +7,11 @@ attempt count, and last error. Each run seeds from the package's
 budget, and uses the error signature as the no-progress circuit
 breaker. The ledger is mutated from worker threads; every map access
 is guard-method only — nothing outside this module touches the dict.
+
+Lifecycle across one run (owned by the pipeline order): seeded from
+the store in `IndexPipeline.__init__`; mutated by the summarize stage;
+pruned by the GC stage; persisted by the bookkeeping stage; counted
+by the stats builder.
 """
 
 import threading

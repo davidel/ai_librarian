@@ -1,0 +1,136 @@
+"""Focused tests for pipeline stage seams (public entry points only).
+
+Each test drives a stage through its constructor + `run()` seam with
+fabricated inputs, so the stage contracts from the pipeline refactor
+are exercised independently of the full `IndexPipeline` integration
+tests in `test_indexer_pipeline.py`. No underscore-prefixed internals
+are touched.
+"""
+
+from ai_librarian.indexer.bookkeeping_stage import BookkeepingStage
+from ai_librarian.indexer.graph_stage import GraphStage
+from ai_librarian.indexer.run_state import RunState
+from ai_librarian.indexer.websearch_stage import WebSearchStage
+from ai_librarian.models import ExtractedSymbol, ModuleImports, PackageRecord
+from ai_librarian.parsing.base import ParseResult
+
+_EMPTY_IMPORTS = ModuleImports.build(imports={})
+
+
+def _package(package_id="local:pkg", name="pkg", language="python", version="v1"):
+  return PackageRecord(
+      package_id=package_id,
+      name=name,
+      version=version,
+      language=language,
+      origin_type="local",
+      root_folder_name=name,
+  )
+
+
+def _symbol(qualified_name, calls=()):
+  return ExtractedSymbol(
+      symbol_id=f"local:pkg::{qualified_name}",
+      kind="function",
+      qualified_name=qualified_name,
+      signature=f"def {qualified_name}():",
+      relative_path="mod.py",
+      start_line=1,
+      end_line=3,
+      ast_hash=f"hash-{qualified_name}",
+      calls=calls,
+  )
+
+
+def test_graph_stage_returns_graph_from_parse_results():
+  parse_results = {
+      "mod.py":
+          ParseResult(symbols=[_symbol("a"), _symbol("b")],
+                      module_imports=_EMPTY_IMPORTS),
+      "other.py":
+          ParseResult(symbols=[_symbol("c")], module_imports=_EMPTY_IMPORTS),
+  }
+  graph = GraphStage().run(parse_results)
+  assert set(graph.symbols) == {
+      "local:pkg::a",
+      "local:pkg::b",
+      "local:pkg::c",
+  }
+
+
+class _RecordingStore:
+  """Fake index store recording bookkeeping write order."""
+
+  def __init__(self):
+    self.events = []
+    self.records = {}
+
+  def upsert_package(self, package):
+    self.events.append(("upsert_package", package.package_id))
+
+  def set(self, kind, key, value):
+    self.events.append(("set", kind, key))
+    self.records[key] = value
+
+  def set_completed(self, key):
+    self.events.append(("set_completed", key))
+
+
+class _RecordingDeferred:
+
+  def persist(self):
+    self.persisted = True
+
+
+def test_bookkeeping_stage_persists_in_order_and_returns_none():
+  store = _RecordingStore()
+  deferred = _RecordingDeferred()
+  package = _package()
+  stage = BookkeepingStage(store, package, deferred)
+  result = stage.run({"requests": ("KNOWN", "requests")}, "hash123")
+  assert result is None
+  assert deferred.persisted is True
+  assert [event[0] for event in store.events] == [
+      "upsert_package",
+      "set",
+      "set",
+      "set_completed",
+  ]
+  assert store.records["pkg:local:pkg:dep_tree_hash"] == {"hash": "hash123"}
+  assert store.records["pkg:local:pkg:imports"] == {"requests": ["KNOWN", "requests"]}
+  assert store.events[-1] == ("set_completed", "package:local:pkg:v1")
+
+
+class _SeededStore:
+  """Fake store holding a persisted websearch-findings side record."""
+
+  def __init__(self, findings):
+    self._findings = findings
+    self.writes = {}
+
+  def get(self, kind, key):
+    if key.endswith(":websearch_findings"):
+      return dict(self._findings)
+    return self.writes.get(key)
+
+  def set(self, kind, key, value):
+    self.writes[key] = value
+
+
+def test_websearch_stage_seeds_only_bare_root_findings():
+  store = _SeededStore({
+      "requests": {
+          "summary": "bare root digest"
+      },
+      "requests|get": {
+          "summary": "per-api digest"
+      },
+  })
+  stage = WebSearchStage(_package(), store, gateway=None)
+  state = RunState()
+  stage.run(state)
+  assert state.websearch.websearch_findings == {
+      "requests": {
+          "summary": "bare root digest"
+      }
+  }

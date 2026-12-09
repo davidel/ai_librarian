@@ -60,7 +60,7 @@ class GateStage:
         indexed_names.append(name)
     gate = ImportGate(
         indexed_names,
-        system_include_dirs=state.system_include_dirs,
+        system_include_dirs=state.parse.system_include_dirs,
         local_modules=ImportGate.local_view(parse_results, package),
     )
     externals = []
@@ -122,22 +122,22 @@ class GateStage:
         _lang, sep, raw = key.partition(":")
         if sep and verdict[0] in (IMPORT_EXTERNAL, IMPORT_EXTERNAL_UNRESOLVABLE):
           spelling_roots[raw] = lane_root(raw, package.language)
-    state.declared_roots_by_file = build_reverse_index(state.resolve_events or (),
-                                                       spelling_roots)
-    declared_root_for_file = (state.declared_roots_by_file.get
-                              if state.declared_roots_by_file else None)
-    state.usage = aggregate_usage(parse_results, declared_root_for_file)
-    state.cpp_declared_edges = 0
-    state.cpp_attributed_calls = 0
+    state.gate.declared_roots_by_file = build_reverse_index(
+        state.parse.resolve_events or (), spelling_roots)
+    declared_root_for_file = (state.gate.declared_roots_by_file.get
+                              if state.gate.declared_roots_by_file else None)
+    state.gate.usage = aggregate_usage(parse_results, declared_root_for_file)
+    state.gate.cpp_declared_edges = 0
+    state.gate.cpp_attributed_calls = 0
     for result in parse_results.values():
       for symbol in result.symbols:
         for edge in symbol.calls or ():
           if edge.declared_file is None:
             continue
-          state.cpp_declared_edges += 1
+          state.gate.cpp_declared_edges += 1
           if (declared_root_for_file is not None and
-              state.declared_roots_by_file.get(edge.declared_file) is not None):
-            state.cpp_attributed_calls += 1
+              state.gate.declared_roots_by_file.get(edge.declared_file) is not None):
+            state.gate.cpp_attributed_calls += 1
     if unresolvables:
       policy = websearch_policy(self._websearch_config)
       if policy == "never":
@@ -149,5 +149,5 @@ class GateStage:
       for _rel, raw in unresolvables:
         root = lane_root(raw, package.language)
         lanes[root] = lane_for_root(self._websearch_config, root)
-      state.websearch_lanes = lanes
+      state.gate.websearch_lanes = lanes
     return gate
