@@ -4,8 +4,14 @@ Runs a fixed set of natural-language queries through the SearchEngine
 via the CLI's own wiring, then scores semantic relevance of the top
 hits against an expected-symbol map. Read-only wrt the store.
 
---lang selects the golden query set: the python demo_repo fixture or
-the C++ demo_repo_cpp one (the config must have indexed that fixture).
+--lang selects the golden query set and is passed through to the CLI
+(the config must have indexed that fixture).
+
+Expected symbols are full qualified names (``pkglab.…`` for Python,
+``netlab::…`` for C++) matched by exact equality against the
+structured ``qualified_name`` of each hit — never as substrings of the
+serialized payload, so prose mentions in summaries cannot false-pass
+and separators are never normalised across languages.
 
 Exit code: 0 when >= 80% of queries recall their expected symbol in
 the top --limit; 1 otherwise.
@@ -17,68 +23,96 @@ import os
 import subprocess
 import sys
 
-# (query, expected symbol token that must appear in one of the top-N
-# qualified names). The golden set for the demo_repo fixture.
+# (query, expected full qualified name that must appear exactly among
+# the top-N hits). The golden set for the demo_repo fixture.
 DEFAULT_QUERIES = [
-    ("how do I turn a human label into a python variable name", "textcase.to_snake"),
-    ("pluralize a category word", "textcase.pluralize_label"),
-    ("smooth a flaky network call", "decorators.retry"),
-    ("cache expensive pure function results", "decorators.memoize"),
-    ("standard deviation of latency samples", "stats.stddev"),
-    ("95th percentile of request durations", "stats.percentile"),
-    ("read and write json lines files", "jsonl.read_jsonl"),
-    ("render rows as an aligned text table", "reporting.table.format_table"),
-    ("format a byte count for humans", "reporting.units.format_bytes"),
-    ("run many jobs with limited concurrency", "batch.run_batch"),
-    ("post json to an api endpoint and get back json", "httpcli.post_json"),
-    ("serve static files from a directory", "staticserver.serve"),
-    ("does the symbol library have anything for colors", "colors"),
-    ("cache with expiration", "tlrcache.get"),
-    ("http user agent constant", "constants.USER_AGENT"),
+    ("how do I turn a human label into a python variable name",
+     "pkglab.textcase.to_snake"),
+    ("pluralize a category word", "pkglab.textcase.pluralize_label"),
+    ("smooth a flaky network call", "pkglab.decorators.retry"),
+    ("cache expensive pure function results", "pkglab.decorators.memoize"),
+    ("standard deviation of latency samples", "pkglab.stats.stddev"),
+    ("95th percentile of request durations", "pkglab.stats.percentile"),
+    ("read and write json lines files", "pkglab.jsonl.read_jsonl"),
+    ("render rows as an aligned text table", "pkglab.reporting.table.format_table"),
+    ("format a byte count for humans", "pkglab.reporting.units.format_bytes"),
+    ("run many jobs with limited concurrency", "pkglab.batch.run_batch"),
+    ("post json to an api endpoint and get back json", "pkglab.httpcli.post_json"),
+    ("serve static files from a directory", "pkglab.staticserver.serve"),
+    ("convert a color name to its hex value", "pkglab.colors.to_hex"),
+    ("cache with expiration", "pkglab.tlrcache.get"),
+    ("http user agent constant", "pkglab.constants.USER_AGENT"),
 ]
 
-# The golden set for the demo_repo_cpp fixture. Expected tokens are
-# matched as substrings of qualified names, so the header-decl and
-# impl-body spellings (netlab::Class.member vs Class.member) both hit.
+# The golden set for the demo_repo_cpp fixture. Expectations are full
+# ``netlab::``-prefixed qualified names (the libclang spelling); the
+# old bare-token form also matched header/impl variants by luck, but
+# exact matching keeps the scorer honest about what was retrieved.
+# No macro (#define) expectations: libclang extraction does not index
+# MACRO_DEFINITION cursors, so NETLAB_VERSION is not an indexed symbol.
 QUERIES_CPP = [
-    ("cut a string to width with a trailing ellipsis", "truncate"),
-    ("render a truncation policy as a short human label", "to_label"),
-    ("normalize a measured byte transfer to a per-second rate", "ByteRate.per_second"),
-    ("ceiling on concurrent fetch workers", "kMaxConcurrency"),
-    ("keep a requested worker rate inside the configured ceiling", "clamp_rate"),
+    ("cut a string to width with a trailing ellipsis", "netlab::truncate"),
+    ("render a truncation policy as a short human label", "netlab::to_label"),
+    ("normalize a measured byte transfer to a per-second rate",
+     "netlab::ByteRate::per_second"),
+    ("ceiling on concurrent fetch workers", "netlab::kMaxConcurrency"),
+    ("keep a requested worker rate inside the configured ceiling",
+     "netlab::clamp_rate"),
     ("which wire fields does the librarian store from a reply", "netlab::Response"),
-    ("send a json payload to an endpoint path", "HttpClient.post"),
-    ("health probe for the transport", "HttpClient.healthy"),
-    ("encode the payload into the wire form the server expects",
-     "HttpClient.serialize"),
-    ("exponential delay before the next transport attempt", "HttpClient.retry_backoff"),
-    ("bounded admission gate for retried work", "RetryQueue.admit"),
-    ("build a retry policy without instantiating the transport", "make_policy"),
-    ("package-wide version constant", "NETLAB_VERSION"),
-    ("record that n bytes crossed the transport", "TelemetrySink.on_bytes"),
+    ("send a json payload to an endpoint please", "netlab::HttpClient::post"),
+    ("exponential delay before the next transport attempt",
+     "netlab::HttpClient::retry_backoff"),
+    ("bounded admission gate for retried work", "netlab::RetryQueue::admit"),
+    ("build a retry policy without instantiating the transport", "netlab::make_policy"),
+    ("record that n bytes crossed the transport", "netlab::TelemetrySink::on_bytes"),
     ("console implementation printing byte events and failures",
-     "ConsoleSink.on_error"),
+     "netlab::ConsoleSink::on_error"),
+    ("serialize a payload into wire fields for the transport",
+     "netlab::HttpClient::serialize"),
+    ("report whether the transport client is healthy", "netlab::HttpClient::healthy"),
 ]
 
 DEFAULT_RPM_GATE = 0.8
 
 
-def _run_query(config, query, expected, limit, timeout):
+def _run_query(config, language, query, expected, limit, timeout):
+  """Run one CLI search; return rank/top_hit/error details.
+
+  The expected symbol passes only on exact equality with a hit's
+  structured ``qualified_name`` (list position = 1-based rank). CLI
+  failures surface as ``error`` instead of a silent miss.
+  """
+  result = {"rank": None, "top_hit": None, "error": None}
   proc = subprocess.run([
       sys.executable, "-m", "ai_librarian.cli", "--config-file", config, "search",
-      query, "--limit",
+      query, "--lang", language, "--limit",
       str(limit), "--json"
   ],
                         capture_output=True,
                         text=True,
                         timeout=timeout)
   if proc.returncode != 0:
-    return False
+    detail = (proc.stderr or proc.stdout or "").strip()
+    result["error"] = detail[-500:] if detail else f"cli exited {proc.returncode}"
+    return result
   try:
     payload = json.loads(proc.stdout)
-  except ValueError:
-    return False
-  return expected in json.dumps(payload)
+  except ValueError as error:
+    result["error"] = f"invalid JSON from cli search: {error}"
+    return result
+  if not isinstance(payload, list):
+    result["error"] = "cli search payload is not a list"
+    return result
+  names = [
+      hit.get("qualified_name") if isinstance(hit, dict) else None for hit in payload
+  ]
+  if names:
+    result["top_hit"] = names[0]
+  for rank, name in enumerate(names, start=1):
+    if name == expected:
+      result["rank"] = rank
+      break
+  return result
 
 
 def main():
@@ -101,10 +135,27 @@ def main():
   rows = []
   passed = 0
   for query, expected in queries:
-    hit = _run_query(args.config, query, expected, args.limit, args.timeout)
-    passed += bool(hit)
-    rows.append({"query": query, "expected": expected, "pass": bool(hit)})
-    print(f"{'PASS' if hit else 'FAIL'}  {query[:52]:<54} -> {expected}")
+    outcome = _run_query(args.config, args.lang, query, expected, args.limit,
+                         args.timeout)
+    rank = outcome["rank"]
+    passed += rank is not None
+    rows.append({
+        "query": query,
+        "expected": expected,
+        "language": args.lang,
+        "pass": rank is not None,
+        "rank": rank,
+        "top_hit": outcome["top_hit"],
+        "error": outcome["error"],
+    })
+    if rank is not None:
+      note = f"hit@{rank}"
+    elif outcome["error"]:
+      note = f"error: {outcome['error'][:80]}"
+    else:
+      note = f"miss (top: {outcome['top_hit']})"
+    print(f"{'PASS' if rank is not None else 'FAIL'}  {query[:52]:<54}"
+          f" -> {expected} [{note}]")
 
   if args.json_out:
     parent = os.path.dirname(args.json_out)

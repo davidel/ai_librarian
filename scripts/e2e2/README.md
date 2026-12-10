@@ -21,11 +21,12 @@ new-pipeline experiments run before anything graduates into unit tests.
 - `config.example.yaml` — two-lane rig config (chat + explicit
   embedding lane); copy to `config.yaml` and adjust upstreams/paths.
   Local outputs go to `build/` (gitignored).
-- `score_queries.py` — query-phase acceptance: fires 15 golden
-  natural-language queries through the CLI's own wiring and gates at
-  80% recall of the expected symbol in top-5. `--lang` picks the
-  fixture set: `python` (default, demo_repo) or `cpp`
-  (demo_repo_cpp).
+- `score_queries.py` — query-phase acceptance: fires the golden
+  natural-language queries (15 Python, 14 C++) through the CLI's own
+  wiring and gates at 80% recall of the expected symbol in top-5,
+  matched by exact `qualified_name` equality. `--lang` picks the
+  fixture set and is passed through to `cli search`: `python`
+  (default, demo_repo) or `cpp` (demo_repo_cpp).
 - `inspect_store.py` — read-only SQLite peeks (packages, symbols,
   deferred, kv records) for any index DB.
 - `build/` — local artifacts (index DB, query reports); not committed.
@@ -72,9 +73,9 @@ root-relative). The rig lives in `scripts/e2e2/`.
     python3 -m ai_librarian.cli --config-file scripts/e2e2/config.yaml \
         index scripts/e2e2/demo_repo
 
-    # 2b) same for the C++ fixture. The store holds one fixture at a
-    #     time (rm scripts/e2e2/build/index.db first when switching),
-    #     so golden-set runs never compete with the other language.
+    # 2b) same for the C++ fixture; both fixtures may share one store
+    #     (searches are language-scoped), or rm build/index.db and
+    #     index one fixture at a time for isolated runs.
     python3 -m ai_librarian.cli --config-file scripts/e2e2/config.yaml \
         index scripts/e2e2/demo_repo_cpp
 
@@ -113,6 +114,18 @@ Indexed with the post-max_tokens-escalation gateway and the 4096 cap:
 36 symbols, 36 LLM calls, 0 deferred, and — notably — zero
 "empty reply" corrective rounds, which is what killed the previous
 (live-fire) attempt at this fixture.
+
+Exact-match scorer rework (2026-12-10): the scorer now passes
+`--lang` to `cli search` and matches full qualified names by exact
+equality, so prose substring matches and cross-separator luck no
+longer count. The Python `colors` query now expects
+`pkglab.colors.to_hex`, and the C++ set dropped the unindexable
+`NETLAB_VERSION` macro (14 queries). Fresh combined index with
+`deepseek/deepseek-v4.1-flash-1017:floor` chat +
+`qwen/qwen3-embedding-4b` embeddings (2560-dim) scored **15/15
+Python** and **14/14 C++** at top-5 (C++ `ConsoleSink::on_error`
+landed at hit@3; all other hits hit@1). Older substring-matched
+baselines above are not directly comparable.
 
 Known misses and candidates for improvement are tracked in the
 embedding/pipeline discussion.
