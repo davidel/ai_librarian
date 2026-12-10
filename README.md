@@ -184,16 +184,20 @@ or `off` to skip compile-db generation and use heuristic flags only.
 
 ## Search
 
-Once you have an index, search it from the shell:
+The index is multi-language: every package and symbol carries a
+canonical language key (`cpp`, `go`, `java`, `js`, `python`, `rust`),
+and every search must specify one. Once you have an index, search it
+from the shell:
 
 ```Shell
-ai-librarian search "parse a binary log record with a checksum"
-ai-librarian search "read parquet with column pruning" --limit 5 --json
+ai-librarian search "parse a binary log record with a checksum" --lang cpp
+ai-librarian search "read parquet with column pruning" --lang python --limit 5 --json
 ```
 
-Results are metadata cards — symbol name, qualified name, signature,
-summary, and where it's defined. No source text, so the results stay
-compact and cheap to read.
+Results are metadata cards — symbol name, qualified name, language,
+signature, summary, and where it's defined, all of the requested
+language. No source text, so the results stay compact and cheap to
+read.
 
 Exit codes: `0` = success, `1` = refused (empty index or unknown
 symbol), `2` = invalid query.
@@ -233,8 +237,9 @@ etc.):
 
 The agent then gets two tools:
 
-- `search_library(query, limit, rewrite, rerank)` — natural language
-  search over your indexed code.
+- `search_library(query, language, limit, rewrite, rerank)` — natural
+  language search over your indexed code in one canonical language
+  (`cpp`, `go`, `java`, `js`, `python`, `rust`); language is required.
 - `fetch_symbol_source(symbol_id, include_internal_deps)` — get the
   source for a specific symbol.
 

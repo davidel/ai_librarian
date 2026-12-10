@@ -57,10 +57,16 @@ def _package(package_id, name, version="v1", language="python"):
                        root_folder_name=name)
 
 
-def _symbol(name, summary, signature="def f(): ...", rel_path="mod.py", keywords=()):
+def _symbol(name,
+            summary,
+            signature="def f(): ...",
+            rel_path="mod.py",
+            keywords=(),
+            language="python"):
   return SymbolMetadata(
       symbol_id=SymbolMetadata.make_symbol_id("", name),
       package_id="",
+      language=language,
       kind="function",
       qualified_name=name,
       signature=signature,
@@ -130,6 +136,7 @@ def _fetch_symbol(symbol_id,
   return SymbolMetadata(
       symbol_id=symbol_id,
       package_id=package_id,
+      language="python",
       kind="function",
       qualified_name=name or symbol_id.rsplit("::", 1)[-1],
       signature="def f(): ...",
@@ -156,6 +163,7 @@ def test_search_library_tool_returns_agent_lean_dicts(tmp_path):
   engine = _engine(store, fake)
   results = mcp_server.search_library_tool(engine,
                                            "load parquet",
+                                           "python",
                                            rewrite=False,
                                            rerank=False)
   assert results and results[0]["symbol_id"] == "::load_parquet"
@@ -171,7 +179,11 @@ def test_search_library_tool_empty_index_maps_to_tool_error(tmp_path):
   fake = FakeLLM(model="m1")
   engine = _engine(store, fake)
   with pytest.raises(ToolError, match="index is empty"):
-    mcp_server.search_library_tool(engine, "anything", rewrite=False, rerank=False)
+    mcp_server.search_library_tool(engine,
+                                   "anything",
+                                   "python",
+                                   rewrite=False,
+                                   rerank=False)
   store.close()
 
 
@@ -185,7 +197,7 @@ def test_search_library_tool_empty_query_maps_to_tool_error(tmp_path):
   _seed(store, [{"name": "load_parquet", "summary": "loads parquet"}])
   engine = _engine(store, fake)
   with pytest.raises(ToolError, match="non-empty"):
-    mcp_server.search_library_tool(engine, "   ", rewrite=False, rerank=False)
+    mcp_server.search_library_tool(engine, "   ", "python", rewrite=False, rerank=False)
   store.close()
 
 
@@ -203,6 +215,7 @@ def test_search_library_tool_limit_passthrough(tmp_path):
   engine = _engine(store, fake)
   results = mcp_server.search_library_tool(engine,
                                            "load parquet",
+                                           "python",
                                            limit=1,
                                            rewrite=False,
                                            rerank=False)
@@ -226,6 +239,7 @@ def test_search_library_tool_runs_llm_pipeline_when_enabled(tmp_path):
   fake.queue("m1", _rerank_payload(["::parse_config", "::load_parquet"]))
   results = mcp_server.search_library_tool(engine,
                                            "load parquet",
+                                           "python",
                                            rewrite=True,
                                            rerank=True)
   assert results[0]["qualified_name"] == "parse_config"
@@ -295,6 +309,7 @@ def test_query_services_builds_working_pair(tmp_path):
   engine, fetcher = service.query_services(config, store, _gateway(fake))
   results = mcp_server.search_library_tool(engine,
                                            "load parquet",
+                                           "python",
                                            rewrite=False,
                                            rerank=False)
   assert results[0]["symbol_id"] == "::load_parquet"
@@ -346,7 +361,7 @@ def test_build_server_exposes_exactly_two_tools(tmp_path):
   assert names == ["search_library", "fetch_symbol_source"]
   schema = {t.name: t.input_schema for t in tools}
   assert set(schema["search_library"]["properties"]) == {
-      "query", "limit", "rewrite", "rerank"
+      "query", "language", "limit", "rewrite", "rerank"
   }
   assert set(schema["fetch_symbol_source"]["properties"]) == {
       "symbol_id", "include_internal_deps"
@@ -472,11 +487,13 @@ def test_search_library_tool_default_limit_comes_from_shared_constant(tmp_path):
   engine = _engine(store, fake)
   both = mcp_server.search_library_tool(engine,
                                         "load parquet",
+                                        "python",
                                         rewrite=False,
                                         rerank=False)
   assert len(both) == 2
   one = mcp_server.search_library_tool(engine,
                                        "load parquet",
+                                       "python",
                                        limit=1,
                                        rewrite=False,
                                        rerank=False)

@@ -5,6 +5,7 @@ import pickle
 import pytest
 
 from ai_librarian.models import (
+    LANGUAGE_TAGS,
     ExtractedSymbol,
     InstallSpec,
     PackageRecord,
@@ -89,6 +90,7 @@ def test_wire_models_survive_pickle_roundtrip():
   sym = SymbolMetadata(
       symbol_id="demo::Util.run",
       package_id="demo",
+      language="python",
       kind="method",
       qualified_name="Util.run",
       signature="def run(self): ...",
@@ -110,6 +112,7 @@ def test_symbol_metadata_method_requires_parent():
   with pytest.raises(ValueError):
     SymbolMetadata(symbol_id="demo::Util.run",
                    package_id="demo",
+                   language="python",
                    kind="method",
                    qualified_name="Util.run",
                    signature="def run(self): ...",
@@ -117,9 +120,54 @@ def test_symbol_metadata_method_requires_parent():
                    coordinates=None)
 
 
+def test_language_tags_are_the_canonical_set():
+  assert LANGUAGE_TAGS == ("cpp", "go", "java", "js", "python", "rust")
+
+
+@pytest.mark.parametrize("bad", ["c++", "C++", "Java", "py", "javascript", ""])
+def test_noncanonical_language_rejected(bad):
+  with pytest.raises(ValueError):
+    PackageRecord(package_id="demo",
+                  name="demo",
+                  version="1.0",
+                  language=bad,
+                  origin_type="local",
+                  root_folder_name="demo")
+  with pytest.raises(ValueError):
+    SymbolMetadata(symbol_id="demo::f",
+                   package_id="demo",
+                   language=bad,
+                   kind="function",
+                   qualified_name="f",
+                   signature="def f(): ...",
+                   summary="Does f.",
+                   coordinates=None)
+
+
+@pytest.mark.parametrize("good", LANGUAGE_TAGS)
+def test_canonical_languages_accepted(good):
+  package = PackageRecord(package_id="demo",
+                          name="demo",
+                          version="1.0",
+                          language=good,
+                          origin_type="local",
+                          root_folder_name="demo")
+  assert package.language == good
+  symbol = SymbolMetadata(symbol_id="demo::f",
+                          package_id="demo",
+                          language=good,
+                          kind="function",
+                          qualified_name="f",
+                          signature="f",
+                          summary="Does f.",
+                          coordinates=None)
+  assert symbol.language == good
+
+
 def test_symbol_metadata_global_kind_accepted():
   symbol = SymbolMetadata(symbol_id="demo::MAX",
                           package_id="demo",
+                          language="python",
                           kind="global",
                           qualified_name="MAX",
                           signature="MAX = 8",
@@ -130,6 +178,7 @@ def test_symbol_metadata_global_kind_accepted():
   # is equally welcome.
   symbol = SymbolMetadata(symbol_id="demo::logger",
                           package_id="demo",
+                          language="python",
                           kind="global",
                           qualified_name="logger",
                           signature="logger = logging.getLogger(__name__)",
@@ -142,6 +191,7 @@ def test_symbol_metadata_rejects_unknown_kind():
   with pytest.raises(ValueError):
     SymbolMetadata(symbol_id="demo::f",
                    package_id="demo",
+                   language="python",
                    kind="macro",
                    qualified_name="f",
                    signature="f",
@@ -153,6 +203,7 @@ def test_symbol_metadata_summary_budget():
   with pytest.raises(ValueError):
     SymbolMetadata(symbol_id="demo::f",
                    package_id="demo",
+                   language="python",
                    kind="function",
                    qualified_name="f",
                    signature="def f(): ...",
@@ -163,6 +214,7 @@ def test_symbol_metadata_summary_budget():
 def test_symbol_metadata_summary_budget_is_configurable():
   kwargs = dict(symbol_id="demo::f",
                 package_id="demo",
+                language="python",
                 kind="function",
                 qualified_name="f",
                 signature="def f(): ...",
@@ -188,6 +240,7 @@ def test_symbol_metadata_roundtrip_with_nested_records():
                                  ast_hash="deadbeef")
   symbol = SymbolMetadata(symbol_id=SymbolMetadata.make_symbol_id("demo", "f"),
                           package_id="demo",
+                          language="python",
                           kind="function",
                           qualified_name="f",
                           signature="def f(x): ...",

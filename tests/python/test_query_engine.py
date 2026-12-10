@@ -54,10 +54,16 @@ def _package(package_id="", name="pkg", version="v1", language="python"):
                        root_folder_name=name)
 
 
-def _symbol(name, summary, signature="def f(): ...", rel_path="mod.py", keywords=()):
+def _symbol(name,
+            summary,
+            signature="def f(): ...",
+            rel_path="mod.py",
+            keywords=(),
+            language="python"):
   return SymbolMetadata(
       symbol_id=SymbolMetadata.make_symbol_id("", name),
       package_id="",
+      language=language,
       kind="function",
       qualified_name=name,
       signature=signature,
@@ -135,7 +141,7 @@ def test_search_without_llm_uses_raw_query_on_both_channels(store):
       },
   ])
   engine = SearchEngine(store, gateway=None)
-  results = engine.search("load parquet rows", rewrite=False)
+  results = engine.search("load parquet rows", "python", rewrite=False)
   assert results, "raw lexical query should hit the seeded summary"
   assert results[0]["qualified_name"] == "load_parquet"
   assert results[0]["package_name"] == "pkg"
@@ -155,11 +161,12 @@ def test_search_results_unchanged(store):
       },
   ])
   engine = SearchEngine(store, gateway=None)
-  results = engine.search("load parquet rows", rewrite=False)
+  results = engine.search("load parquet rows", "python", rewrite=False)
   assert results
   assert set(results[0]) == {
       "symbol_id",
       "qualified_name",
+      "language",
       "kind",
       "signature",
       "summary",
@@ -183,7 +190,7 @@ def test_search_rewrites_via_llm(store):
   # exactly one LLM invocation must happen.
   transport.queue("m1", _rewrite_payload(lexical="read table parquet"))
   engine = SearchEngine(store, gateway)
-  results = engine.search("how do I load parquet", rewrite=True, rerank=False)
+  results = engine.search("how do I load parquet", "python", rewrite=True, rerank=False)
   assert len(transport.invocations) == 1
   assert results[0]["qualified_name"] == "read_table"
 
@@ -204,7 +211,7 @@ def test_search_rewrite_failure_degrades_to_raw(store):
   for _ in range(3):
     transport.queue("m1", json.dumps({"wrong": "shape"}))
   engine = SearchEngine(store, gateway)
-  results = engine.search("load parquet rows", rewrite=True, rerank=False)
+  results = engine.search("load parquet rows", "python", rewrite=True, rerank=False)
   assert results[0]["qualified_name"] == "load_parquet"
 
 
@@ -238,7 +245,7 @@ def test_search_rerank_reorders_candidates(store):
       "m1",
       json.dumps({"ranking": ["::alpha_cleanup", "::alpha_parse", "::beta_render"]}))
   engine = SearchEngine(store, gateway)
-  results = engine.search("parse text", limit=3, rewrite=True, rerank=True)
+  results = engine.search("parse text", "python", limit=3, rewrite=True, rerank=True)
   assert [r["qualified_name"] for r in results
          ] == ["alpha_cleanup", "alpha_parse", "beta_render"]
 
@@ -271,7 +278,7 @@ def test_search_rerank_failure_keeps_fused_order(store):
   for _ in range(3):
     transport.queue("m1", json.dumps({"ranking": "not-a-list"}))
   engine = SearchEngine(store, gateway)
-  results = engine.search("parse text", limit=3, rewrite=True, rerank=True)
+  results = engine.search("parse text", "python", limit=3, rewrite=True, rerank=True)
   names = [r["qualified_name"] for r in results]
   assert names != ["alpha_cleanup", "alpha_parse",
                    "beta_render"], "fused order must survive a failed rerank"
@@ -297,20 +304,20 @@ def test_search_limit_is_respected(store):
       },
   ])
   engine = SearchEngine(store, gateway=None)
-  results = engine.search("parse render tokens", limit=2, rewrite=False)
+  results = engine.search("parse render tokens", "python", limit=2, rewrite=False)
   assert len(results) == 2
 
 
 def test_search_empty_index_is_a_clean_error(store):
   engine = SearchEngine(store, gateway=None)
   with pytest.raises(LookupError, match="index is empty"):
-    engine.search("anything")
+    engine.search("anything", "python")
 
 
 def test_search_rejects_empty_query(store):
   engine = SearchEngine(store, gateway=None)
   with pytest.raises(ValueError, match="non-empty"):
-    engine.search("   ")
+    engine.search("   ", "python")
 
 
 def test_search_lexical_failure_degrades_to_vector_channel(tmp_path):
@@ -323,7 +330,7 @@ def test_search_lexical_failure_degrades_to_vector_channel(tmp_path):
 
   class _BrokenTextStore(SQLiteIndexStore):
 
-    def search_text(self, query, limit=10):
+    def search_text(self, query, language, limit=10):
       raise sqlite3.OperationalError('fts5: syntax error near "AND ("')
 
   broken = _BrokenTextStore(uri=str(tmp_path / "index.db"),
@@ -341,7 +348,7 @@ def test_search_lexical_failure_degrades_to_vector_channel(tmp_path):
                                            semantic="parse text"))
     gateway = _query_gateway(transport)
     engine = SearchEngine(broken, gateway=gateway)
-    results = engine.search("parses AND (")
+    results = engine.search("parses AND (", "python")
     assert results, "search must degrade to vector-only recall"
     assert results[0]["qualified_name"] == "alpha_parse"
   finally:
@@ -363,12 +370,12 @@ class _ScriptedChannelsStore:
     self.channel_limits = []
     self.symbol_gets = []
 
-  def search_text(self, query, limit):
-    self.channel_limits.append(("text", limit))
+  def search_text(self, query, language, limit):
+    self.channel_limits.append(("text", limit, language))
     return [{"symbol_id": sid, "score": 1.0} for sid in self._lexical]
 
-  def search_vector(self, embedding, limit):
-    self.channel_limits.append(("vector", limit))
+  def search_vector(self, embedding, language, limit):
+    self.channel_limits.append(("vector", limit, language))
     return [{"symbol_id": sid, "score": 1.0} for sid in self._vector]
 
   def scan(self, kind):
@@ -381,6 +388,7 @@ class _ScriptedChannelsStore:
       self.symbol_gets.append(key)
       return {
           "qualified_name": f"q-{key}",
+          "language": "python",
           "kind": "function",
           "signature": f"def {key}(): ...",
           "summary": f"summary {key}",
@@ -394,10 +402,10 @@ class _ScriptedChannelsStore:
 def test_search_threads_fetch_k_to_both_channels():
   store = _ScriptedChannelsStore(["a", "b", "c"], ["a", "b", "c"])
   engine = SearchEngine(store, gateway=None, fetch_k=3)
-  results = engine.search("anything", rewrite=False, rerank=False)
+  results = engine.search("anything", "python", rewrite=False, rerank=False)
   # The configured recall width reaches every channel exactly; with no
   # gateway the vector channel is skipped entirely.
-  assert store.channel_limits == [("text", 3)]
+  assert store.channel_limits == [("text", 3, "python")]
   assert [r["qualified_name"] for r in results] == ["q-a", "q-b", "q-c"]
 
 
@@ -410,7 +418,7 @@ def test_search_rerank_pool_cut_reorders_within_pool_only():
   transport.queue("m1", json.dumps({"ranking": ["b", "a"]}))
   gateway = _query_gateway(transport)
   engine = SearchEngine(store, gateway, fetch_k=2, rerank_pool=2)
-  results = engine.search("anything", limit=3, rewrite=False, rerank=True)
+  results = engine.search("anything", "python", limit=3, rewrite=False, rerank=True)
   assert [r["qualified_name"] for r in results] == ["q-b", "q-a", "q-c"]
   # Pool cut is real: the rerank prompt phase fetched summaries for
   # exactly the first `rerank_pool` fused ids (materialize lookups come

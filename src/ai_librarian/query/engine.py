@@ -18,6 +18,7 @@ from ai_librarian.config.defaults import (
 )
 from ai_librarian.llm import prompts
 from ai_librarian.llm.gateway import GatewayError
+from ai_librarian.models import validate_language
 
 __all__ = ["SearchEngine"]
 
@@ -98,6 +99,7 @@ def _make_result_dict(record, package_name):
   return {
       "symbol_id": record.get("symbol_id"),
       "qualified_name": record.get("qualified_name"),
+      "language": record.get("language"),
       "kind": record.get("kind"),
       "signature": record.get("signature"),
       "summary": record.get("summary"),
@@ -154,40 +156,53 @@ class SearchEngine:
     self._fetch_k = fetch_k
     self._rerank_pool = rerank_pool
 
-  def search(self, query, limit=QUERY_SEARCH_LIMIT, rewrite=True, rerank=True):
+  def search(self,
+             query,
+             language,
+             limit=QUERY_SEARCH_LIMIT,
+             rewrite=True,
+             rerank=True):
     """Run the full search pipeline; returns ranked result dicts.
+
+    Language is mandatory: every query targets exactly one canonical
+    language key, and every result belongs to that language.
 
     Args:
       query: natural-language query as the agent phrased it.
+      language: one canonical tag from `models.LANGUAGE_TAGS`.
       limit: max results returned.
       rewrite: False skips the query LLM entirely (raw query on both
         channels).
       rerank: False keeps the fused order and skips the rerank call.
 
     Returns:
-      list of dicts: symbol_id, qualified_name, kind, signature,
-      summary, package_id, package_name.
+      list of dicts: symbol_id, qualified_name, language, kind,
+      signature, summary, package_id, package_name.
     """
+    validate_language(language)
     if not query or not query.strip():
       raise ValueError("Query must be a non-empty string")
     query = query.strip()
     if not self._store_has_packages():
       raise LookupError("The index is empty: run `ai-librarian index` first")
-    lexical, semantic, keywords = self._rewrite(query, rewrite)
+    lexical, semantic, keywords = self._rewrite(query, language, rewrite)
     # Channels return {"symbol_id", "score"} dicts; fusion only needs
     # the ranking, so the scores are dropped here.
     try:
       lexical_hits = [
-          hit["symbol_id"] for hit in self._store.search_text(lexical, self._fetch_k)
+          hit["symbol_id"]
+          for hit in self._store.search_text(lexical, language, self._fetch_k)
       ]
     except sqlite3.Error as error:
       # A malformed FTS5 expression must never kill a search: degrade to
       # vector-only recall, mirroring the rewrite/rerank degradation.
       _LOG.warning("Lexical search failed (%s); vector channel only", error)
       lexical_hits = []
-    semantic_hits = [hit["symbol_id"] for hit in self._search_semantic(semantic)]
+    semantic_hits = [
+        hit["symbol_id"] for hit in self._search_semantic(semantic, language)
+    ]
     fused = _reciprocal_rank_fusion([lexical_hits, semantic_hits])
-    ordering = self._rerank(query, keywords, fused, rerank)
+    ordering = self._rerank(query, language, keywords, fused, rerank)
     return self._materialize(ordering, limit)
 
   def _store_has_packages(self):
@@ -195,11 +210,11 @@ class SearchEngine:
       return True
     return False
 
-  def _rewrite(self, query, enabled):
+  def _rewrite(self, query, language, enabled):
     """LLM rewrite, degrading to the raw query on any failure."""
     if not enabled or self._gateway is None:
       return query, query, []
-    prompt = prompts.QUERY_REWRITE_PROMPT.format(query=query)
+    prompt = prompts.QUERY_REWRITE_PROMPT.format(query=query, language=language)
     try:
       raw = self._gateway.chat_json(
           prompt,
@@ -211,7 +226,7 @@ class SearchEngine:
       return query, query, []
     return raw["lexical"], raw["semantic"], raw.get("keywords") or []
 
-  def _search_semantic(self, text):
+  def _search_semantic(self, text, language):
     """Vector channel; embeds via the query gateway when present."""
     if self._gateway is None:
       return []
@@ -220,9 +235,9 @@ class SearchEngine:
     except GatewayError as error:
       _LOG.warning("Embedding failed (%s); vector channel skipped", error)
       return []
-    return self._store.search_vector(embedding, self._fetch_k)
+    return self._store.search_vector(embedding, language, self._fetch_k)
 
-  def _rerank(self, query, keywords, fused, enabled):
+  def _rerank(self, query, language, keywords, fused, enabled):
     """LLM rerank of the fused top pool, degrading to fused order."""
     if not enabled or self._gateway is None or len(fused) < 2:
       return [symbol_id for symbol_id, _ in fused]
@@ -234,7 +249,9 @@ class SearchEngine:
                    len(missing))
       return [symbol_id for symbol_id, _ in fused]
     candidates = "\n".join(f"{sid}, {summary_by_id[sid]}" for sid in pool)
-    prompt = prompts.RERANK_PROMPT.format(query=query, candidates=candidates)
+    prompt = prompts.RERANK_PROMPT.format(query=query,
+                                          language=language,
+                                          candidates=candidates)
     try:
       raw = self._gateway.chat_json(
           prompt,

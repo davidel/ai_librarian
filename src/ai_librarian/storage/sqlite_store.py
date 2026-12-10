@@ -110,6 +110,7 @@ CREATE TABLE IF NOT EXISTS packages (
 CREATE TABLE IF NOT EXISTS symbols (
   symbol_id TEXT PRIMARY KEY,
   package_id TEXT NOT NULL,
+  language TEXT NOT NULL,
   parent_symbol_id TEXT,
   kind TEXT NOT NULL,
   qualified_name TEXT NOT NULL,
@@ -117,6 +118,7 @@ CREATE TABLE IF NOT EXISTS symbols (
   summary TEXT,
   parameters_desc TEXT
 );
+CREATE INDEX IF NOT EXISTS symbols_by_language ON symbols (language);
 CREATE TABLE IF NOT EXISTS symbol_dependencies (
   symbol_id TEXT NOT NULL,
   dependency_id TEXT NOT NULL,
@@ -310,8 +312,8 @@ class SQLiteIndexStore(IndexStore):
                                (f"completed:{marker}",)).fetchone()
     return row is not None
 
-  def _search_text(self, query, limit=10):
-    """Full-text search over indexed symbol text (FTS5), returns up to `limit` hits."""
+  def _search_text(self, query, language, limit=10):
+    """FTS5 search restricted to one language, up to `limit` hits."""
     tokens = re.sub(r"[^\w ]+", " ", query).split()
     if not tokens:
       return []
@@ -324,22 +326,43 @@ class SQLiteIndexStore(IndexStore):
     match_expr = " OR ".join(quoted)
     with self._conn_lock:
       rows = self._conn.execute(
-          "SELECT symbol_id, bm25(symbols_fts) AS rank FROM symbols_fts"
-          " WHERE symbols_fts MATCH ? ORDER BY rank LIMIT ?",
-          (match_expr, limit),
+          "SELECT f.symbol_id, bm25(symbols_fts) AS rank FROM symbols_fts f"
+          " JOIN symbols s ON s.symbol_id = f.symbol_id"
+          " WHERE symbols_fts MATCH ? AND s.language = ?"
+          " ORDER BY rank LIMIT ?",
+          (match_expr, language, limit),
       ).fetchall()
     return [{"symbol_id": r[0], "score": -r[1]} for r in rows]
 
-  def _search_vector(self, embedding, limit=10):
-    """Vector (semantic) search over symbol embeddings, up to `limit` hits."""
+  def _search_vector(self, embedding, language, limit=10):
+    """Nearest neighbours within one language, up to `limit` hits.
+
+    vec0 cannot filter by language, so over-fetch with a growing K
+    and keep only rows of the requested language until `limit` hits
+    are filled or the language's symbols are exhausted.
+    """
+    if limit <= 0:
+      return []
     vec_json = json.dumps(embedding)
     with self._conn_lock:
-      rows = self._conn.execute(
-          "SELECT symbol_id, distance FROM symbols_vec"
-          " WHERE embedding MATCH vec_f32(?) AND k = ?",
-          (vec_json, limit),
-      ).fetchall()
-    return [{"symbol_id": r[0], "score": -r[1]} for r in rows]
+      # vec0's K spans every language, so the growth ceiling is the
+      # total embedded-symbol count, not this language's count.
+      total_all = self._conn.execute("SELECT COUNT(*) FROM symbols_vec").fetchone()[0]
+      hits = []
+      k = limit
+      while True:
+        rows = self._conn.execute(
+            "SELECT v.symbol_id, v.distance FROM symbols_vec v"
+            " JOIN symbols s ON s.symbol_id = v.symbol_id"
+            " WHERE v.embedding MATCH vec_f32(?) AND v.k = ?"
+            " AND s.language = ? ORDER BY v.distance",
+            (vec_json, k, language),
+        ).fetchall()
+        hits = [{"symbol_id": r[0], "score": -r[1]} for r in rows[:limit]]
+        if len(hits) >= limit or k >= total_all:
+          break
+        k = min(total_all, k * 2)
+    return hits
 
   def _transaction(self):
     return _ConnectionTransaction(self)
@@ -378,11 +401,12 @@ class SQLiteIndexStore(IndexStore):
       )
       # 2) relational row
       self._conn.execute(
-          "INSERT OR REPLACE INTO symbols (symbol_id, package_id, "
+          "INSERT OR REPLACE INTO symbols (symbol_id, package_id, language, "
           "parent_symbol_id, kind, qualified_name, signature, summary, "
-          "parameters_desc) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-          (symbol.symbol_id, symbol.package_id, symbol.parent_symbol_id, symbol.kind,
-           symbol.qualified_name, symbol.signature, symbol.summary, params_desc),
+          "parameters_desc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          (symbol.symbol_id, symbol.package_id, symbol.language,
+           symbol.parent_symbol_id, symbol.kind, symbol.qualified_name,
+           symbol.signature, symbol.summary, params_desc),
       )
       # 3) FTS row (replace semantics: delete + insert)
       self._conn.execute("DELETE FROM symbols_fts WHERE symbol_id = ?",

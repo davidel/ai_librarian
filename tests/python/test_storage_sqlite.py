@@ -42,10 +42,12 @@ def _make_symbol(symbol_id,
                  qualified_name,
                  summary,
                  parameters_desc=None,
-                 package_id="demo"):
+                 package_id="demo",
+                 language="python"):
   return SymbolMetadata(
       symbol_id=symbol_id,
       package_id=package_id,
+      language=language,
       kind="function",
       qualified_name=qualified_name,
       signature=f"def {qualified_name}(...): ...",
@@ -150,7 +152,7 @@ def test_bm25_ranking_prefers_on_topic_symbol(store):
   store.upsert_symbol(
       _make_symbol("demo::parse.tokenize", "parse.tokenize",
                    "Splits raw text into tokens for parsing."))
-  hits = store.search_text("mahalanobis distance", limit=5)
+  hits = store.search_text("mahalanobis distance", "python", limit=5)
   assert hits, "expected FTS hits"
   assert hits[0]["symbol_id"] == "demo::spatial.mahalanobis"
 
@@ -166,7 +168,7 @@ def test_parameter_names_are_not_indexed(store):
   store.upsert_symbol(symbol)
   # Searching the *name* of the placeholder parameter must not hit:
   # parameter names are index noise — only descriptions enter.
-  hits = store.search_text("xyzzy_quantum_parameter", limit=5)
+  hits = store.search_text("xyzzy_quantum_parameter", "python", limit=5)
   assert hits == []
 
 
@@ -175,7 +177,7 @@ def test_vector_nearest_neighbor_search(store):
     store.upsert_symbol(_make_symbol(f"demo::{symbol_id}", symbol_id,
                                      f"summary {symbol_id}"),
                         embedding=vec)
-  hits = store.search_vector(VECS["distance_fn"], limit=2)
+  hits = store.search_vector(VECS["distance_fn"], "python", limit=2)
   assert [h["symbol_id"] for h in hits][0] == "demo::distance_fn"
   assert "demo::parser" not in [h["symbol_id"] for h in hits]
 
@@ -191,9 +193,9 @@ def test_partial_update_keeps_other_symbols_searchable(store):
                       embedding=VECS["parser"])
   assert store.get_symbol("demo::drop")["summary"] == "now refactored"
   # The untouched symbol keeps FTS + vec + KV rows.
-  hits = store.search_text("unchanged", limit=5)
+  hits = store.search_text("unchanged", "python", limit=5)
   assert [h["symbol_id"] for h in hits] == ["demo::keep"]
-  vec_hits = store.search_vector(VECS["distance_fn"], limit=2)
+  vec_hits = store.search_vector(VECS["distance_fn"], "python", limit=2)
   assert "demo::keep" in [h["symbol_id"] for h in vec_hits]
 
 
@@ -217,9 +219,66 @@ def test_delete_symbol_removes_every_row(store):
                       })])
   store.delete_symbol("demo::gone")
   assert store.get_symbol("demo::gone") is None
-  assert store.search_text("to be deleted") == []
-  assert store.search_vector(VECS["distance_fn"]) == []
+  assert store.search_text("to be deleted", "python") == []
+  assert store.search_vector(VECS["distance_fn"], "python") == []
   assert store.kind_size("symbol") == 0
+
+
+def _seed_mixed_languages(store):
+  """One python + two cpp symbols sharing the token 'distance'."""
+  store.upsert_package(
+      PackageRecord(package_id="pydemo",
+                    name="pydemo",
+                    version="1.0",
+                    language="python",
+                    origin_type="local",
+                    root_folder_name="pydemo"))
+  store.upsert_package(
+      PackageRecord(package_id="cppdemo",
+                    name="cppdemo",
+                    version="1.0",
+                    language="cpp",
+                    origin_type="local",
+                    root_folder_name="cppdemo"))
+  store.upsert_symbol(_make_symbol("pydemo::distance_fn",
+                                   "distance_fn",
+                                   "Computes the distance between two points.",
+                                   package_id="pydemo",
+                                   language="python"),
+                      embedding=VECS["distance_fn"])
+  store.upsert_symbol(_make_symbol("cppdemo::netlab::distance",
+                                   "netlab::distance",
+                                   "Computes the distance between two points.",
+                                   package_id="cppdemo",
+                                   language="cpp"),
+                      embedding=VECS["distance_fn"])
+  store.upsert_symbol(_make_symbol("cppdemo::netlab::faraway",
+                                   "netlab::faraway",
+                                   "Unrelated cpp utility.",
+                                   package_id="cppdemo",
+                                   language="cpp"),
+                      embedding=VECS["parser"])
+
+
+def test_search_text_filters_by_language(store):
+  _seed_mixed_languages(store)
+  py_hits = store.search_text("distance", "python", limit=5)
+  assert [h["symbol_id"] for h in py_hits] == ["pydemo::distance_fn"]
+  cpp_hits = store.search_text("distance", "cpp", limit=5)
+  assert [h["symbol_id"] for h in cpp_hits] == ["cppdemo::netlab::distance"]
+  assert store.search_text("distance", "go", limit=5) == []
+
+
+def test_search_vector_filters_by_language(store):
+  _seed_mixed_languages(store)
+  # The python symbol is the nearest neighbour overall; a cpp query must
+  # still return the cpp symbol (over-fetch past the foreign hit) and
+  # never the python one.
+  cpp_hits = store.search_vector(VECS["distance_fn"], "cpp", limit=1)
+  assert [h["symbol_id"] for h in cpp_hits] == ["cppdemo::netlab::distance"]
+  py_hits = store.search_vector(VECS["distance_fn"], "python", limit=1)
+  assert [h["symbol_id"] for h in py_hits] == ["pydemo::distance_fn"]
+  assert store.search_vector(VECS["distance_fn"], "go", limit=1) == []
 
 
 def _seed_dep_graph(store):

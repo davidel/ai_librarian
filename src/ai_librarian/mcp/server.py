@@ -16,7 +16,7 @@ tool errors (so the server loop never crashes on a bad symbol_id).
 
 Two-phase discovery protocol over MCP:
 
-  Phase 1 — `search_library(query, limit)`:
+  Phase 1 — `search_library(query, language, limit)`:
     Client sends natural language; server calls
     `SearchEngine.search()` which runs query rewrite (LLM, degradable)
     -> hybrid recall (FTS5 + vec0) -> RRF -> LLM rerank (degradable)
@@ -44,9 +44,17 @@ reserved for the JSON-RPC protocol once `serve` runs.
 """
 
 import logging
+from typing import Literal
 
 from ai_librarian import service
 from ai_librarian.config.defaults import QUERY_SEARCH_LIMIT
+from ai_librarian.models import LANGUAGE_TAGS
+
+#: Canonical language keys advertised in the `search_library` schema.
+Language = Literal["cpp", "go", "java", "js", "python", "rust"]
+
+assert set(Language.__args__) == set(LANGUAGE_TAGS), \
+    "MCP Language Literal must mirror models.LANGUAGE_TAGS"
 
 _LOG = logging.getLogger("ai_librarian.mcp")
 
@@ -64,6 +72,7 @@ _SERVER_INSTRUCTIONS = (
 
 def search_library_tool(engine,
                         query,
+                        language,
                         limit=QUERY_SEARCH_LIMIT,
                         rewrite=True,
                         rerank=True):
@@ -74,7 +83,7 @@ def search_library_tool(engine,
   which surfaces as a tool error telling the caller to index first.
   """
   try:
-    return engine.search(query, limit=limit, rewrite=rewrite, rerank=rerank)
+    return engine.search(query, language, limit=limit, rewrite=rewrite, rerank=rerank)
   except (LookupError, ValueError) as exc:
     raise _tool_error(str(exc)) from exc
 
@@ -123,14 +132,19 @@ def build_server(config, store, gateway):
 
   @server.tool(
       name="search_library",
-      description="Search the indexed library for symbols matching a "
-      "natural-language query. Returns ranked results with symbol ids, "
-      "signatures and summaries (no source text; fetch it with "
-      "fetch_symbol_source).",
+      description="Search the indexed library for symbols of one language "
+      "matching a natural-language query. Returns ranked results with "
+      "symbol ids, signatures and summaries (no source text; fetch it "
+      "with fetch_symbol_source).",
   )
-  def search_library(query, limit=QUERY_SEARCH_LIMIT, rewrite=True, rerank=True):
+  def search_library(query: str,
+                     language: Language,
+                     limit: int = QUERY_SEARCH_LIMIT,
+                     rewrite: bool = True,
+                     rerank: bool = True):
     return search_library_tool(engine,
                                query,
+                               language,
                                limit=limit,
                                rewrite=rewrite,
                                rerank=rerank)

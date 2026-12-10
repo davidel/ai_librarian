@@ -488,8 +488,8 @@ def _index_lib_for_queries(tmp_path, monkeypatch):
 def test_search_subcommand_json(tmp_path, monkeypatch, capsys):
   _index_lib_for_queries(tmp_path, monkeypatch)
   code = main([
-      "--log_level", "error", "search", "helper", "--no-rewrite", "--no-rerank",
-      "--limit", "5", "--json"
+      "--log_level", "error", "search", "helper", "--lang", "python", "--no-rewrite",
+      "--no-rerank", "--limit", "5", "--json"
   ])
   assert code == 0
   results = json.loads(capsys.readouterr().out)
@@ -500,8 +500,10 @@ def test_search_subcommand_json(tmp_path, monkeypatch, capsys):
 
 def test_search_subcommand_table_output(tmp_path, monkeypatch, capsys):
   _index_lib_for_queries(tmp_path, monkeypatch)
-  code = main(
-      ["--log_level", "error", "search", "helper", "--no-rewrite", "--no-rerank"])
+  code = main([
+      "--log_level", "error", "search", "helper", "--lang", "python", "--no-rewrite",
+      "--no-rerank"
+  ])
   assert code == 0
   out = capsys.readouterr().out
   assert "helper" in out
@@ -511,8 +513,10 @@ def test_search_subcommand_table_output(tmp_path, monkeypatch, capsys):
 def test_search_empty_index_errors_and_exits_1(tmp_path, monkeypatch, capsys):
   db = str(tmp_path / "index.db")
   _patch_cli(monkeypatch, FakeLLM(model="m1"), db)
-  code = main(
-      ["--log_level", "error", "search", "anything", "--no-rewrite", "--no-rerank"])
+  code = main([
+      "--log_level", "error", "search", "anything", "--lang", "python", "--no-rewrite",
+      "--no-rerank"
+  ])
   captured = capsys.readouterr()
   assert code == 1
   assert "index is empty" in captured.err
@@ -534,6 +538,7 @@ def test_fetch_source_subcommand_local(tmp_path, monkeypatch, capsys):
   store.upsert_symbol(
       SymbolMetadata(symbol_id="mylib::helper",
                      package_id="local:mylib",
+                     language="python",
                      kind="function",
                      qualified_name="helper",
                      signature="def helper(x): ...",

@@ -58,6 +58,7 @@ def _symbol(symbol_id,
   return SymbolMetadata(
       symbol_id=symbol_id,
       package_id=package_id,
+      language="python",
       kind="function",
       qualified_name=name or symbol_id.rsplit("::", 1)[-1],
       signature=f"def {name or symbol_id}(): ...",

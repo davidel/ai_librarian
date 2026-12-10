@@ -69,6 +69,7 @@ from ai_librarian.indexer.source_loader import (
     load_source,
 )
 from ai_librarian.logging_setup import FailureTally, setup_logging
+from ai_librarian.models import LANGUAGE_TAGS
 from ai_librarian.parsing.clang_session import ClangSession
 from ai_librarian.parsing.pool import ParseWorkerPool
 
@@ -570,6 +571,7 @@ def _run_search(known, config, store):
   engine, _ = service.query_services(config, store, gateway)
   try:
     results = engine.search(known.query,
+                            known.lang,
                             limit=known.limit,
                             rewrite=not known.no_rewrite,
                             rerank=not known.no_rerank)
@@ -641,6 +643,10 @@ def _build_parsers():
   search = subparsers.add_parser("search",
                                  help="search_library: hybrid recall + LLM stages")
   search.add_argument("query", help="natural-language query for the indexed libraries")
+  search.add_argument("--lang",
+                      required=True,
+                      choices=LANGUAGE_TAGS,
+                      help="canonical language key of the query (mandatory)")
   search.add_argument("--limit",
                       type=int,
                       default=QUERY_SEARCH_LIMIT,

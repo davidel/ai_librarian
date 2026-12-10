@@ -735,6 +735,7 @@ class SummarizeStage:
     metadata = SymbolMetadata(
         symbol_id=symbol.symbol_id,
         package_id=package.package_id,
+        language=package.language,
         parent_symbol_id=symbol.parent_symbol_id,
         kind=symbol.kind,
         qualified_name=symbol.qualified_name,

@@ -56,6 +56,8 @@ Design notes:
 
 import hashlib
 
+from ai_librarian.models import LANGUAGE_TAGS
+
 __all__ = [
     "LanguageAdapter",
     "ParseError",
@@ -442,6 +444,9 @@ class AdapterRegistry:
     only needed for adapter classes with no extension binding.
     """
     name = adapter_cls.LANGUAGE_NAME
+    if name not in LANGUAGE_TAGS:
+      raise ValueError(f"{adapter_cls.__name__}.LANGUAGE_NAME must be one "
+                       f"of {LANGUAGE_TAGS!r}; got {name!r}")
     if name not in self._by_language:
       self._by_language[name] = adapter_cls
       self._language_order.append(name)

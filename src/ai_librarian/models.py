@@ -229,23 +229,27 @@ class InstallSpec(_Record):
     self.derived_from = derived_from
 
 
-def _language_tags():
-  """Adapter-declared language tags, imported lazily.
+#: Canonical language keys of the multi-language index, alphabetical.
+#: Every package and symbol carries exactly one of these standard names;
+#: adapters register under one of them, and every search must specify one.
+#: A new language's standard name is added here in the same change that
+#: ships its adapter.
+LANGUAGE_TAGS = ("cpp", "go", "java", "js", "python", "rust")
 
-  ``models`` is imported by nearly everything; ``parsing`` (tree-sitter,
-  libclang) must stay off its import path — the registry is read only
-  when a `PackageRecord` is constructed or validated.
-  """
-  from ai_librarian.parsing.base import languages
 
-  return languages()
+def validate_language(language, owner="language"):
+  """Return `language` if it is a canonical tag, else raise ValueError."""
+  if language not in LANGUAGE_TAGS:
+    raise ValueError(f"{owner} must be one of {LANGUAGE_TAGS!r}; "
+                     f"got {language!r}")
+  return language
 
 
 class PackageRecord(_Record):
   """Package identity, origin, and portable path anchors."""
 
   ORIGIN_TYPES = ("local", "github", "git_url")
-  LANGUAGES = ("python", "cpp")
+  LANGUAGES = LANGUAGE_TAGS
   FACT_ORIGINS = ("derived", "manifest", "unverified", "unknown")
 
   _NESTED_RECORDS = (("install_spec", InstallSpec),)
@@ -274,7 +278,7 @@ class PackageRecord(_Record):
       package_id: Stable ``{protocol}:{relative_path}`` id.
       name: Human-readable package name.
       version: Resolved version string.
-      language: One of the registered language tags.
+      language: One of LANGUAGE_TAGS (a canonical language key).
       origin_type: One of ORIGIN_TYPES.
       root_folder_name: Directory name at the package root.
       repo_url: Normalized remote URL (None for local packages).
@@ -310,11 +314,8 @@ class PackageRecord(_Record):
 
   @staticmethod
   def _check_language(language):
-    """Validate `language` against registered language tags."""
-    tags = _language_tags()
-    if tags and language not in tags:
-      raise ValueError(f"PackageRecord.language must be one of {tags!r}; "
-                       f"got {language!r}")
+    """Validate `language` against the canonical language keys."""
+    validate_language(language, owner="PackageRecord.language")
 
 
 class SourceCoordinate(_Record):
@@ -353,6 +354,7 @@ class SymbolMetadata(_Record):
       self,
       symbol_id,
       package_id,
+      language,
       kind,
       qualified_name,
       signature,
@@ -365,6 +367,7 @@ class SymbolMetadata(_Record):
       source_snapshot=None,
       max_summary_chars=300,
   ):
+    validate_language(language, owner="SymbolMetadata.language")
     if kind not in self.KINDS:
       raise ValueError(f"SymbolMetadata.kind must be one of {self.KINDS!r}")
     if kind == "method" and not parent_symbol_id:
@@ -373,6 +376,7 @@ class SymbolMetadata(_Record):
       raise ValueError(f"The summary must be <= {max_summary_chars} characters")
     self.symbol_id = symbol_id
     self.package_id = package_id
+    self.language = language
     self.parent_symbol_id = parent_symbol_id
     self.kind = kind
     self.qualified_name = qualified_name

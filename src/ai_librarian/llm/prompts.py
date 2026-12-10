@@ -125,8 +125,8 @@ QUERY_REWRITE_SYSTEM = (
     " phrasing for a code-symbol index. STRICT raw JSON only.")
 
 QUERY_REWRITE_PROMPT = """\
-Rewrite this query for hybrid (BM25 + vector) retrieval over code
-symbols: `{query}`
+Rewrite this {language} query for hybrid (BM25 + vector) retrieval over
+code symbols: `{query}`
 
 Return STRICT raw JSON with exactly these fields:
 {{
@@ -140,6 +140,7 @@ RERANK_SYSTEM = ("You rerank candidate code symbols against a query. STRICT raw 
                  " only.")
 
 RERANK_PROMPT = """\
+Language: {language}
 Query: `{query}`
 
 Candidates (symbol_id, summary):

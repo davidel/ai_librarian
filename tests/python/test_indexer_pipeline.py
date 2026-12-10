@@ -129,7 +129,7 @@ def test_llm_failure_persists_structural_row_and_defers(store, tmp_path):
   assert stored["package_id"] == "local:pkg"
   assert stored["coordinates"]["relative_path"] == "pkg/mod_a.py"
   assert any(result["symbol_id"] == "::pkg.mod_a.helper"
-             for result in store.search_text("helper", limit=5))
+             for result in store.search_text("helper", "python", limit=5))
   ledger = store.get("symbol", "pkg:local:pkg:deferred")
   assert ledger, "deferred ledger must survive the run"
   reasons = {entry["reason"] for entry in ledger.values()}
@@ -224,7 +224,7 @@ def test_globals_become_searchable_symbols(store, tmp_path):
   # The module still records its import wiring.
   assert store.get("symbol", "pkg:local:pkg:imports") is not None
   # Constants are retrievable through text search.
-  hits = {r["symbol_id"] for r in store.search_text("USER_AGENT", limit=5)}
+  hits = {r["symbol_id"] for r in store.search_text("USER_AGENT", "python", limit=5)}
   assert hits, "constant USER_AGENT must be findable by its name"
   assert any("constants" in hit for hit in hits), hits
 
@@ -275,7 +275,7 @@ def test_repair_round_heals_oversized_summary(store, tmp_path):
   stats = IndexPipeline(store, _gateway(healthy), _package(), workspace).run()
   assert stats["deferred_symbols"] == 0
   assert store.get("symbol", "pkg:local:pkg:deferred") is None
-  assert store.search_text("helper", limit=5)
+  assert store.search_text("helper", "python", limit=5)
 
 
 def test_unexpected_llm_error_defers_instead_of_crashing(store, tmp_path):
@@ -341,7 +341,7 @@ def test_cascade_defers_consumers_of_failed_dependency(store, tmp_path):
   assert stats["deferred_symbols"] == 0, "transient blip must heal in-run"
   stored = store.get("symbol", "::pkg.mod_b.caller")
   assert stored is not None and stored["summary"]
-  hits = store.search_text("caller", limit=5)
+  hits = store.search_text("caller", "python", limit=5)
   assert any(result["symbol_id"] == "::pkg.mod_b.caller" for result in hits)
 
 
@@ -515,7 +515,7 @@ def test_full_run_summarizes_and_persists(store, tmp_path):
   stats = IndexPipeline(store, gateway, _package(), workspace).run()
   assert stats["symbols"] == 2  # helper + caller
   assert stats["llm_calls"] == 2
-  hits = store.search_text("helper", limit=5)
+  hits = store.search_text("helper", "python", limit=5)
   assert hits, "helper must be searchable after indexing"
   stored = store.get("symbol", "::pkg.mod_a.helper")
   assert stored["summary"]

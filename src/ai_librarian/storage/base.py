@@ -112,14 +112,18 @@ class IndexStore:
     """Return True if `marker` was previously recorded complete."""
     raise NotImplementedError
 
-  def search_text(self, query, limit=10):
-    """Full-text search over indexed symbol text; returns up to `limit`
-    hits. Raises `UnsupportedCapabilityError` if not supported."""
+  def search_text(self, query, language, limit=10):
+    """Full-text search over one language's indexed symbol text; returns
+    up to `limit` hits. `language` is a required canonical key
+    (`models.LANGUAGE_TAGS`). Raises `UnsupportedCapabilityError` if not
+    supported."""
     raise NotImplementedError
 
-  def search_vector(self, embedding, limit=10):
-    """Vector (semantic) search over symbol embeddings; returns up to
-    `limit` hits. Raises `UnsupportedCapabilityError` if not supported."""
+  def search_vector(self, embedding, language, limit=10):
+    """Vector (semantic) search over one language's symbol embeddings;
+    returns up to `limit` hits. `language` is a required canonical key
+    (`models.LANGUAGE_TAGS`). Raises `UnsupportedCapabilityError` if not
+    supported."""
     raise NotImplementedError
 
   def transaction(self):
@@ -171,13 +175,13 @@ def _noop_transaction(store):
 class _SearchMethodsMixin:
   """Capability-guarded public wrappers for optional store features."""
 
-  def search_text(self, query, limit=10):
+  def search_text(self, query, language, limit=10):
     _require_capability(self, CAP_TEXT_SEARCH)
-    return self._search_text(query, limit)
+    return self._search_text(query, language, limit)
 
-  def search_vector(self, embedding, limit=10):
+  def search_vector(self, embedding, language, limit=10):
     _require_capability(self, CAP_VECTOR_SEARCH)
-    return self._search_vector(embedding, limit)
+    return self._search_vector(embedding, language, limit)
 
   def transaction(self):
     if CAP_ATOMIC_MULTI_KEY in self.CAPABILITIES:
