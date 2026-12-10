@@ -231,8 +231,8 @@ class IndexPipeline:
         usage=state.gate.usage,
         websearch_lanes=state.gate.websearch_lanes,
         websearch_findings=state.websearch.websearch_findings)
-    # GC: prune stale symbols (source deleted/renamed).
-    removed = self._gc_stage.run(graph)
+    # GC: prune stale symbols and stored files (source deleted/renamed).
+    removed = self._gc_stage.run(graph, present_paths=state.parse.present_files)
     # Bookkeeping: persist tail-of-run records.
     dep_tree_hash = graph.dependency_tree_hash()
     self._bookkeeping_stage.run(gate_mapping, dep_tree_hash)

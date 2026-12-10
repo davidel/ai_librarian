@@ -57,7 +57,9 @@ _SERVER_INSTRUCTIONS = (
     "fetch_symbol_source to read the real implementation (signature, "
     "docstring, source lines) before reimplementing anything. Prefer "
     "indexing a package with `ai-librarian index` first if the library "
-    "you need is not present.")
+    "fetch_symbol_source also returns a `package` block describing "
+    "how the library is meant to be present (provisioning is a "
+    "precondition to check, not a command to run).")
 
 
 def search_library_tool(engine,
@@ -78,9 +80,9 @@ def search_library_tool(engine,
 
 
 def fetch_symbol_source_tool(fetcher, symbol_id, include_internal_deps=False):
-  """MCP `fetch_symbol_source`: text-or-URL source for one symbol.
+  """MCP `fetch_symbol_source`: stored source text for one symbol.
 
-  Returns the fetcher's dict (source_text, source_url, source_location,
+  Returns the fetcher's dict (source_text, source_location,
   and — when requested — depth-1 cross-package internal deps). Unknown
   ids raise `LookupError`; malformed ones `ValueError`; both surface as
   tool errors.
@@ -136,10 +138,24 @@ def build_server(config, store, gateway):
   @server.tool(
       name="fetch_symbol_source",
       description="Fetch the full source of one symbol by its symbol_id "
-      "(as returned by search_library): local text when the package lives "
-      "under a configured source root, otherwise a permanent viewer URL. "
+      "(as returned by search_library): the exact text stored in the "
+      "index at indexing time, or an honest unavailable result when no "
+      "stored text covers the symbol. "
       "Set include_internal_deps to also pull direct callees that live in "
-      "other packages.",
+      "other packages. The result also carries a `package` block "
+      "describing how the owning library is meant to be present; its "
+      "`provisioning` (which may be null when no install spec was "
+      "generated) is a precondition to check, not a command to run. "
+      "`verification` meanings: 'manifest' = install name cross-checked "
+      "against the package manifest; 'unverified' = model proposal, "
+      "not cross-checked; 'stripped' = generation refused, consult "
+      "`derived_from`. Each result also carries an `interpretation` "
+      "(how to import or include the symbol; kind 'unknown' when "
+      "nothing honest can be derived) and the package block's `link` "
+      "(CMake targets) and `invocation` (console scripts) when "
+      "declared. Provenance values: 'derived' = computed from the "
+      "tree, 'manifest' = declared in a manifest, 'unverified' = "
+      "model proposal, 'unknown' = nothing known.",
   )
   def fetch_symbol_source(symbol_id, include_internal_deps=False):
     return fetch_symbol_source_tool(fetcher,

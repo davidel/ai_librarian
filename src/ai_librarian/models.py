@@ -74,6 +74,48 @@ def _validate_string_list(name, value):
   return list(value)
 
 
+def _validate_string_tuple(name, value):
+  """Validate `value` as a sequence of str, normalizing to a tuple.
+
+  Args:
+    name: field name used in error messages.
+    value: the value to validate (list or tuple of str).
+
+  Returns:
+    A tuple of str (copy of the input).
+  """
+  if (not isinstance(value, (list, tuple)) or
+      not all(isinstance(item, str) for item in value)):
+    raise TypeError(f"Field {name} must be a tuple of str")
+  return tuple(value)
+
+
+def _validate_string_map(name, value):
+  """Validate `value` as a dict of str to str, normalizing None to {}.
+
+  Args:
+    name: field name used in error messages.
+    value: the value to validate, or None to return {}.
+
+  Returns:
+    A dict of str to str (copy of the input).
+  """
+  if value is None:
+    return {}
+  if (not isinstance(value, dict) or not all(
+      isinstance(key, str) and isinstance(item, str) for key, item in value.items())):
+    raise TypeError(f"Field {name} must be a dict of str to str")
+  return dict(value)
+
+
+def _validate_fact_origin(name, value):
+  """Validate a fact-provenance value against the shared vocabulary."""
+  if value not in PackageRecord.FACT_ORIGINS:
+    raise ValueError(f"PackageRecord.{name} must be one of "
+                     f"{PackageRecord.FACT_ORIGINS!r}")
+  return value
+
+
 def _require_type(name, value, expected, allow_none=False):
   """Type-check `value` against `expected`, returning None if allowed.
 
@@ -204,8 +246,10 @@ class PackageRecord(_Record):
 
   ORIGIN_TYPES = ("local", "github", "git_url")
   LANGUAGES = ("python", "cpp")
+  FACT_ORIGINS = ("derived", "manifest", "unverified", "unknown")
 
   _NESTED_RECORDS = (("install_spec", InstallSpec),)
+  _TUPLE_LISTS = ("import_roots", "cmake_targets")
 
   def __init__(
       self,
@@ -218,6 +262,11 @@ class PackageRecord(_Record):
       repo_url=None,
       repo_subpath="",
       install_spec=None,
+      import_roots=(),
+      import_origin="unknown",
+      cmake_targets=(),
+      cmake_origin="unknown",
+      script_names=None,
   ):
     """Create a portable package identity record.
 
@@ -231,6 +280,14 @@ class PackageRecord(_Record):
       repo_url: Normalized remote URL (None for local packages).
       repo_subpath: Subpath within the repo (default "").
       install_spec: Resolved InstallSpec or None.
+      import_roots: Top-level importable names derived from the tree
+        or declared by a manifest (Python packages).
+      import_origin: Provenance of `import_roots`.
+      cmake_targets: Linkable CMake target names declared by the
+        package's CMake manifests.
+      cmake_origin: Provenance of `cmake_targets`.
+      script_names: Console entry-point names mapped to their
+        ``module:func`` targets.
     """
     if origin_type not in self.ORIGIN_TYPES:
       raise ValueError(
@@ -245,6 +302,11 @@ class PackageRecord(_Record):
     self.root_folder_name = root_folder_name
     self.repo_subpath = repo_subpath
     self.install_spec = install_spec
+    self.import_roots = _validate_string_tuple("import_roots", import_roots)
+    self.import_origin = _validate_fact_origin("import_origin", import_origin)
+    self.cmake_targets = _validate_string_tuple("cmake_targets", cmake_targets)
+    self.cmake_origin = _validate_fact_origin("cmake_origin", cmake_origin)
+    self.script_names = _validate_string_map("script_names", script_names)
 
   @staticmethod
   def _check_language(language):

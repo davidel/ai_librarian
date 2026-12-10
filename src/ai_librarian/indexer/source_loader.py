@@ -72,6 +72,7 @@ import ast
 import fnmatch
 import hashlib
 import json
+import keyword as python_keyword
 import os
 import re
 import shutil
@@ -92,6 +93,7 @@ __all__ = [
     "ManifestInfo",
     "LoadedSource",
     "SourceLoadError",
+    "STORED_MANIFEST_PATHS",
     "load_source",
     "cleanup_loaded_source",
     "parse_remote_target",
@@ -110,11 +112,19 @@ class SourceLoadError(Exception):
 #: the package root; ``kind`` is one of MANIFEST_KINDS. ``project_name``
 #: and ``declared_dependencies`` carry only what a deterministic reader
 #: could honestly extract (never invented, empty when absent).
+#: ``cmake_targets`` holds linkable CMake target names in wire form,
+#: ``script_names`` maps console entry-point names to ``module:func``
+#: targets, and ``import_hints`` carries manifest-declared import
+#: roots worth cross-checking against the tree (sorted tuples;
+#: empties when the manifest says nothing usable).
 ManifestInfo = namedtuple(
     "ManifestInfo",
-    ["path", "kind", "project_name", "declared_dependencies"],
+    [
+        "path", "kind", "project_name", "declared_dependencies", "cmake_targets",
+        "script_names", "import_hints"
+    ],
 )
-ManifestInfo.__new__.__defaults__ = (None, ())
+ManifestInfo.__new__.__defaults__ = (None, (), (), {})
 
 #: Directories excluded from tree hashing (and from the language census):
 #: volatile or tool-owned content must not shift a content-hash version.
@@ -223,6 +233,16 @@ _MANIFEST_FILES = (
     ("README.md", "readme"),
 )
 
+#: Manifest files whose raw text is stored in the index. Makefile and
+#: README.md remain unscanned for source facts and are not stored.
+STORED_MANIFEST_PATHS = (
+    "pyproject.toml",
+    "setup.py",
+    "CMakeLists.txt",
+    "conanfile.txt",
+    "vcpkg.json",
+)
+
 #: Short git query wall time; init/remote-add/fetch of a pinned SHA is
 #: fast, only the clone itself needs the longer budget below.
 _GIT_QUERY_TIMEOUT_SECONDS = 30
@@ -248,10 +268,22 @@ def _git_timeout_seconds():
   return value
 
 
+def _store_manifests(store, package_id, package_root, manifests):
+  """Store in-scope manifest texts in the index."""
+  stored_paths = set(STORED_MANIFEST_PATHS)
+  for manifest in manifests:
+    if manifest.path not in stored_paths:
+      continue
+    text = _read_text(os.path.join(package_root, manifest.path))
+    store.put_file(package_id, manifest.path, text)
+
+
 def load_source(target,
                 source_roots=(),
                 git_clone_hosts=("*",),
-                git_allow_file_targets=False):
+                git_allow_file_targets=False,
+                *,
+                store):
   """Acquire a package source tree from a local path or git URL.
 
   Args:
@@ -267,6 +299,9 @@ def load_source(target,
     git_allow_file_targets: Opt-in switch for ``file:`` URLs (local
       filesystem clones). Off by default so agent-supplied targets
       cannot point the clone step at arbitrary local paths.
+    store: Index store receiving in-scope manifest texts under the
+      package identity. Required: acquisition always persists what it
+      reads, so the index stays self-contained.
 
   Returns:
     LoadedSource: identity record (a validated PackageRecord), the
@@ -285,8 +320,8 @@ def load_source(target,
   remote = parse_remote_target(target)
   if remote is not None:
     _check_remote_policy(remote, git_clone_hosts, git_allow_file_targets)
-    return _load_remote(remote)
-  return _load_local(target, tuple(source_roots))
+    return _load_remote(remote, store=store)
+  return _load_local(target, tuple(source_roots), store=store)
 
 
 def cleanup_loaded_source(loaded):
@@ -443,7 +478,7 @@ def parse_remote_target(target):
   }
 
 
-def _load_local(directory, source_roots):
+def _load_local(directory, source_roots, store):
   if not os.path.isdir(directory):
     raise SourceLoadError(f"Not an existing directory: {directory!r}")
   real = os.path.realpath(directory)
@@ -453,6 +488,7 @@ def _load_local(directory, source_roots):
   version = _local_version(real)
   manifests = _scan_manifests(real)
   language = _detect_language(real, manifests)
+  facts = _derive_package_facts(real, manifests, language)
   package = PackageRecord(
       package_id=package_id,
       name=root_folder_name,
@@ -460,7 +496,9 @@ def _load_local(directory, source_roots):
       language=language,
       origin_type="local",
       root_folder_name=root_folder_name,
+      **facts,
   )
+  _store_manifests(store, package_id, real, manifests)
   return LoadedSource(
       package=package,
       workspace_path=real,
@@ -540,7 +578,7 @@ def tree_content_hash(directory):
   return "sha256:" + digest.hexdigest()
 
 
-def _load_remote(remote):
+def _load_remote(remote, store):
   workspace_base = tempfile.mkdtemp(prefix="ai-librarian-src-")
   clone_dir = os.path.join(workspace_base, "repo")
   try:
@@ -555,6 +593,7 @@ def _load_remote(remote):
             f"{remote['clone_url']!r}")
     manifests = _scan_manifests(package_root)
     language = _detect_language(package_root, manifests)
+    facts = _derive_package_facts(package_root, manifests, language)
     package_id = f"{remote['kind']}:{remote['identity_path']}"
     root_folder_name = (remote["repo_subpath"].rpartition("/")[2]
                         if remote["repo_subpath"] else
@@ -568,7 +607,9 @@ def _load_remote(remote):
         repo_url=remote["base_url"],
         root_folder_name=root_folder_name,
         repo_subpath=remote["repo_subpath"],
+        **facts,
     )
+    _store_manifests(store, package_id, package_root, manifests)
   except BaseException:
     shutil.rmtree(workspace_base, ignore_errors=True)
     raise
@@ -624,21 +665,54 @@ def _scan_manifests(package_root):
       continue
     reader = _MANIFEST_READERS[kind]
     try:
-      project_name, dependencies = reader(full)
+      facts = reader(full)
     except (OSError, ValueError, SyntaxError, KeyError, json.JSONDecodeError,
             AttributeError, IndexError) as error:
       # A malformed manifest must not abort indexing; generation later
       # re-reads it and validation distrusts anything unverifiable.
-      project_name, dependencies = None, ()
+      facts = _ManifestFacts()
       del error  # recorded by the caller through kind-level absence
     found.append(
         ManifestInfo(
             path=filename,
             kind=kind,
-            project_name=project_name,
-            declared_dependencies=tuple(dependencies),
+            project_name=facts.project_name,
+            declared_dependencies=facts.declared_dependencies,
+            cmake_targets=facts.cmake_targets,
+            script_names=dict(facts.script_names),
+            import_hints=tuple(facts.import_hints),
         ))
   return tuple(found)
+
+
+class _ManifestFacts(
+    namedtuple(
+        "_ManifestFactsBase",
+        [
+            "project_name",
+            "declared_dependencies",
+            "cmake_targets",
+            "script_names",
+            "import_hints",
+        ],
+    )):
+  """Everything one manifest reader could honestly extract."""
+  __slots__ = ()
+
+  def __new__(cls,
+              project_name=None,
+              declared_dependencies=(),
+              cmake_targets=(),
+              script_names=None,
+              import_hints=()):
+    return super().__new__(
+        cls,
+        project_name,
+        _dedup(declared_dependencies),
+        tuple(cmake_targets),
+        dict(script_names or {}),
+        tuple(import_hints),
+    )
 
 
 def _read_pyproject(path):
@@ -650,7 +724,51 @@ def _read_pyproject(path):
   deps = [_normalize_pep508(dep) for dep in (project.get("dependencies") or [])]
   poetry_deps = ((data.get("tool") or {}).get("poetry") or {}).get("dependencies") or {}
   deps.extend(_normalize_pep508(key) for key in poetry_deps if key != "python")
-  return name, deps
+  scripts_raw = project.get("scripts") or {}
+  scripts = {}
+  if isinstance(scripts_raw, dict):
+    scripts = {
+        key: value
+        for key, value in scripts_raw.items()
+        if isinstance(key, str) and isinstance(value, str) and value
+    }
+  hints = _pyproject_import_hints(data.get("tool") or {})
+  return _ManifestFacts(project_name=name,
+                        declared_dependencies=deps,
+                        script_names=scripts,
+                        import_hints=hints)
+
+
+def _pyproject_import_hints(tool):
+  """Declared import roots from `[tool.setuptools]`/`[tool.poetry]`.
+
+  Each hint is ``"<root>"`` at the tree root or ``"<prefix>/<root>"``
+  under a `package-dir` prefix. Only constants are trusted.
+  """
+  setuptools = tool.get("setuptools") or {}
+  package_dir = setuptools.get("package-dir")
+  prefix = ""
+  if isinstance(package_dir, dict) and isinstance(package_dir.get(""), str):
+    prefix = package_dir[""].rstrip("/")
+  packages = setuptools.get("packages")
+  if isinstance(packages, list):
+    roots = []
+    for declared in packages:
+      if isinstance(declared, str) and declared:
+        top = declared.split(".")[0]
+        roots.append(f"{prefix}/{top}" if prefix else top)
+    return roots
+  if prefix:
+    return [prefix]
+  poetry = tool.get("poetry") or {}
+  poetry_packages = poetry.get("packages")
+  if isinstance(poetry_packages, list):
+    roots = []
+    for entry in poetry_packages:
+      if isinstance(entry, dict) and isinstance(entry.get("include"), str):
+        roots.append(entry["include"].split(".")[0])
+    return roots
+  return []
 
 
 def _read_setup_py(path):
@@ -663,6 +781,7 @@ def _read_setup_py(path):
   with open(path, encoding="utf-8") as handle:
     tree = ast.parse(handle.read(), filename=path)
   name, deps = None, []
+  scripts, hints = _setup_py_facts(tree)
   for node in ast.walk(tree):
     if not isinstance(node, ast.Call):
       continue
@@ -678,7 +797,61 @@ def _read_setup_py(path):
         for element in keyword.value.elts:
           if isinstance(element, ast.Constant) and isinstance(element.value, str):
             deps.append(_normalize_pep508(element.value))
-  return name, deps
+  return _ManifestFacts(project_name=name,
+                        declared_dependencies=deps,
+                        script_names=scripts,
+                        import_hints=hints)
+
+
+def _constant_str(node):
+  if isinstance(node, ast.Constant) and isinstance(node.value, str):
+    return node.value
+  return None
+
+
+def _setup_py_facts(tree):
+  """Constant ``entry_points`` console scripts + ``packages`` hints.
+
+  Only literal constants are trusted; anything dynamic stays unknown.
+  """
+  scripts = {}
+  hints = []
+  for node in ast.walk(tree):
+    if not isinstance(node, ast.Call):
+      continue
+    func = node.func
+    called = getattr(func, "id", None) or getattr(func, "attr", None)
+    if called != "setup":
+      continue
+    for keyword in node.keywords:
+      if keyword.arg == "packages" and isinstance(keyword.value, (ast.List, ast.Tuple)):
+        for element in keyword.value.elts:
+          declared = _constant_str(element)
+          if declared:
+            hints.append(declared.split(".")[0])
+      if keyword.arg == "package_dir" and isinstance(keyword.value, ast.Dict):
+        for key, value in zip(keyword.value.keys, keyword.value.values, strict=False):
+          if _constant_str(key) == "":
+            base = _constant_str(value)
+            if base:
+              hints.append(base)
+      if keyword.arg == "entry_points" and isinstance(keyword.value, ast.Dict):
+        for key, value in zip(keyword.value.keys, keyword.value.values, strict=False):
+          if _constant_str(key) != "console_scripts":
+            continue
+          entries = []
+          if isinstance(value, (ast.List, ast.Tuple)):
+            entries = value.elts
+          for element in entries:
+            raw = _constant_str(element)
+            if not raw or "=" not in raw:
+              continue
+            script_name, _, spec = raw.partition("=")
+            script_name = script_name.strip()
+            spec = spec.strip()
+            if script_name and ":" in spec:
+              scripts[script_name] = spec
+  return scripts, hints
 
 
 def _read_cmake(path):
@@ -691,7 +864,50 @@ def _read_cmake(path):
   for pattern in (r"\bfind_package\s*\(\s*([A-Za-z0-9_.-]+)",
                   r"\bFetchContent_Declare\s*\(\s*([A-Za-z0-9_.-]+)"):
     deps.extend(m.group(1) for m in re.finditer(pattern, text))
-  return name, _dedup(deps)
+  return _ManifestFacts(project_name=name,
+                        declared_dependencies=_dedup(deps),
+                        cmake_targets=_cmake_targets(text))
+
+
+def _cmake_targets(text):
+  """Linkable CMake targets in wire form, namespaces only when stated.
+
+  `add_library` names installed through an export set declared with
+  an explicit `NAMESPACE` gain the ``<ns>::`` prefix; plain declared
+  names stay bare. `ALIAS` targets resolve to their real target and
+  are never claimed as separately linkable names.
+  """
+  aliases = {}
+  for match in re.finditer(
+      r"\badd_library\s*\(\s*([A-Za-z0-9_.-]+)\s+ALIAS\s+"
+      r"([A-Za-z0-9_.-]+)", text):
+    aliases[match.group(1)] = match.group(2)
+  exports = {}
+  for match in re.finditer(r"\binstall\s*\(\s*EXPORT\s+([A-Za-z0-9_.-]+)([^)]*)\)",
+                           text, re.DOTALL):
+    namespace = re.search(r"\bNAMESPACE\s+([A-Za-z0-9_.-]+)", match.group(2))
+    exports[match.group(1)] = namespace.group(1) if namespace else None
+  exported = {}
+  for match in re.finditer(r"\binstall\s*\(\s*TARGETS\b([^)]*)\)", text, re.DOTALL):
+    body = match.group(1)
+    export_match = re.search(r"\bEXPORT\s+([A-Za-z0-9_.-]+)", body)
+    names_part = body[:export_match.start()] if export_match else body
+    for token in names_part.split():
+      if token == "TARGETS":
+        continue
+      exported[token] = export_match.group(1) if export_match else None
+  targets = []
+  for match in re.finditer(r"\badd_library\s*\(\s*([A-Za-z0-9_.-]+)\b", text):
+    name = match.group(1)
+    real = aliases.get(name, name)
+    wire = real
+    if real in exported:
+      namespace = exports.get(exported[real])
+      if namespace:
+        wire = f"{namespace}::{real}"
+    if wire not in targets:
+      targets.append(wire)
+  return tuple(targets)
 
 
 def _read_conanfile_txt(path):
@@ -703,7 +919,7 @@ def _read_conanfile_txt(path):
       token = line.strip().split("/")[0]
       if token:
         deps.append(token)
-  return None, _dedup(deps)
+  return _ManifestFacts(declared_dependencies=_dedup(deps))
 
 
 def _read_vcpkg_json(path):
@@ -715,12 +931,13 @@ def _read_vcpkg_json(path):
       deps.append(dep)
     elif isinstance(dep, dict) and isinstance(dep.get("name"), str):
       deps.append(dep["name"])
-  return data.get("name"), _dedup(deps)
+  return _ManifestFacts(project_name=data.get("name"),
+                        declared_dependencies=_dedup(deps))
 
 
 def _read_unparsed(path):
   """Makefile / README: recorded for generation context, not parsed."""
-  return None, ()
+  return _ManifestFacts()
 
 
 def _read_text(path):
@@ -747,6 +964,133 @@ _MANIFEST_READERS = {
     "makefile": _read_unparsed,
     "readme": _read_unparsed,
 }
+
+#: Top-level directory names that never contribute import roots: they
+#: hold tests, docs, or runnable scripts rather than importable code.
+#: Matched by name at the import-root level only.
+_NON_IMPORT_ROOT_DIRS = frozenset([
+    "tests",
+    "test",
+    "examples",
+    "example",
+    "scripts",
+    "script",
+    "docs",
+    "doc",
+    "tools",
+    "tool",
+    "benchmarks",
+    "bench",
+])
+
+
+def _is_valid_import_root(name):
+  return bool(name) and name.isidentifier() and not python_keyword.iskeyword(name)
+
+
+def _derive_package_facts(package_root, manifests, language):
+  """Deterministic package facts for the PackageRecord, by language."""
+  facts = {
+      "import_roots": (),
+      "import_origin": "unknown",
+      "cmake_targets": (),
+      "cmake_origin": "unknown",
+      "script_names": {},
+  }
+  scripts = {}
+  for manifest in manifests:
+    scripts.update(manifest.script_names)
+    if manifest.cmake_targets and not facts["cmake_targets"]:
+      facts["cmake_targets"] = tuple(manifest.cmake_targets)
+      facts["cmake_origin"] = "manifest"
+  if scripts:
+    facts["script_names"] = scripts
+  if language == "python":
+    roots, origin = _derive_import_roots(package_root, manifests)
+    facts["import_roots"] = roots
+    facts["import_origin"] = origin
+  return facts
+
+
+def _python_files(package_root):
+  gitignore = gitignore_dirs(package_root)
+  found = []
+  for current, dirs, files in os.walk(package_root):
+    dirs[:] = [d for d in dirs if not is_ignored_dir(d, gitignore)]
+    for filename in files:
+      if filename.endswith(".py"):
+        relative = os.path.relpath(os.path.join(current, filename), package_root)
+        found.append(relative.replace(os.sep, "/"))
+  return sorted(found)
+
+
+def _derive_import_roots(package_root, manifests):
+  """Return (roots, origin): manifest-declared, else tree-derived.
+
+  Precedence: manifest declarations that survive the tree check,
+  then the ``src/`` layout convention, then the tree root. Roots
+  from the manifest ladder are ``(name, prefix)`` hint pairs.
+  """
+  candidates = _python_files(package_root)
+  if not candidates:
+    return (), "unknown"
+  hints = []
+  for manifest in manifests:
+    for hint in manifest.import_hints:
+      parts = hint.rstrip("/").split("/")
+      if len(parts) == 2 and parts[0]:
+        hints.append((parts[1], parts[0] + "/"))
+      elif len(parts) == 1 and parts[0]:
+        hints.append((parts[0], ""))
+  if hints:
+    surviving = []
+    for name, prefix in hints:
+      if not _is_valid_import_root(name):
+        continue
+      if any(
+          path.startswith(prefix + name + "/") or path == prefix + name + ".py"
+          for path in candidates):
+        surviving.append(name)
+    survivors = tuple(sorted(set(surviving)))
+    if survivors:
+      return survivors, "manifest"
+  return _derive_import_roots_from_tree(package_root, candidates)
+
+
+def _derive_import_roots_from_tree(package_root, candidates):
+  if any(path.startswith("src/") for path in candidates):
+    stripped = [path[len("src/"):] for path in candidates if path.startswith("src/")]
+    roots = _anchor_roots(package_root, stripped)
+    if roots:
+      return roots, "derived"
+  roots = _anchor_roots(package_root, candidates)
+  if roots:
+    return roots, "derived"
+  return (), "unknown"
+
+
+def _anchor_roots(package_root, paths):
+  """Top-level importable segments of the given relative paths."""
+  roots = set()
+  for path in paths:
+    top = path.split("/", 1)[0]
+    if top in _NON_IMPORT_ROOT_DIRS:
+      continue
+    if "/" not in path:
+      # A bare `<name>.py` at the import root is itself importable;
+      # `<name>.py` elsewhere in the tree is a script, not a root.
+      candidate = path[:-3] if path.endswith(".py") else path
+      if _is_valid_import_root(candidate):
+        roots.add(candidate)
+      continue
+    if not _is_valid_import_root(top):
+      continue
+    names = PythonAdapter.local_module_names(path, package_root)
+    for name in names:
+      first = name.split(".")[0]
+      if _is_valid_import_root(first):
+        roots.add(first)
+  return tuple(sorted(roots))
 
 
 def _detect_language(package_root, manifests):

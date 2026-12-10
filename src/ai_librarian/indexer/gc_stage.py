@@ -21,11 +21,14 @@ class GCStage:
     self._package = package
     self._deferred = deferred
 
-  def run(self, graph):
+  def run(self, graph, present_paths=None):
     """Run the GC stage.
 
     Args:
       graph: SymbolGraph whose keys are the current symbol ids.
+      present_paths: Current on-disk stored-file paths. When given and
+        the store supports source blobs, references for vanished files
+        are removed and unreferenced blobs collected.
 
     Returns:
       int: number of symbols removed.
@@ -44,4 +47,10 @@ class GCStage:
     # Deferred marks for symbols that vanished from the graph are
     # stale bookkeeping; drop them so the side record stays truthful.
     self._deferred.prune(current)
+    if present_paths is not None:
+      pruned_files = self._store.delete_package_files(package_id,
+                                                      keep_paths=set(present_paths))
+      if pruned_files:
+        _LOG.info("Pruned %s stale stored source file(s) for %s", pruned_files,
+                  package_id)
     return removed

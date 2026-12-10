@@ -107,8 +107,7 @@ def open_gateway(config):
 def query_services(config, store, gateway):
   """Build the `(SearchEngine, SourceFetcher)` query pair.
 
-  `source_lookup_paths` feed the fetcher's local-text tier; the symbol
-  policy from `[lookup_paths]` governs ambiguous path resolution. The
+  The fetcher reads source text stored in the index itself. The
   engine is constructed with the gateway so rewrite/rerank can degrade
   when the LLM is missing or failing.
   """
@@ -118,11 +117,7 @@ def query_services(config, store, gateway):
                         gateway=gateway,
                         fetch_k=config.query["recall_limit"],
                         rerank_pool=config.query["rerank_pool"])
-  fetcher = SourceFetcher(
-      store,
-      source_roots=config.source_lookup_paths,
-      match_policy=config.lookup_paths["symbol"],
-  )
+  fetcher = SourceFetcher(store)
   return engine, fetcher
 
 

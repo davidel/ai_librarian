@@ -1,7 +1,8 @@
 """SQLite storage tests.
 
 Covers BM25 ranking, vector nearest-neighbor search, partial updates
-without full index rewrites, and crash-resume hash queries.
+without full index rewrites, crash-resume hash queries, and stored
+source files.
 """
 
 import pytest
@@ -14,6 +15,7 @@ from ai_librarian.models import (
 from ai_librarian.storage.base import (
     Capability,
     EmbeddingDimensionError,
+    IndexStore,
     UnsupportedCapabilityError,
     open_index_store,
 )
@@ -277,6 +279,50 @@ def test_delete_package_clears_dependency_rows(store):
   assert store.get("filestamp", "pkg2:c.py") is None
   assert store.get("filestamp", "pkg1:a.py") == {"ast_hash": "h-a"}
   assert store.get_package("pkg1") is not None
+
+
+def test_put_get_file_roundtrip(store):
+  store.put_file("pkg", "mod.py", "x = 1\nprint(x)\n")
+  assert store.get_file("pkg", "mod.py") == "x = 1\nprint(x)\n"
+  assert store.get_file("pkg", "missing.py") is None
+  assert store.get_file("other", "mod.py") is None
+
+
+def test_put_file_content_addressed_dedup(store):
+  text = "shared = True\n"
+  store.put_file("pkg1", "a.py", text)
+  store.put_file("pkg2", "b.py", text)
+  store.delete_package_files("pkg1")
+  assert store.get_file("pkg1", "a.py") is None
+  assert store.get_file("pkg2", "b.py") == text
+
+
+def test_delete_package_purges_blobs(store):
+  _seed_dep_graph(store)
+  store.put_file("pkg1", "a.py", "a = 1\n")
+  store.put_file("pkg1", "only.py", "only = 1\n")
+  store.delete_package("pkg1")
+  assert store.get_file("pkg1", "a.py") is None
+  assert store.get_file("pkg1", "only.py") is None
+
+
+def test_delete_package_files_keeps_listed_paths(store):
+  store.put_file("pkg", "keep.py", "keep\n")
+  store.put_file("pkg", "gone.py", "gone\n")
+  removed = store.delete_package_files("pkg", keep_paths={"keep.py"})
+  assert removed == 1
+  assert store.get_file("pkg", "keep.py") == "keep\n"
+  assert store.get_file("pkg", "gone.py") is None
+
+
+def test_base_store_file_methods_are_not_implemented():
+  store = IndexStore()
+  with pytest.raises(NotImplementedError):
+    store.get_file("pkg", "mod.py")
+  with pytest.raises(NotImplementedError):
+    store.put_file("pkg", "mod.py", "x = 1\n")
+  with pytest.raises(NotImplementedError):
+    store.delete_package_files("pkg")
 
 
 def test_crash_resume_hash_queries_via_filestamps(store):

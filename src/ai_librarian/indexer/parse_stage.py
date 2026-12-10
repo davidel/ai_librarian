@@ -11,6 +11,7 @@ import logging
 import os
 
 from ai_librarian.indexer.errors import IndexingError
+from ai_librarian.indexer.source_loader import STORED_MANIFEST_PATHS
 from ai_librarian.indexer.sources import file_stamp, walk_source_files
 from ai_librarian.models import ModuleImports
 from ai_librarian.parsing import cpp_adapter
@@ -290,6 +291,7 @@ class ParseStage:
     parsed = 0
     parse_exceptions = {}
     zero_symbol_files = {}
+    present_files = set()
     session = self._session_parse()
     by_rel = {}
     if session is not None:
@@ -334,6 +336,8 @@ class ParseStage:
         _LOG.warning("Parse produced no symbols for %s: %s", rel, empty_note)
       results[rel] = result
       state.parse.file_texts[rel] = source_text
+      present_files.add(rel)
+      self._store.put_file(self._package.package_id, rel, source_text)
       self._store.set(
           "filestamp", f"{self._package.package_id}:{rel}", {
               **file_stamp(full),
@@ -345,6 +349,10 @@ class ParseStage:
     state.parse.parse_exceptions = parse_exceptions
     state.parse.zero_symbol_files = zero_symbol_files
     state.parse.resolve_events = session.resolve_events if session else []
+    for manifest_path in STORED_MANIFEST_PATHS:
+      if os.path.isfile(os.path.join(self._workspace, manifest_path)):
+        present_files.add(manifest_path)
+    state.parse.present_files = tuple(sorted(present_files))
     # Publish the run-scoped parse outputs: the gate reads the
     # system-include probe as a *value*, so it never needs a live
     # ParseStage, and the run stats read the flag resolution report.

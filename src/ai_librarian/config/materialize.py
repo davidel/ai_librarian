@@ -51,15 +51,6 @@ def _materialize(raw, environ):
   config.git_clone_hosts = list(hosts)
   config.git_allow_file_targets = _as_bool(raw.get("git_allow_file_targets", False),
                                            "git_allow_file_targets")
-  lookup = raw.get("lookup_paths", {})
-  if not isinstance(lookup, dict):
-    raise ConfigError("The lookup_paths must be a table")
-  for key in ("symbol", "package"):
-    value = lookup.get(key, "auto")
-    if value not in ("auto", "first_match", "ask"):
-      raise ConfigError(f"The lookup_paths.{key} must be one of 'auto', "
-                        "'first_match', 'ask'")
-    config.lookup_paths[key] = value
   config.auto_index_max_packages = _as_int(raw.get("auto_index_max_packages", 5),
                                            "auto_index_max_packages")
   config.max_summary_chars = _as_int(

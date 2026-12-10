@@ -48,10 +48,9 @@ The agent gets two tools:
   metadata cards (symbol name, signature, summary, where it's defined).
   A few dozen tokens per candidate — enough to decide if it's relevant.
 - **`fetch_symbol_source`** — give it a symbol ID, get the actual source
-  code: local file text when a source root is configured, a GitHub or
-  GitLab viewer URL with line numbers, or an explicit "unavailable."
-  Your agent pays for source code only for the symbol it actually
-  chooses.
+  code stored in the index at indexing time (the index serves itself
+  wherever the file lives), or an explicit "unavailable." Your agent
+  pays for source code only for the symbol it actually chooses.
 
 Everything lives in a single SQLite file (with full-text search and
 vector embeddings). No services to run, no infrastructure to manage.
@@ -205,9 +204,9 @@ To fetch the actual source for a symbol you found:
 ai-librarian fetch-source mypkg.io.load_parquet --with-deps
 ```
 
-This returns the source text (from a configured local source root), a
-viewer URL with line anchors (GitHub `#L5-L8`, GitLab `#L5-8`), or
-`unavailable` if it can't be located.
+Source text is stored in the index at indexing time, so a fetch
+resolves from the index itself wherever the index file lives; when
+no stored text covers the symbol it honestly reports `unavailable`.
 
 ## Connect to your AI coding agent
 
@@ -238,6 +237,177 @@ The agent then gets two tools:
   search over your indexed code.
 - `fetch_symbol_source(symbol_id, include_internal_deps)` — get the
   source for a specific symbol.
+
+Each fetch result also carries a `package` block describing how the
+owning library is meant to be present: identity fields (`package_id`,
+`name`, `version`, `language`, `origin_type`, `repo_url`,
+`repo_subpath`, `import_roots`) plus `provisioning` — the indexed
+install spec's `method`, `verification`, `derived_from`, and
+`prerequisites` only (or `null` when no spec was generated). Treat
+`provisioning` as a precondition to check, not a command to run: the
+spec's install commands and import snippet are never exposed. Derived
+facts ride alongside: `import_roots` (with `import_origin`), `link`
+(CMake targets for C++ packages), and `invocation` (console scripts
+for Python packages), each with its provenance (`derived`,
+`manifest`, `unverified`, or `unknown`). Every result also carries an
+`interpretation` — how to import or include the fetched symbol —
+or an honest `unknown` when nothing can be derived. Internal-
+dependency entries carry the same blocks for their own package.
+
+A real `fetch_symbol_source` result for a Python symbol, reproduced
+from a seeded live run. `source_text` is sliced from text stored in
+the index, and `source_location` is `"index"` — or `"unavailable"`
+with
+`source_text: null` when no stored text covers the symbol:
+
+```JSON
+{
+  "symbol_id": "local:retrykit::retry",
+  "qualified_name": "retry",
+  "kind": "function",
+  "signature": "def retry(): ...",
+  "summary": "does the thing",
+  "package_id": "local:retrykit",
+  "package_name": "retrykit",
+  "coordinates": {
+    "relative_path": "retry.py",
+    "start_line": 1,
+    "end_line": 3
+  },
+  "decl_coordinates": null,
+  "source_text": "def retry(func=None, *, attempts=3):\n  \"\"\"Call func with retries.\"\"\"\n  return func()\n",
+  "source_location": "index",
+  "interpretation": {
+    "kind": "import",
+    "snippet": "import retry",
+    "symbol_ref": "retry.retry",
+    "origin": "derived"
+  },
+  "package": {
+    "package_id": "local:retrykit",
+    "name": "retrykit",
+    "version": "1.2.0",
+    "language": "python",
+    "origin_type": "local",
+    "repo_url": null,
+    "repo_subpath": "",
+    "import_roots": ["retry"],
+    "provisioning": {
+      "method": "pip",
+      "verification": "manifest",
+      "derived_from": "pyproject.toml",
+      "prerequisites": ["Python 3.10+"]
+    },
+    "link": null,
+    "invocation": {
+      "scripts": {"retry-tool": "retry.cli:main"},
+      "origin": "manifest",
+      "derived_from": "pyproject.toml#[project.scripts]"
+    }
+  },
+  "internal_deps": [
+    {
+      "symbol_id": "local:acmelib::run",
+      "qualified_name": "run",
+      "summary": "does the thing",
+      "package_id": "local:acmelib",
+      "package_name": "acmelib",
+      "source_text": "int run();\ninline int helper() { return run(); }\n",
+      "source_location": "index",
+      "interpretation": {
+        "kind": "include",
+        "snippet": "#include <acme/engine.hpp>",
+        "symbol_ref": "acme/engine.hpp",
+        "origin": "derived"
+      },
+      "package": {
+        "package_id": "local:acmelib",
+        "name": "acmelib",
+        "version": "2.0.0",
+        "language": "cpp",
+        "origin_type": "local",
+        "repo_url": null,
+        "repo_subpath": "",
+        "import_roots": [],
+        "provisioning": {
+          "method": "cmake_fetchcontent",
+          "verification": "manifest",
+          "derived_from": "CMakeLists.txt",
+          "prerequisites": ["C++17"]
+        },
+        "link": {
+          "cmake": ["acme::engine"],
+          "origin": "manifest",
+          "derived_from": "CMakeLists.txt"
+        },
+        "invocation": null
+      }
+    }
+  ]
+}
+```
+
+The same fetch for a C++ symbol — note `interpretation.kind` is
+`"include"`, `provisioning.method` is `"cmake_fetchcontent"`,
+`link` carries the CMake targets, and `invocation` is `null`:
+
+```JSON
+{
+  "symbol_id": "local:acmelib::run",
+  "qualified_name": "run",
+  "kind": "function",
+  "signature": "int run()",
+  "summary": "does the thing",
+  "package_id": "local:acmelib",
+  "package_name": "acmelib",
+  "coordinates": {
+    "relative_path": "include/acme/engine.hpp",
+    "start_line": 1,
+    "end_line": 2
+  },
+  "decl_coordinates": null,
+  "source_text": "int run();\ninline int helper() { return run(); }\n",
+  "source_location": "index",
+  "interpretation": {
+    "kind": "include",
+    "snippet": "#include <acme/engine.hpp>",
+    "symbol_ref": "acme/engine.hpp",
+    "origin": "derived"
+  },
+  "package": {
+    "package_id": "local:acmelib",
+    "name": "acmelib",
+    "version": "2.0.0",
+    "language": "cpp",
+    "origin_type": "local",
+    "repo_url": null,
+    "repo_subpath": "",
+    "import_roots": [],
+    "provisioning": {
+      "method": "cmake_fetchcontent",
+      "verification": "manifest",
+      "derived_from": "CMakeLists.txt",
+      "prerequisites": ["C++17"]
+    },
+    "link": {
+      "cmake": ["acme::engine"],
+      "origin": "manifest",
+      "derived_from": "CMakeLists.txt"
+    },
+    "invocation": null
+  }
+}
+```
+
+Provenance vocabulary on `provisioning.verification`, `link.origin`,
+`invocation.origin`, and `interpretation.origin`: `"manifest"` means
+cross-checked against a manifest; `"derived"` means computed
+deterministically from the tree layout (import roots, header
+includes); `"unverified"` means a model proposal — treat as a hint;
+`"unknown"` means nothing could be derived. `provisioning: null`
+means no install spec was generated — the derived facts above still
+apply. A `stripped` verification means generation was refused:
+consult the manifest named in `derived_from`.
 
 The MCP server logs to stderr only, so the stdio stream stays clean
 for the protocol.
@@ -283,8 +453,8 @@ mid-run. The exit code reflects the final tally.
 rerank → metadata cards back to you. Every LLM stage degrades
 gracefully to plain retrieval.
 
-**Fetch:** symbol ID → file coordinates → look up in configured
-source roots → local text, viewer URL, or unavailable.
+**Fetch:** symbol ID → file coordinates → text stored in the index →
+`unavailable` when no stored text covers the symbol.
 
 The `symbol_id` is the qualified name inside its package, prefixed
 with `::` for package root — for example `mypkg.io.load_parquet` or

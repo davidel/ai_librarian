@@ -7,12 +7,18 @@ tests in `test_indexer_pipeline.py`. No underscore-prefixed internals
 are touched.
 """
 
+import os
+
 from ai_librarian.indexer.bookkeeping_stage import BookkeepingStage
+from ai_librarian.indexer.gc_stage import GCStage
+from ai_librarian.indexer.graph import SymbolGraph
 from ai_librarian.indexer.graph_stage import GraphStage
+from ai_librarian.indexer.parse_stage import ParseStage
 from ai_librarian.indexer.run_state import RunState
 from ai_librarian.indexer.websearch_stage import WebSearchStage
 from ai_librarian.models import ExtractedSymbol, ModuleImports, PackageRecord
 from ai_librarian.parsing.base import ParseResult
+from ai_librarian.storage.sqlite_store import SQLiteIndexStore
 
 _EMPTY_IMPORTS = ModuleImports.build(imports={})
 
@@ -56,6 +62,44 @@ def test_graph_stage_returns_graph_from_parse_results():
       "local:pkg::b",
       "local:pkg::c",
   }
+
+
+class _NullDeferred:
+
+  def prune(self, current):
+    self.current = current
+
+
+def test_parse_stage_stores_source_and_gc_reconciles_vanished_files(tmp_path):
+  workspace = tmp_path / "pkg"
+  workspace.mkdir()
+  (workspace / "keep.py").write_text("def keep():\n  return 1\n")
+  (workspace / "gone.py").write_text("def gone():\n  return 2\n")
+  (workspace / "pyproject.toml").write_text('[project]\nname = "pkg"\n')
+  store = SQLiteIndexStore(str(tmp_path / "index.db"), embedding_dimension=4)
+  package = _package()
+  try:
+    stage = ParseStage(package, str(workspace), store)
+    state = RunState()
+    stage.run(state)
+    assert store.get_file("local:pkg", "keep.py") == "def keep():\n  return 1\n"
+    assert store.get_file("local:pkg", "gone.py") == "def gone():\n  return 2\n"
+    assert "pyproject.toml" in state.parse.present_files
+    assert "keep.py" in state.parse.present_files
+
+    store.put_file("local:pkg", "pyproject.toml", '[project]\nname = "pkg"\n')
+    os.remove(workspace / "gone.py")
+    state2 = RunState()
+    stage.run(state2)
+    assert "gone.py" not in state2.parse.present_files
+
+    gc = GCStage(store, package, _NullDeferred())
+    gc.run(SymbolGraph(), present_paths=state2.parse.present_files)
+    assert store.get_file("local:pkg", "gone.py") is None
+    assert store.get_file("local:pkg", "keep.py") == "def keep():\n  return 1\n"
+    assert store.get_file("local:pkg", "pyproject.toml") == '[project]\nname = "pkg"\n'
+  finally:
+    store.close()
 
 
 class _RecordingStore:

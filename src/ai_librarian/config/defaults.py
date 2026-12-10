@@ -66,7 +66,6 @@ TOP_LEVEL_FIELDS = (
     "index_store_uri",
     "source_lookup_paths",
     "snapshot_cache",
-    "lookup_paths",
     "auto_index_max_packages",
     "max_summary_chars",
     "max_context_lines",
@@ -108,10 +107,6 @@ DEFAULTS = {
     # targets are rejected unless explicitly opted in.
     "git_clone_hosts": ["*"],
     "git_allow_file_targets": False,
-    "lookup_paths": {
-        "symbol": "auto",
-        "package": "auto"
-    },
     "auto_index_max_packages": 5,
     # Hard cap on per-symbol summary blurbs; mirrored by the summary
     # prompts ("<= N characters") and enforced by the response

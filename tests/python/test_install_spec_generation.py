@@ -439,6 +439,31 @@ def test_pip_import_snippet_is_derived_not_trusted():
   assert spec.import_snippet == "import mylib"
 
 
+def test_install_spec_generation_uses_derived_roots():
+  package = PackageRecord(
+      package_id="local:mylib",
+      name="mylib",
+      version="v1",
+      language="python",
+      origin_type="local",
+      root_folder_name="mylib",
+      import_roots=("srclib",),
+      import_origin="derived",
+  )
+  spec = _spec_from(
+      {
+          "method": "pip",
+          "commands": ["pip install mylib"],
+          "import_snippet": "import evil_module",
+          "prerequisites": [],
+          "derived_from": [],
+      },
+      manifests=_manifests_pyproject(),
+      package=package,
+  )
+  assert spec.import_snippet == "import srclib"
+
+
 def test_pip_editable_local_tree_is_verified():
   spec = _spec_from(
       {

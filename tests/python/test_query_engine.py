@@ -143,6 +143,31 @@ def test_search_without_llm_uses_raw_query_on_both_channels(store):
   assert "source_text" not in results[0]
 
 
+def test_search_results_unchanged(store):
+  # Regression guard: the fetch-side
+  # `package` block must not leak into search hits.
+  _seed(store, [
+      {
+          "name": "load_parquet",
+          "summary": "Load rows from a parquet file.",
+          "signature": "def load_parquet(path): ...",
+          "keywords": ("parquet", "load"),
+      },
+  ])
+  engine = SearchEngine(store, gateway=None)
+  results = engine.search("load parquet rows", rewrite=False)
+  assert results
+  assert set(results[0]) == {
+      "symbol_id",
+      "qualified_name",
+      "kind",
+      "signature",
+      "summary",
+      "package_id",
+      "package_name",
+  }
+
+
 def test_search_rewrites_via_llm(store):
   transport = FakeLLM(model="m1")
   gateway = _query_gateway(transport)

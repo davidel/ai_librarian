@@ -1,4 +1,4 @@
-"""SQLite v1 backend for IndexStore.
+"""SQLite backend for IndexStore.
 
 Relational tables (`packages`, `symbols`, `symbol_dependencies`) plus
 the FTS5 lexical table and the vec0 vector table, in one file. Symbol
@@ -56,7 +56,10 @@ Concurrency:
 """
 
 import contextlib
+import gzip
+import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -75,7 +78,7 @@ from ai_librarian.storage.base import (
 
 __all__ = ["SQLiteIndexStore"]
 
-_SCHEMA_VERSION = 1
+_LOG = logging.getLogger(__name__)
 
 
 def _like_escaped(text):
@@ -145,6 +148,16 @@ CREATE TABLE IF NOT EXISTS kv_filestamp (
   key TEXT PRIMARY KEY,
   blob TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS file_ref (
+  package_id TEXT NOT NULL,
+  relative_path TEXT NOT NULL,
+  blob_hash TEXT NOT NULL,
+  PRIMARY KEY (package_id, relative_path)
+);
+CREATE TABLE IF NOT EXISTS blob (
+  hash TEXT PRIMARY KEY,
+  data BLOB NOT NULL
+);
 """
 
 _KV_KINDS = ("symbol", "package", "filestamp")
@@ -156,7 +169,7 @@ def _expand_user_path(path):
 
 
 class SQLiteIndexStore(IndexStore):
-  """v1 embedded backend; opened via `open_index_store('sqlite:...')`."""
+  """SQLite embedded backend; opened via `open_index_store('sqlite:...')`."""
 
   CAPABILITIES = frozenset({
       CAP_TEXT_SEARCH,
@@ -165,7 +178,7 @@ class SQLiteIndexStore(IndexStore):
   })
 
   def __init__(self, uri="", embedding_dimension=None, **_ignored):
-    """Open (creating if needed) a SQLite v1 index store at `uri`.
+    """Open (creating if needed) a SQLite index store at `uri`.
 
     `uri` may be a bare path, or `sqlite:///path` / `sqlite://path` form
     where the leading `sqlite:` scheme is stripped. `embedding_dimension`
@@ -216,10 +229,6 @@ class SQLiteIndexStore(IndexStore):
     with self._conn:
       self._conn.executescript(
           _SCHEMA.format(dim=int(embedding_dimension or _DEFAULT_DIM)))
-      self._conn.execute(
-          "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
-          ("schema_version", str(_SCHEMA_VERSION)),
-      )
 
   @contextlib.contextmanager
   def _write_scope(self):
@@ -430,6 +439,63 @@ class SQLiteIndexStore(IndexStore):
           " WHERE symbol_id = ? ORDER BY rowid", (symbol_id,)).fetchall()
     return [row[0] for row in rows]
 
+  def put_file(self, package_id, relative_path, text):
+    data = text.encode("utf-8")
+    blob_hash = hashlib.sha256(data).hexdigest()
+    compressed = gzip.compress(data, compresslevel=6)
+    with self._write_scope():
+      # Insert the content row before its reference in the same write
+      # scope, so a crash cannot leave a reference to a missing blob.
+      self._conn.execute("INSERT OR IGNORE INTO blob (hash, data) VALUES (?, ?)",
+                         (blob_hash, compressed))
+      self._conn.execute(
+          "INSERT OR REPLACE INTO file_ref"
+          " (package_id, relative_path, blob_hash) VALUES (?, ?, ?)",
+          (package_id, relative_path, blob_hash))
+
+  def get_file(self, package_id, relative_path):
+    with self._conn_lock:
+      row = self._conn.execute(
+          "SELECT blob.data FROM file_ref"
+          " JOIN blob ON blob.hash = file_ref.blob_hash"
+          " WHERE file_ref.package_id = ? AND file_ref.relative_path = ?",
+          (package_id, relative_path)).fetchone()
+    if row is None:
+      return None
+    try:
+      return gzip.decompress(row[0]).decode("utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+      _LOG.warning("Stored source blob for %s:%s is unreadable: %s", package_id,
+                   relative_path, error)
+      return None
+
+  def _gc_unreferenced_blobs(self):
+    self._conn.execute("DELETE FROM blob WHERE hash NOT IN"
+                       " (SELECT DISTINCT blob_hash FROM file_ref)")
+
+  def delete_package_files(self, package_id, keep_paths=None):
+    with self._write_scope():
+      if keep_paths is None:
+        cursor = self._conn.execute("DELETE FROM file_ref WHERE package_id = ?",
+                                    (package_id,))
+      else:
+        keep = set(keep_paths)
+        rows = self._conn.execute(
+            "SELECT relative_path FROM file_ref WHERE package_id = ?",
+            (package_id,)).fetchall()
+        stale = [row[0] for row in rows if row[0] not in keep]
+        for relative_path in stale:
+          self._conn.execute(
+              "DELETE FROM file_ref"
+              " WHERE package_id = ? AND relative_path = ?",
+              (package_id, relative_path))
+        cursor = None
+        removed = len(stale)
+      if keep_paths is None:
+        removed = cursor.rowcount
+      self._gc_unreferenced_blobs()
+    return removed
+
   def delete_symbol(self, symbol_id):
     """Purge a symbol and all dependency edges touching it."""
     with self._write_scope():
@@ -477,8 +543,9 @@ class SQLiteIndexStore(IndexStore):
     """Purge a package and everything hanging off it.
 
     One atomic scope: package row, its symbols (KV + FTS + vec rows and
-    the `index:*` side records), the `pkg:<id>:*` bookkeeping keys, and
-    every dependency edge touching the package's symbols.
+    the `index:*` side records), the `pkg:<id>:*` bookkeeping keys,
+    stored source files, and every dependency edge touching the
+    package's symbols.
     """
     with self._write_scope():
       # Edges first, while the symbols table can still enumerate the
@@ -513,6 +580,7 @@ class SQLiteIndexStore(IndexStore):
           "DELETE FROM kv_filestamp WHERE key LIKE ? ESCAPE '\\'",
           (_like_escaped(package_id + ":") + "%",),
       )
+      self.delete_package_files(package_id)
       self._conn.execute("DELETE FROM packages WHERE package_id = ?", (package_id,))
       self._conn.execute("DELETE FROM kv_package WHERE key = ?", (package_id,))
 

@@ -11,6 +11,9 @@ store. Backends are selected by the `index_store_uri` scheme
 import contextlib
 
 __all__ = [
+    "CAP_ATOMIC_MULTI_KEY",
+    "CAP_TEXT_SEARCH",
+    "CAP_VECTOR_SEARCH",
     "Capability",
     "EmbeddingDimensionError",
     "IndexStore",
@@ -77,6 +80,28 @@ class IndexStore:
 
   def kind_size(self, kind):
     """Return the number of records stored under `kind`."""
+    raise NotImplementedError
+
+  def get_file(self, package_id, relative_path):
+    """Return stored source text for one file, or None when absent.
+
+    Every backend must store source files: the index is the serving
+    source of truth, so there is no capability opt-out.
+    """
+    raise NotImplementedError
+
+  def put_file(self, package_id, relative_path, text):
+    """Store source text for one file; identical content is idempotent."""
+    raise NotImplementedError
+
+  def delete_package_files(self, package_id, keep_paths=None):
+    """Delete stored file references for a package.
+
+    When ``keep_paths`` is None, every reference for the package is
+    removed. Otherwise only references outside ``keep_paths`` are
+    removed. Unreferenced content blobs are garbage-collected.
+    Returns the number of file references removed.
+    """
     raise NotImplementedError
 
   def set_completed(self, marker):

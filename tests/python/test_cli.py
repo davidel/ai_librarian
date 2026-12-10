@@ -519,10 +519,8 @@ def test_search_empty_index_errors_and_exits_1(tmp_path, monkeypatch, capsys):
 
 
 def test_fetch_source_subcommand_local(tmp_path, monkeypatch, capsys):
-  roots = str(tmp_path / "code")
-  _write(roots, "mylib/mod_a.py", "def helper(x):\n    return x + 1\n")
   db = str(tmp_path / "index.db")
-  _patch_cli(monkeypatch, FakeLLM(model="m1"), db, source_roots=[roots])
+  _patch_cli(monkeypatch, FakeLLM(model="m1"), db)
   # Seed the same symbol shape the indexer persists, through the store
   # the CLI's _open_store double opens.
   store = SQLiteIndexStore(uri=db, embedding_dimension=FakeLLM.FAKE_DIM)
@@ -547,13 +545,14 @@ def test_fetch_source_subcommand_local(tmp_path, monkeypatch, capsys):
                                                   start_line=1,
                                                   end_line=2,
                                                   ast_hash="ast-h")))
+  store.put_file("local:mylib", "mod_a.py", "def helper(x):\n    return x + 1\n")
   store.close()
   code = main(["--log_level", "error", "fetch-source", "mylib::helper", "--json"])
   captured = capsys.readouterr()
   assert code == 0
   result = json.loads(captured.out)
   assert result["source_text"] == "def helper(x):\n    return x + 1\n"
-  assert result["source_location"] == "local"
+  assert result["source_location"] == "index"
 
 
 def test_fetch_source_unknown_id_exits_1(tmp_path, monkeypatch, capsys):

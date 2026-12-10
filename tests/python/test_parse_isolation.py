@@ -342,6 +342,9 @@ class _NullStore:
   def set(self, kind, key, blob):
     pass
 
+  def put_file(self, package_id, relative_path, text):
+    pass
+
 
 def _read(dotted):
   import ai_librarian

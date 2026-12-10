@@ -26,8 +26,8 @@ Each item says when we would act; none is scheduled.
    768). Half of this has landed: the indexer probes the live
    transport against the profile's configured dimension before any
    upsert and aborts the run with a "fix the dimension or switch the
-   model, then reindex" error, and the store records `schema_version`
-   in its `meta` table. What is still missing is the opposite
+   model, then reindex" error; the store also enforces the
+   configured dimension at open. What is still missing is the opposite
    direction: the store records neither `embedding_model` nor
    `embedding_dim`, so opening an existing index with a different
    width is undetected until a query returns garbage vectors. Add both
@@ -65,9 +65,10 @@ Each item says when we would act; none is scheduled.
    `pyproject.toml`. Subpath URLs
    (`https://github.com/org/repo/tree/main/libs/math`) do anchor:
    `repo_subpath` is parsed from the URL, `root_folder_name` becomes
-   the last subpath segment, and raw-URL construction follows
-   `<raw_base>/<version>/<repo_subpath>/<relative_path>` for monorepo
-   and whole-repo packages alike. Both shapes are covered by tests.
+   the last subpath segment, and fetched source comes from text
+   stored in the index at index time (no raw-URL or viewer-URL
+   serving) for monorepo and whole-repo packages alike. Both shapes
+   are covered by tests.
    What has *not* been exercised end to end is a real monorepo whose
    sub-packages have independent dependency sets — the anchoring
    plumbing is verified, per-sub-package indexing is not.
@@ -84,11 +85,15 @@ Each item says when we would act; none is scheduled.
 Two design decisions were opened by the first real-repo indexing run
 (a full pydantic clone at `/tmp/pydantic`: 3163 files parsed, 178
 import roots classified, 53 EXTERNAL_UNRESOLVABLE). The deferral
-machinery landed in the same session resolved the second one, so only
-the scope question is still awaiting a ruling. The resolved decision is
-kept below because its sub-decisions are the reference for the deferral
-contract; the websearch round-2 run is kept because one of its
-observations is still open.
+machinery resolved the second one, so only the scope question is
+still awaiting a ruling. Deferral contract (for reference): a
+summarize or embedding failure defers the affected items with cascade
+to dependents, persists structural records (text search keeps
+working, no vector), retries within the run (2 repair rounds), and
+repair happens on the next index run; the CLI exits 2 for "completed
+with deferrals", hard failures still exit 1. One observation to make
+on the next real provider run: how the exit-2 count behaves when rate
+limits are actually hit — 0 deferrals is expected for a healthy run.
 
 ### Scope knob for whole-tree indexing (`source_ignore_globs`)
 
@@ -129,46 +134,6 @@ Alternatives considered and declined:
   and it silently changes what gets indexed between runs.
 - **Index everything, filter at query time:** rejected — it spends
   parse and websearch budget on content agents should never retrieve.
-
-### Persist-structural-index-on-LLM-failure (RESOLVED)
-
-The second decision is resolved by the deferral machinery (git
-`38a71bd`): a summarize or embedding failure defers the affected
-items with cascade to dependents, persists structural records (text
-search keeps working, no vector), retries within the run (2 repair
-rounds), and repair happens on the next index run. The CLI exits 2
-for "completed with deferrals"; hard failures still exit 1.
-
-Sub-decisions made en route, recorded for context:
-
-- **Item granularity:** one ledger entry per summarize item (symbol /
-  SCC cluster / class-with-methods) — one LLM call served those
-  members together, so they defer together.
-- **Embed-only repair:** an embed-deferred item whose summaries are
-  hash-fresh re-embeds from stored summaries without a chat
-  round-trip.
-- **Hard aborts unchanged:** the embedding-dimension probe and the
-  missing-dependencies gate remain run-level aborts; the per-package
-  completion marker stays all-or-nothing.
-- **Exit-code ordering:** a hard failure (non-empty tally) beats the
-  deferral exit 2.
-
-### Superproxy round-2 run (real keys through the proxy) — DONE
-
-The keyless websearch chain (ddg → yahoo) proved flaky in the pydantic
-run (22/22 searches empty, burst throttling). Round 2 has since run:
-the per-API lane was live-smoked through `tools/superproxy` with real
-keys (tavily + LLM), producing 4 searches and 4 API summaries on the
-first run, then 0 searches and 4 global-cache hits on the second. The
-keyed backends do fix the throttling, `backend_urls` routing works, and
-all backends stayed additive — no behavior change for existing configs.
-
-One question from that section is still unanswered: how the exit-2
-deferral count behaves under a real provider when rate limits are
-actually hit. The expectation stands at 0 deferrals for a healthy run;
-if deferrals start showing up under load, they point at rate limits to
-configure. Treat it as an observation to make on the next real
-provider run, not as outstanding work.
 
 ## Revisit triggers
 

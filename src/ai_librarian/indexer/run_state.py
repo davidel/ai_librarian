@@ -63,6 +63,9 @@ class ParseRunData:
     #: (reason, detail) pairs for compile-db -> heuristic degradations
     #: (parse stage; surfaced in run stats).
     self.compile_db_fallbacks = []
+    #: every on-disk relative path whose text belongs in the index for
+    #: this package (parse stage; GC reconciliation keep-set).
+    self.present_files = ()
 
 
 class GateRunData:

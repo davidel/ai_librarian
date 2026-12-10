@@ -107,8 +107,10 @@ index_store_uri: "sqlite://~/.ai_librarian/index.db"
 # --auto-index caps package discovery to avoid runaway indexing.
 auto_index_max_packages: 5
 
-# Local directories allowed as source roots for `fetch_symbol_source`
-# (tier-3 lookup). Paths are matched against symbol coordinates.
+# Local directories allowed as indexing source roots. A local target
+# must live under one of these roots; package identity is the path
+# relative to the root. Fetching never reads from disk again: source
+# text is stored in the index at indexing time.
 source_lookup_paths:
   - "~/code"
 
@@ -123,14 +125,6 @@ git_clone_hosts:
 git_allow_file_targets: false
 
 snapshot_cache: true
-
-# Multi-match policy when a symbol coordinate resolves to several roots:
-#   auto        = unique match resolves; ambiguous -> ask/annotate
-#   first_match = deterministic first hit
-#   ask         = always surface the ambiguity to the caller
-lookup_paths:
-  symbol: "auto"
-  package: "auto"
 
 # Unknown dependencies: when indexing finds EXTERNAL imports whose source
 # cannot be located under source_lookup_paths, this section decides the

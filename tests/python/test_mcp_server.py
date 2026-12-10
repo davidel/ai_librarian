@@ -108,12 +108,12 @@ def _engine(store, fake):
   return SearchEngine(store, gateway=_gateway(fake))
 
 
-def _fetcher(store, roots=()):
-  return SourceFetcher(store, source_roots=roots, match_policy="auto")
+def _fetcher(store):
+  return SourceFetcher(store)
 
 
 def _write(root, relpath, content):
-  """Create a real source file under a declared root."""
+  """Create a real source file on disk (indexing-time fixture)."""
   full = os.path.join(root, *relpath.split("/"))
   os.makedirs(os.path.dirname(full), exist_ok=True)
   with open(full, "w", encoding="utf-8") as handle:
@@ -232,17 +232,14 @@ def test_search_library_tool_runs_llm_pipeline_when_enabled(tmp_path):
   store.close()
 
 
-def test_fetch_symbol_source_tool_reads_local_text(tmp_path):
-  root = tmp_path / "code"
-  _write(str(root), "mylib/mod.py", "line1\nline2\nline3\nline4\n")
+def test_fetch_symbol_source_tool_reads_stored_text(tmp_path):
   store = SQLiteIndexStore(uri=str(tmp_path / "idx.db"), embedding_dimension=8)
   store.upsert_package(_package("local:mylib", "mylib"))
   store.upsert_symbol(_fetch_symbol("::compute", "local:mylib", "mod.py", 2, 3))
-  fetcher = _fetcher(store, roots=[str(root)])
-  result = mcp_server.fetch_symbol_source_tool(fetcher, "::compute")
+  store.put_file("local:mylib", "mod.py", "line1\nline2\nline3\nline4\n")
+  result = mcp_server.fetch_symbol_source_tool(_fetcher(store), "::compute")
   assert result["source_text"] == "line2\nline3\n"
-  assert result["source_location"] == "local"
-  assert result["source_url"] is None
+  assert result["source_location"] == "index"
   store.close()
 
 
@@ -256,11 +253,10 @@ def test_fetch_symbol_source_tool_unknown_id_maps_to_tool_error(tmp_path):
 
 
 def test_fetch_symbol_source_tool_include_internal_deps(tmp_path):
-  root = tmp_path / "code"
-  _write(str(root), "pkg_b/callee.py", "l1\nl2\nl3\n")
   store = SQLiteIndexStore(uri=str(tmp_path / "idx.db"), embedding_dimension=8)
   store.upsert_package(_package("local:pkg_a", "pkg_a"))
   store.upsert_package(_package("local:pkg_b", "pkg_b"))
+  store.put_file("local:pkg_b", "callee.py", "l1\nl2\nl3\n")
   store.upsert_symbol(_fetch_symbol("::caller",
                                     "local:pkg_a",
                                     "main.py",
@@ -272,8 +268,7 @@ def test_fetch_symbol_source_tool_include_internal_deps(tmp_path):
       _fetch_symbol("::sibling", "local:pkg_a", "main.py", 4, 5, name="sibling"))
   store.upsert_symbol(
       _fetch_symbol("::callee", "local:pkg_b", "callee.py", 2, 3, name="callee"))
-  fetcher = _fetcher(store, roots=[str(root)])
-  result = mcp_server.fetch_symbol_source_tool(fetcher,
+  result = mcp_server.fetch_symbol_source_tool(_fetcher(store),
                                                "::caller",
                                                include_internal_deps=True)
   assert len(result["internal_deps"]) == 1
@@ -308,7 +303,7 @@ def test_query_services_builds_working_pair(tmp_path):
   store = SQLiteIndexStore(uri=str(tmp_path / "idx2.db"), embedding_dimension=8)
   store.upsert_package(_package("local:pkg", "pkg"))
   store.upsert_symbol(_fetch_symbol("::g", "local:pkg", "mod.py", 1, 1, name="g"))
-  _write(str(tmp_path / "code"), "pkg/mod.py", "x = 1\n")
+  store.put_file("local:pkg", "mod.py", "x = 1\n")
   _, fetcher = service.query_services(config, store, None)
   fetched = mcp_server.fetch_symbol_source_tool(fetcher, "::g")
   assert fetched["source_text"] == "x = 1\n"
@@ -358,19 +353,35 @@ def test_build_server_exposes_exactly_two_tools(tmp_path):
   }
 
 
+def test_fetch_tool_describes_package_block_precondition(tmp_path):
+  server = mcp_server.build_server(config=load_config(environ={}),
+                                   store=None,
+                                   gateway=None)
+  tools = asyncio.run(server.list_tools())
+  by_name = {t.name: t for t in tools}
+  instructions = server.instructions or ""
+  assert "package" in instructions
+  assert "precondition to check, not a command to run" in instructions
+  description = by_name["fetch_symbol_source"].description or ""
+  assert "precondition to check, not a command to run" in description
+  assert "manifest" in description
+  assert "unverified" in description
+  assert "stripped" in description
+  assert "provisioning" in description
+  assert "null" in description
+
+
 def test_stdio_smoke_discovers_and_fetches(tmp_path):
-  # Seed a package + one local symbol through a parent-process store.
+  # Seed a package + one symbol with stored text via a parent-process store.
   db_path = tmp_path / "index.db"
-  code_root = tmp_path / "code"
-  _write(str(code_root), "pkg/mod.py", "x = 1\n")
   store = SQLiteIndexStore(uri=str(db_path), embedding_dimension=None)
   store.upsert_package(_package("local:pkg", "pkg"))
   store.upsert_symbol(_fetch_symbol("::g", "local:pkg", "mod.py", 1, 1, name="g"))
+  store.put_file("local:pkg", "mod.py", "x = 1\n")
   store.close()
 
   cfg = tmp_path / "cfg.toml"
-  cfg.write_text(f'index_store_uri = "sqlite:{db_path}"\n'
-                 f'source_lookup_paths = ["{code_root}"]\n')
+  cfg.write_text(f'index_store_uri = "sqlite:{db_path}"\n')
   src_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src"))
   child_env = dict(os.environ)
   child_env["AI_LIBRARIAN_CONFIG"] = str(cfg)

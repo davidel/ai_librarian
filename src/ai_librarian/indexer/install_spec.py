@@ -330,13 +330,43 @@ def _build_pip(package, manifests, raw):
   return InstallSpec(
       method="pip",
       commands=list(raw["commands"]),
-      # The import statement is a pure function of the root folder:
-      # the model's guess is not needed, so it is not trusted.
-      import_snippet=f"import {package.root_folder_name}",
+      # The import statement is a pure function of the derived import
+      # roots (loader facts) — the model's guess is not needed, so it
+      # is not trusted. The folder name is the fallback only when no
+      # root was derived (its validity is the caller's concern).
+      import_snippet=_derived_import_snippet(package),
       prerequisites=list(raw["prerequisites"]),
       verification=verification,
       derived_from=derived_from,
   )
+
+
+def _derived_import_snippet(package):
+  """Pure function of the derived import roots.
+
+  Falls back to the root folder name only when no root was derived —
+  the loader's derivation covers the overwhelming majority of trees,
+  and the fallback keeps the stored snippet useful for the rest.
+  """
+  roots = getattr(package, "import_roots", ()) or ()
+  if roots:
+    return f"import {roots[0]}"
+  return f"import {package.root_folder_name}"
+
+
+def _derived_cmake_snippet(package, manifests):
+  """Pure function of the CMake facts; "" when no chain is known."""
+  targets = getattr(package, "cmake_targets", ()) or ()
+  for target in targets:
+    name = target.split("::")[-1]
+    if name:
+      return f'#include "{name}.hpp"'
+  for manifest in manifests:
+    if manifest.kind == "cmake" and manifest.cmake_targets:
+      name = manifest.cmake_targets[0].split("::")[-1]
+      if name:
+        return f'#include "{name}.hpp"'
+  return ""
 
 
 def _python_facts(manifests):
@@ -530,7 +560,11 @@ def _build_cmake(package, manifests, raw):
   return InstallSpec(
       method="cmake_fetchcontent",
       commands=list(raw["commands"]),
-      import_snippet=raw["import_snippet"],
+      # The include line is a pure function of the package facts: the
+      # model's guess is not needed, so it is not trusted. With no
+      # honest chain the stored snippet stays empty instead of
+      # guessed.
+      import_snippet=_derived_cmake_snippet(package, manifests),
       prerequisites=list(raw["prerequisites"]),
       verification=VERIFICATION_MANIFEST,
       derived_from="CMakeLists.txt",

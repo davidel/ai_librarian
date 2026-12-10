@@ -167,6 +167,7 @@ def _index_one(target,
         source_roots=config.source_lookup_paths,
         git_clone_hosts=config.git_clone_hosts,
         git_allow_file_targets=config.git_allow_file_targets,
+        store=store,
     )
   except SourceLoadError as error:
     tally.record("source-load", f"{target}: {error}")
@@ -536,11 +537,8 @@ def _print_fetch_result(result, as_json):
   if coords:
     print(f"location:       {coords.get('relative_path')}:"
           f"{coords.get('start_line')}-{coords.get('end_line')}")
-  location = result.get("source_location")
-  if location == "local":
-    print("--- source (local) ---")
-  elif location == "url":
-    print(f"url:            {result['source_url']}")
+  if result.get("source_location") == "index":
+    print("--- source (index) ---")
   else:
     print("source:         unavailable")
   if result.get("source_text"):

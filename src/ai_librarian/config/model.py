@@ -179,7 +179,7 @@ class Config:
     self.snapshot_cache = True
     self.git_clone_hosts = list(DEFAULTS["git_clone_hosts"])
     self.git_allow_file_targets = DEFAULTS["git_allow_file_targets"]
-    self.lookup_paths = {"symbol": "auto", "package": "auto"}
+
     self.auto_index_max_packages = 5
     self.max_summary_chars = DEFAULTS["max_summary_chars"]
     self.max_context_lines = DEFAULTS["max_context_lines"]
