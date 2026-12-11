@@ -37,6 +37,21 @@ def declared_names(manifests):
   return names
 
 
+def declared_repositories(manifests):
+  """Stage-1 ``{name: url}`` repository declarations (first wins).
+
+  Manifests without the mapping (every reader except CMake today)
+  contribute nothing, so name-only ecosystems keep today's behavior.
+  """
+  repositories = {}
+  for manifest in manifests or ():
+    for dep_name, url in (getattr(manifest, "declared_repositories", None) or
+                          {}).items():
+      if dep_name and url and dep_name not in repositories:
+        repositories[dep_name] = url
+  return repositories
+
+
 def root_of(raw_import):
   """Import root token the same way the gate extracts it, minus grammar.
 
@@ -56,12 +71,16 @@ def root_of(raw_import):
   return text.split(".")[0].strip()
 
 
-def propose(root, declared, exists_fn=None):
+def propose(root, declared, exists_fn=None, repositories=None):
   """Deterministic proposal for one unresolvable root, or None.
 
   Stage 1: a declared dependency matching the root (case-insensitive
   exact, or the declared name is the root's first segment) makes the
-  root a *named* candidate — checked by stage 2 probes.
+  root a *named* candidate — checked by stage 2 probes. A declared
+  repository URL for that exact name (`repositories`, from
+  `FetchContent_Declare` today) short-circuits the probes: the
+  manifest itself states where the dependency lives, so the proposal
+  is a git clone of that URL under the declared name.
   Stage 2: `exists_fn(method, name) -> bool` probes index existence;
   `deb` is probed before `wheel` for C++-shaped names (hyphens,
   ``-dev`` suffixes) and `wheel` first otherwise. `exists_fn` is
@@ -70,6 +89,11 @@ def propose(root, declared, exists_fn=None):
   """
   if not is_valid_provider_name(root):
     return None
+  if repositories:
+    lowered_root = root.lower()
+    for dep_name, url in repositories.items():
+      if dep_name.lower() == lowered_root and url:
+        return {"method": "git", "name": dep_name, "url": url, "declared": True}
   declared_hit = None
   lowered = root.lower()
   for dep in declared or ():
@@ -159,6 +183,7 @@ def acquire_unresolvable(verdicts,
   if installer is None or policy == "never":
     return []
   declared = declared_names(manifests)
+  repositories = declared_repositories(manifests)
   operator_names = {
       p.get("name") for p in operator_providers or () if isinstance(p, dict)
   }
@@ -172,7 +197,7 @@ def acquire_unresolvable(verdicts,
     if not root or root in seen_roots:
       continue
     seen_roots.add(root)
-    proposal = propose(root, declared, exists_fn=exists_fn)
+    proposal = propose(root, declared, exists_fn=exists_fn, repositories=repositories)
     if proposal is None:
       continue
     if policy == "manual" and proposal["name"] not in operator_names:
@@ -187,6 +212,6 @@ def acquire_unresolvable(verdicts,
     })
     if entry is not None:
       installed.append(entry)
-      _LOG.info("Environment discovery: installed %s provider %r for %r", entry.get("method"),
-                entry.get("name"), root)
+      _LOG.info("Environment discovery: installed %s provider %r for %r",
+                entry.get("method"), entry.get("name"), root)
   return installed

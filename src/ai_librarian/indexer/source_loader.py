@@ -114,14 +114,18 @@ class SourceLoadError(Exception):
 #: targets, and ``import_hints`` carries manifest-declared import
 #: roots worth cross-checking against the tree (sorted tuples;
 #: empties when the manifest says nothing usable).
+#: ``declared_repositories`` maps a declared dependency name to the
+#: repository URL its manifest states (CMake ``FetchContent_Declare``
+#: ``GIT_REPOSITORY`` only, today); discovery uses it to propose a
+#: git provider with that exact URL instead of a nameless probe.
 ManifestInfo = namedtuple(
     "ManifestInfo",
     [
         "path", "kind", "project_name", "declared_dependencies", "cmake_targets",
-        "script_names", "import_hints"
+        "script_names", "import_hints", "declared_repositories"
     ],
 )
-ManifestInfo.__new__.__defaults__ = (None, (), (), {})
+ManifestInfo.__new__.__defaults__ = (None, (), (), {}, {})
 
 #: Directories excluded from tree hashing (and from the language census):
 #: volatile or tool-owned content must not shift a content-hash version.
@@ -680,6 +684,7 @@ def _scan_manifests(package_root):
             cmake_targets=facts.cmake_targets,
             script_names=dict(facts.script_names),
             import_hints=tuple(facts.import_hints),
+            declared_repositories=dict(facts.declared_repositories),
         ))
   return tuple(found)
 
@@ -693,6 +698,7 @@ class _ManifestFacts(
             "cmake_targets",
             "script_names",
             "import_hints",
+            "declared_repositories",
         ],
     )):
   """Everything one manifest reader could honestly extract."""
@@ -703,7 +709,8 @@ class _ManifestFacts(
               declared_dependencies=(),
               cmake_targets=(),
               script_names=None,
-              import_hints=()):
+              import_hints=(),
+              declared_repositories=None):
     return super().__new__(
         cls,
         project_name,
@@ -711,6 +718,7 @@ class _ManifestFacts(
         tuple(cmake_targets),
         dict(script_names or {}),
         tuple(import_hints),
+        dict(declared_repositories or {}),
     )
 
 
@@ -853,6 +861,33 @@ def _setup_py_facts(tree):
   return scripts, hints
 
 
+def _fetchcontent_repositories(text):
+  """``{name: url}`` from `FetchContent_Declare` blocks, first wins.
+
+  Each block is ``FetchContent_Declare(<name> ... GIT_REPOSITORY <url>
+  ...)``; the URL token may be quoted or bare and the block may span
+  lines. Only the stated URL is recorded — never invented — and a
+  second declaration of the same name keeps the first stated URL, so
+  the mapping stays deterministic in file order.
+  """
+  repositories = {}
+  for match in re.finditer(
+      r"\bFetchContent_Declare\s*\(\s*([A-Za-z0-9_.-]+)(.*?)\)",
+      text,
+      re.DOTALL,
+  ):
+    dep_name, body = match.group(1), match.group(2)
+    if dep_name in repositories:
+      continue
+    url_match = re.search(r"\bGIT_REPOSITORY\s+(\"[^\"]+\"|\S+)", body)
+    if url_match is None:
+      continue
+    url = url_match.group(1).strip().strip('"')
+    if url:
+      repositories[dep_name] = url
+  return repositories
+
+
 def _read_cmake(path):
   text = _read_text(path)
   name = None
@@ -865,6 +900,7 @@ def _read_cmake(path):
     deps.extend(m.group(1) for m in re.finditer(pattern, text))
   return _ManifestFacts(project_name=name,
                         declared_dependencies=_dedup(deps),
+                        declared_repositories=_fetchcontent_repositories(text),
                         cmake_targets=_cmake_targets(text))
 
 

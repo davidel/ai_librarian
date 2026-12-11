@@ -5,7 +5,20 @@ Status: Part A and step 1b implemented and committed (`3fa40d6`,
 (`fast_tree`: 278 cpp + 37 python symbols, `languages=['python','cpp']`;
 compile DB generation failed without pybind11, so heuristic-flag
 libclang session via AST cache — see Part B evidence). Part C.1 done
-(env-only). Part B remains plan, next up.
+(env-only). Part B Phase 1 implemented and committed (`f83c227`):
+environment folder for missing dependencies — config surface,
+installer (git/deb/rpm/wheel templated `shell=False` argv), source-env
+consumption (B.4.1) and discovery stages 1–2. Found by code reading
+before the first real run: the CMake reader captured
+`FetchContent_Declare` names but never their `GIT_REPOSITORY` URLs,
+so `auto` could propose only nameless providers and a git download
+of e.g. `dcpl` was impossible; the reader now records
+`declared_repositories` (name → stated URL) and discovery proposes
+git with that exact URL (uncommitted — this change). Real-world
+validation (fresh store, `install_policy: auto`, `fast_tree` over
+its GitHub URL, program downloads `dcpl` itself) runs after this
+commit lands. Phases 2 (B.4.2 header-env) and 3 (stage-3 oracle +
+build methods) remain evidence-gated.
 
 Goal: make mixed-language packages (e.g. a Python package whose native
 extension is C++, like `fast_tree`) index **all** of their languages, and
@@ -419,7 +432,16 @@ against the package's declared deps: `#include <dcpl/...>` ↔
 in `install_requires`. A match yields a trusted, operator-authored
 provider name plus usually the method (FetchContent URL → `git`;
 `find_package(Foo)` → deb/rpm/vcpkg name; pip spec → `wheel`). No
-search, no LLM.
+search, no LLM. *Correction (found before the first real run):* the
+CMake reader captured the `FetchContent_Declare` **name** but never
+the `GIT_REPOSITORY` URL, so stage 1 could match `dcpl` yet propose
+a git provider with no address to clone from — the installer rightly
+declines address-less git providers, which made `auto` useless for
+exactly the FetchContent case this stage exists for. The reader now
+also records `declared_repositories` (name → stated URL, first
+declaration wins) on `ManifestInfo`, and discovery proposes `git`
+with that exact URL on an exact name match; name-only declarations
+keep the stage-2 probe behavior unchanged.
 
 **Stage 2 — deterministic index lookup by root name.** No declaration
 matched (or none exists). Resolve the root name itself in the host's

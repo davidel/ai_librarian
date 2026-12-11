@@ -14,10 +14,13 @@ import zipfile
 from ai_librarian.indexer.env_discovery import (
     acquire_unresolvable,
     declared_names,
+    declared_repositories,
     propose,
     root_of,
 )
 from ai_librarian.indexer.env_install import EnvInstaller
+from ai_librarian.indexer.source_loader import load_source
+from ai_librarian.storage.sqlite_store import SQLiteIndexStore
 
 
 class _FakeRunner:
@@ -201,8 +204,9 @@ def test_deb_install_closure_and_staging(tmp_path):
   programs = [os.path.basename(c[0][0]) for c in runner.calls]
   # show + depends + download + one extract per closure member
   # (libfmt-dev, libfmt10, libc6).
-  assert programs == ["apt-cache", "apt-cache", "apt-get", "dpkg-deb",
-                      "dpkg-deb", "dpkg-deb"]
+  assert programs == [
+      "apt-cache", "apt-cache", "apt-get", "dpkg-deb", "dpkg-deb", "dpkg-deb"
+  ]
   download = [c for c in runner.calls if c[0][1] == "download"][0]
   # Closure leads with the named package, then its library deps.
   assert download[0][2] == "libfmt-dev"
@@ -244,6 +248,101 @@ def test_rpm_install_extracts_into_rpm_root(tmp_path):
   download = runner.calls[0][0]
   assert any(
       a.startswith("--downloaddir=") and a.endswith("rpm-pkgs") for a in download)
+
+
+def test_declared_repositories_reads_manifest_facts():
+
+  class _Manifest:
+    declared_repositories = {
+        "dcpl": "https://github.com/davidel/dcpl.git",
+        "quoted": "https://example.com/q.git",
+    }
+
+  class _Bare:
+    pass
+
+  repositories = declared_repositories([_Manifest(), _Bare()])
+  assert repositories["dcpl"] == "https://github.com/davidel/dcpl.git"
+  assert repositories["quoted"] == "https://example.com/q.git"
+  assert declared_repositories(()) == {}
+
+
+def test_cmake_fetchcontent_repositories_captured(tmp_path):
+  # The public scan path: a CMakeLists.txt written to disk, read back
+  # through load_source manifests. Multi-line and quoted URLs are
+  # captured; a FetchContent without GIT_REPOSITORY contributes the
+  # name only.
+  pkg = tmp_path / "demo"
+  pkg.mkdir()
+  (pkg / "CMakeLists.txt").write_text(
+      "cmake_minimum_required(VERSION 3.10)\n"
+      "project(demo)\n"
+      "find_package(Eigen3 CONFIG REQUIRED)\n"
+      "FetchContent_Declare(dcpl\n"
+      "  GIT_REPOSITORY https://github.com/davidel/dcpl.git\n"
+      "  GIT_TAG main\n"
+      ")\n"
+      "FetchContent_Declare(quoted GIT_REPOSITORY "
+      '"https://example.com/q.git")\n'
+      "FetchContent_Declare(nourl GIT_TAG v1)\n")
+  store = SQLiteIndexStore(str(tmp_path / "loader.db"), embedding_dimension=4)
+  try:
+    loaded = load_source(str(pkg), store=store, source_roots=[str(tmp_path)])
+  finally:
+    store.close()
+  cmake = [m for m in loaded.manifests if m.kind == "cmake"]
+  assert len(cmake) == 1
+  assert cmake[0].declared_repositories == {
+      "dcpl": "https://github.com/davidel/dcpl.git",
+      "quoted": "https://example.com/q.git",
+  }
+  assert "nourl" in cmake[0].declared_dependencies
+  assert "Eigen3" in cmake[0].declared_dependencies
+
+
+def test_propose_declared_repository_is_git_with_url():
+  repositories = {"dcpl": "https://github.com/davidel/dcpl.git"}
+  proposal = propose("dcpl", ["dcpl"], repositories=repositories)
+  assert proposal == {
+      "method": "git",
+      "name": "dcpl",
+      "url": "https://github.com/davidel/dcpl.git",
+      "declared": True,
+  }
+  # No URL for the name: falls through to today's probe behavior.
+  assert propose("dcpl", ["dcpl"], exists_fn=lambda m, n: False) is None
+
+
+def test_acquire_never_installs_nothing_for_declared_repository(tmp_path):
+  installer, runner, _root = _installer(tmp_path, policy="never")
+  verdicts = {'"dcpl/threadpool.h"': ("EXTERNAL_UNRESOLVABLE", None)}
+
+  class _Manifest:
+    declared_dependencies = ("dcpl",)
+    declared_repositories = {"dcpl": "https://github.com/davidel/dcpl.git"}
+
+  installed = acquire_unresolvable(verdicts, [_Manifest()], installer, "never")
+  assert installed == []
+  assert runner.calls == []
+
+
+def test_acquire_auto_installs_declared_repository(tmp_path):
+  installer, runner, root = _installer(tmp_path)
+  verdicts = {'"dcpl/threadpool.h"': ("EXTERNAL_UNRESOLVABLE", None)}
+
+  class _Manifest:
+    declared_dependencies = ("dcpl",)
+    declared_repositories = {"dcpl": "https://github.com/davidel/dcpl.git"}
+
+  installed = acquire_unresolvable(verdicts, [_Manifest()], installer, "auto")
+  assert [entry["name"] for entry in installed] == ["dcpl"]
+  assert installed[0]["method"] == "git"
+  assert installed[0]["url"] == "https://github.com/davidel/dcpl.git"
+  assert installed[0]["path"] == os.path.join(root, "src", "dcpl")
+  clones = [c for c in runner.calls if c[0][0] == "git"]
+  assert len(clones) == 1
+  assert "clone" in clones[0][0]
+  assert "https://github.com/davidel/dcpl.git" in clones[0][0]
 
 
 def test_root_of_extraction():
