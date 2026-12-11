@@ -10,7 +10,21 @@ collaborators — the shared seam between the gate stage, the websearch
 stage and the summarize stage, which all need the same routing
 vocabulary.
 
+Boundary rule (the reason `verdict_key`/`split_verdict_key` live
+here): a bare raw import spelling (``dcpl/threadpool.h``,
+``<vector>``, ``requests``) is vocabulary *inside* one language's
+boundary — adapters produce it, `ImportGate.classify` consumes it
+beside an explicit language argument. The moment a token is
+*exported* to generic code (the gate mapping, the persisted
+``pkg:<id>:imports`` record, every consumer of either), it carries
+its language tag (``cpp:dcpl/threadpool.h``, ``python:requests``),
+so one map can hold every language side by side without ambiguity.
+This module owns that conversion in both directions; consumers
+never re-derive it with ad-hoc splits.
+
 Public surface:
+  verdict_key          — exported (language-tagged) key for a raw import
+  split_verdict_key    — inverse: (language, bare raw import)
   lane_root            — language-tagged lane key for a raw import
   lane_language        — inverse of lane_root
   lane_for_root        — lane for one unresolvable root
@@ -18,6 +32,30 @@ Public surface:
 """
 
 from ai_librarian.parsing.base import adapter_for_language
+
+
+def verdict_key(language, raw_import):
+  """Exported verdict-mapping key: language tag + bare raw import.
+
+  The single producer of the tagged form persisted in the gate
+  mapping and the ``pkg:<id>:imports`` record. Inside a language
+  boundary the raw spelling stays bare (adapters, `classify`); this
+  is the crossing point where the tag is added.
+  """
+  return f"{language}:{raw_import}"
+
+
+def split_verdict_key(key):
+  """Inverse of `verdict_key`: (language, bare raw import).
+
+  Generic consumers of the exported mapping/record call this instead
+  of re-deriving the tag. A key without a tag (defensive; exported
+  keys always carry one) splits as ``("", key)``.
+  """
+  language, sep, raw = (key or "").partition(":")
+  if not sep:
+    return "", key or ""
+  return language, raw
 
 
 def lane_root(raw_import, language):

@@ -62,6 +62,7 @@ from ai_librarian.config.overrides import overrides_from_specs
 from ai_librarian.indexer.errors import MissingDependenciesError
 from ai_librarian.indexer.import_gate import IMPORT_EXTERNAL
 from ai_librarian.indexer.install_spec import generate_install_spec
+from ai_librarian.indexer.lanes import split_verdict_key
 from ai_librarian.indexer.pipeline import IndexPipeline
 from ai_librarian.indexer.source_loader import (
     SourceLoadError,
@@ -286,7 +287,8 @@ def _acquire_env_providers(config, store, package_id, manifests):
         policy,
         operator_providers=getattr(config, "environment_providers", ()) or ())
   except Exception as error:  # acquisition must never abort a run
-    _LOG.warning("Environment acquisition for %s failed (continuing): %s", package_id, error)
+    _LOG.warning("Environment acquisition for %s failed (continuing): %s", package_id,
+                 error)
     return []
 
 
@@ -342,9 +344,9 @@ def _discover_externals(config, store, package_id):
     # is the classification, the second the unresolved target.
     if verdict[0] != IMPORT_EXTERNAL:
       continue
-    # Import-mapping keys are language-prefixed; the dependency name
-    # is what follows (``python:mylib`` -> ``mylib``).
-    name = raw.split(":", 1)[1] if ":" in raw else raw
+    # Exported verdict keys carry their language tag
+    # (``python:mylib``); the dependency name is the bare spelling.
+    _language, name = split_verdict_key(raw)
     target = _resolve_cli_target(name, config)
     if target is None:
       _LOG.info("No source root contains %r; skipped", name)

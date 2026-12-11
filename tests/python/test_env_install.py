@@ -16,9 +16,9 @@ from ai_librarian.indexer.env_discovery import (
     declared_names,
     declared_repositories,
     propose,
-    root_of,
 )
 from ai_librarian.indexer.env_install import EnvInstaller
+from ai_librarian.indexer.lanes import split_verdict_key, verdict_key
 from ai_librarian.indexer.source_loader import load_source
 from ai_librarian.storage.sqlite_store import SQLiteIndexStore
 
@@ -315,7 +315,8 @@ def test_propose_declared_repository_is_git_with_url():
 
 def test_acquire_never_installs_nothing_for_declared_repository(tmp_path):
   installer, runner, _root = _installer(tmp_path, policy="never")
-  verdicts = {'"dcpl/threadpool.h"': ("EXTERNAL_UNRESOLVABLE", None)}
+  # Persisted shape: exported keys carry their language tag.
+  verdicts = {"cpp:dcpl/threadpool.h": ("EXTERNAL_UNRESOLVABLE", None)}
 
   class _Manifest:
     declared_dependencies = ("dcpl",)
@@ -328,7 +329,7 @@ def test_acquire_never_installs_nothing_for_declared_repository(tmp_path):
 
 def test_acquire_auto_installs_declared_repository(tmp_path):
   installer, runner, root = _installer(tmp_path)
-  verdicts = {'"dcpl/threadpool.h"': ("EXTERNAL_UNRESOLVABLE", None)}
+  verdicts = {"cpp:dcpl/threadpool.h": ("EXTERNAL_UNRESOLVABLE", None)}
 
   class _Manifest:
     declared_dependencies = ("dcpl",)
@@ -345,11 +346,15 @@ def test_acquire_auto_installs_declared_repository(tmp_path):
   assert "https://github.com/davidel/dcpl.git" in clones[0][0]
 
 
-def test_root_of_extraction():
-  assert root_of("<fmt/format.h>") == "fmt"
-  assert root_of('"dcpl/thread.h"') == "dcpl"
-  assert root_of("requests.api") == "requests"
-  assert root_of("") == ""
+def test_verdict_key_round_trip():
+  # The exported boundary form: bare inside the language, tagged
+  # once it crosses to generic code (lanes.py owns both directions).
+  assert verdict_key("cpp", "dcpl/threadpool.h") == "cpp:dcpl/threadpool.h"
+  assert verdict_key("python", "requests") == "python:requests"
+  assert split_verdict_key("cpp:dcpl/threadpool.h") == ("cpp", "dcpl/threadpool.h")
+  assert split_verdict_key("python:requests.api") == ("python", "requests.api")
+  assert split_verdict_key("untagged") == ("", "untagged")
+  assert split_verdict_key("") == ("", "")
 
 
 def test_declared_names_reads_manifest_facts():
@@ -390,8 +395,8 @@ def test_propose_probe_failure_degrades_to_next_method():
 def test_acquire_auto_installs_declared_unresolvable(tmp_path):
   installer, runner, _root = _installer(tmp_path)
   verdicts = {
-      "<fmt/format.h>": ("EXTERNAL_UNRESOLVABLE", None),
-      "<vector>": ("KNOWN", None),
+      "cpp:<fmt/format.h>": ("EXTERNAL_UNRESOLVABLE", None),
+      "cpp:<vector>": ("KNOWN", None),
   }
 
   class _Manifest:
@@ -409,7 +414,7 @@ def test_acquire_auto_installs_declared_unresolvable(tmp_path):
 
 def test_acquire_manual_installs_only_operator_named(tmp_path):
   installer, _runner, _root = _installer(tmp_path)
-  verdicts = {"<fmt/format.h>": ("EXTERNAL_UNRESOLVABLE", None)}
+  verdicts = {"cpp:<fmt/format.h>": ("EXTERNAL_UNRESOLVABLE", None)}
 
   def exists(method, name):
     return method == "deb"
@@ -430,7 +435,7 @@ def test_acquire_manual_installs_only_operator_named(tmp_path):
 
 def test_acquire_never_policy_is_a_noop(tmp_path):
   installer, runner, _root = _installer(tmp_path, policy="never")
-  verdicts = {"<fmt/format.h>": ("EXTERNAL_UNRESOLVABLE", None)}
+  verdicts = {"cpp:<fmt/format.h>": ("EXTERNAL_UNRESOLVABLE", None)}
   assert acquire_unresolvable(verdicts, (),
                               installer,
                               "never",
@@ -441,8 +446,8 @@ def test_acquire_never_policy_is_a_noop(tmp_path):
 def test_acquire_ignores_non_unresolvable_verdicts(tmp_path):
   installer, runner, _root = _installer(tmp_path)
   verdicts = {
-      "<fmt/format.h>": ("EXTERNAL", None),
-      "os.path": ("KNOWN", None),
+      "cpp:<fmt/format.h>": ("EXTERNAL", None),
+      "python:os.path": ("KNOWN", None),
   }
   assert acquire_unresolvable(verdicts, (),
                               installer,

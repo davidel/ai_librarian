@@ -441,7 +441,19 @@ exactly the FetchContent case this stage exists for. The reader now
 also records `declared_repositories` (name → stated URL, first
 declaration wins) on `ManifestInfo`, and discovery proposes `git`
 with that exact URL on an exact name match; name-only declarations
-keep the stage-2 probe behavior unchanged.
+keep the stage-2 probe behavior unchanged. *Second correction
+(found by the first live run):* persisted verdict keys are the
+exported, language-tagged form (`cpp:dcpl/threadpool.h`), and
+env discovery fed them into a generic root tokenizer — every root
+was rejected as an invalid provider name and nothing downloaded,
+silently. Design rule now enforced in `lanes.py`
+(`verdict_key`/`split_verdict_key`): bare spellings live inside a
+language boundary (adapters, `classify`, adapter-owned root
+extraction via `import_roots`); everything exported to generic
+code carries its language tag. The gate stage produces tags
+through `verdict_key`; `cli` discovery and env acquisition strip
+them through `split_verdict_key` and dispatch root extraction to
+the language adapter. The generic tokenizer is deleted.
 
 **Stage 2 — deterministic index lookup by root name.** No declaration
 matched (or none exists). Resolve the root name itself in the host's

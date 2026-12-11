@@ -14,7 +14,12 @@ from ai_librarian.indexer.import_gate import (
     resolve_external_source,
 )
 from ai_librarian.indexer.include_index import build_reverse_index
-from ai_librarian.indexer.lanes import lane_for_root, lane_root, websearch_policy
+from ai_librarian.indexer.lanes import (
+    lane_for_root,
+    lane_root,
+    verdict_key,
+    websearch_policy,
+)
 from ai_librarian.indexer.usage import aggregate_usage
 from ai_librarian.parsing.base import adapter_for_language
 
@@ -84,7 +89,7 @@ class GateStage:
             # run is intra-package wiring, not an external dependency.
             resolved = adapter_cls.resolve_file_relative(raw, rel)
             if resolved is not None and resolved in parse_results:
-              gate.mapping[f"{language}:{raw}"] = (
+              gate.mapping[verdict_key(language, raw)] = (
                   IMPORT_INTERNAL,
                   None,
               )
@@ -94,7 +99,7 @@ class GateStage:
             if any(
                 resolve_external_source(root, self._source_lookup_paths) is None
                 for root in roots):
-              gate.mapping[f"{language}:{raw}"] = (
+              gate.mapping[verdict_key(language, raw)] = (
                   IMPORT_EXTERNAL_UNRESOLVABLE,
                   raw,
               )

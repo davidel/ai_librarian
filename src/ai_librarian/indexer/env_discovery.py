@@ -23,6 +23,16 @@ import subprocess
 
 from ai_librarian.indexer.env_install import is_valid_provider_name
 from ai_librarian.indexer.import_gate import IMPORT_EXTERNAL_UNRESOLVABLE
+from ai_librarian.indexer.lanes import split_verdict_key
+
+# Importing the adapter modules performs their `register_adapter`
+# side effect; root extraction below dispatches through the registry
+# and stays empty without this (same pattern as pipeline.py).
+from ai_librarian.parsing import (
+    cpp_adapter,  # noqa: F401
+    python_adapter,  # noqa: F401
+)
+from ai_librarian.parsing.base import adapter_for_language
 
 _LOG = logging.getLogger(__name__)
 
@@ -50,25 +60,6 @@ def declared_repositories(manifests):
       if dep_name and url and dep_name not in repositories:
         repositories[dep_name] = url
   return repositories
-
-
-def root_of(raw_import):
-  """Import root token the same way the gate extracts it, minus grammar.
-
-  The gate already persisted verdicts keyed by raw import string;
-  discovery only needs a probe candidate. For bracket includes the
-  root is the first path segment; for quoted includes likewise;
-  anything else is the first dotted segment.
-  """
-  text = (raw_import or "").strip()
-  if not text:
-    return ""
-  if text.startswith("<") or text.startswith('"'):
-    body = text[1:]
-    if body.endswith(">") or body.endswith('"'):
-      body = body[:-1]
-    return body.split("/")[0].strip()
-  return text.split(".")[0].strip()
 
 
 def propose(root, declared, exists_fn=None, repositories=None):
@@ -168,9 +159,11 @@ def acquire_unresolvable(verdicts,
   """Propose + (policy permitting) install providers for one package.
 
   Args:
-    verdicts: persisted import verdicts (raw import -> verdict value
-      whose first element is the verdict kind), as `_discover_externals`
-      reads them.
+    verdicts: persisted import verdicts (exported verdict key ->
+      verdict value whose first element is the verdict kind), as
+      `_discover_externals` reads them. Keys carry their language
+      tag (``cpp:dcpl/threadpool.h``); the tag is stripped here
+      before root extraction, per the boundary rule in `lanes.py`.
     manifests: the consumer's scanned ManifestInfo tuple.
     installer: EnvInstaller (or None when the env is disabled).
     policy: "never" | "manual" | "auto".
@@ -193,7 +186,15 @@ def acquire_unresolvable(verdicts,
     verdict = (verdicts.get(raw) or (None,))[0]
     if verdict != IMPORT_EXTERNAL_UNRESOLVABLE:
       continue
-    root = root_of(raw)
+    # Exported keys carry their language tag; root extraction is
+    # language grammar, so it dispatches through the adapter — the
+    # first candidate root is the anchoring package name.
+    language, bare_raw = split_verdict_key(raw)
+    adapter_cls = adapter_for_language(language)
+    if adapter_cls is None:
+      continue
+    candidates = adapter_cls.import_roots(bare_raw)
+    root = candidates[0] if candidates else ""
     if not root or root in seen_roots:
       continue
     seen_roots.add(root)
