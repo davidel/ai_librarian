@@ -253,7 +253,7 @@ class PackageRecord(_Record):
   FACT_ORIGINS = ("derived", "manifest", "unverified", "unknown")
 
   _NESTED_RECORDS = (("install_spec", InstallSpec),)
-  _TUPLE_LISTS = ("import_roots", "cmake_targets")
+  _TUPLE_LISTS = ("import_roots", "cmake_targets", "languages")
 
   def __init__(
       self,
@@ -266,6 +266,7 @@ class PackageRecord(_Record):
       repo_url=None,
       repo_subpath="",
       install_spec=None,
+      languages=None,
       import_roots=(),
       import_origin="unknown",
       cmake_targets=(),
@@ -278,7 +279,10 @@ class PackageRecord(_Record):
       package_id: Stable ``{protocol}:{relative_path}`` id.
       name: Human-readable package name.
       version: Resolved version string.
-      language: One of LANGUAGE_TAGS (a canonical language key).
+      language: Primary language, one of LANGUAGE_TAGS (a canonical
+        language key); must equal ``languages[0]`` when given.
+      languages: All participating languages as a tuple of canonical
+        tags, primary first; None derives ``(language,)``.
       origin_type: One of ORIGIN_TYPES.
       root_folder_name: Directory name at the package root.
       repo_url: Normalized remote URL (None for local packages).
@@ -297,10 +301,23 @@ class PackageRecord(_Record):
       raise ValueError(
           f"PackageRecord.origin_type must be one of {self.ORIGIN_TYPES!r}")
     self._check_language(language)
+    if languages is None:
+      languages = (language,)
+    languages = _validate_string_tuple("languages", languages)
+    if not languages:
+      raise ValueError("PackageRecord.languages must be non-empty")
+    if len(set(languages)) != len(languages):
+      raise ValueError("PackageRecord.languages must not contain duplicates")
+    for tag in languages:
+      self._check_language(tag)
+    if languages[0] != language:
+      raise ValueError(f"PackageRecord.language must be languages[0]; got {language!r} "
+                       f"for languages {languages!r}")
     self.package_id = package_id
     self.name = name
     self.version = version
     self.language = language
+    self.languages = languages
     self.origin_type = origin_type
     self.repo_url = repo_url
     self.root_folder_name = root_folder_name

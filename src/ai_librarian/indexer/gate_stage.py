@@ -65,39 +65,42 @@ class GateStage:
     )
     externals = []
     unresolvables = []
-    adapter_cls = adapter_for_language(package.language)
-    groups = adapter_cls.IMPORT_GROUPS if adapter_cls else ()
+    # Every participating language classifies its own import groups;
+    # the verdict ladder and lane keys are already language-tagged.
+    adapters = {}
+    for language in package.languages:
+      adapter_cls = adapter_for_language(language)
+      if adapter_cls is not None:
+        adapters[language] = adapter_cls
     for rel, result in sorted(parse_results.items()):
       imports = result.module_imports
-      for group in groups:
-        for raw in imports.imports.get(group, ()):
-          language = package.language
-          verdict = gate.classify(raw, language)
-          if verdict[0] != IMPORT_EXTERNAL:
-            continue
-          # File-relative rescue: a sibling module that parses in this
-          # run is intra-package wiring, not an external dependency.
-          adapter = adapter_for_language(language)
-          if adapter is not None:
-            resolved = adapter.resolve_file_relative(raw, rel)
+      for language, adapter_cls in adapters.items():
+        for group in adapter_cls.IMPORT_GROUPS:
+          for raw in imports.imports.get(group, ()):
+            verdict = gate.classify(raw, language)
+            if verdict[0] != IMPORT_EXTERNAL:
+              continue
+            # File-relative rescue: a sibling module that parses in this
+            # run is intra-package wiring, not an external dependency.
+            resolved = adapter_cls.resolve_file_relative(raw, rel)
             if resolved is not None and resolved in parse_results:
               gate.mapping[f"{language}:{raw}"] = (
                   IMPORT_INTERNAL,
                   None,
               )
               continue
-          # Probe configured lookup paths for the importable source.
-          roots = adapter.import_roots(raw) if adapter else (raw,)
-          if any(
-              resolve_external_source(root, self._source_lookup_paths) is None
-              for root in roots):
-            gate.mapping[f"{language}:{raw}"] = (
-                IMPORT_EXTERNAL_UNRESOLVABLE,
-                raw,
-            )
-            unresolvables.append((rel, raw))
-          else:
-            externals.append((rel, raw))
+            # Probe configured lookup paths for the importable source.
+            roots = adapter_cls.import_roots(raw)
+            if any(
+                resolve_external_source(root, self._source_lookup_paths) is None
+                for root in roots):
+              gate.mapping[f"{language}:{raw}"] = (
+                  IMPORT_EXTERNAL_UNRESOLVABLE,
+                  raw,
+              )
+              unresolvables.append((rel, raw, language))
+            else:
+              externals.append((rel, raw, language))
     if externals or unresolvables:
       # Verdicts are persisted even on the failure path: the CLI's
       # auto-index reads them to discover which providers to index
@@ -117,11 +120,12 @@ class GateStage:
     # in). Pure-Python runs compute the same surface as before (no
     # declared files exist).
     spelling_roots = {}
-    if package.language == "cpp":
+    if "cpp" in package.languages:
       for key, verdict in gate.mapping.items():
-        _lang, sep, raw = key.partition(":")
-        if sep and verdict[0] in (IMPORT_EXTERNAL, IMPORT_EXTERNAL_UNRESOLVABLE):
-          spelling_roots[raw] = lane_root(raw, package.language)
+        lang, sep, raw = key.partition(":")
+        if sep and lang == "cpp" and verdict[0] in (IMPORT_EXTERNAL,
+                                                    IMPORT_EXTERNAL_UNRESOLVABLE):
+          spelling_roots[raw] = lane_root(raw, lang)
     state.gate.declared_roots_by_file = build_reverse_index(
         state.parse.resolve_events or (), spelling_roots)
     declared_root_for_file = (state.gate.declared_roots_by_file.get
@@ -146,8 +150,8 @@ class GateStage:
             f"(no local source, websearch policy=never): {unresolvables} "
             "— index the providing packages first")
       lanes = {}
-      for _rel, raw in unresolvables:
-        root = lane_root(raw, package.language)
+      for _rel, raw, language in unresolvables:
+        root = lane_root(raw, language)
         lanes[root] = lane_for_root(self._websearch_config, root)
       state.gate.websearch_lanes = lanes
     return gate

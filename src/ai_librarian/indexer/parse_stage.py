@@ -150,7 +150,7 @@ class ParseStage:
     structural fallback to degrade into.
     """
     package = self._package
-    if package.language != "cpp":
+    if "cpp" not in package.languages:
       return None
     cpp_files = [
         rel for rel, full in walk_source_files(self._workspace)
@@ -282,7 +282,7 @@ class ParseStage:
       - Symbols are keyed by relative path (posix separators) so they
         match the gate's import roots
     """
-    if self._package.language == "cpp" and self._clang_session is None:
+    if "cpp" in self._package.languages and self._clang_session is None:
       raise IndexingError(
           "C++ indexing requires libclang-ng: "
           "install the indexer extra (pip install 'ai-librarian[index]') "

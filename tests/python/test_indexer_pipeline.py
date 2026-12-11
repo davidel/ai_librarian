@@ -71,12 +71,17 @@ def _gateway(transport, model="m1"):
                     retry_max_wait_s=1.0)
 
 
-def _package(package_id="local:pkg", name="pkg", language="python", version="v1"):
+def _package(package_id="local:pkg",
+             name="pkg",
+             language="python",
+             languages=None,
+             version="v1"):
   return PackageRecord(
       package_id=package_id,
       name=name,
       version=version,
       language=language,
+      languages=languages,
       origin_type="local",
       root_folder_name=name,
   )
@@ -1368,3 +1373,74 @@ def test_cpp_session_parse_off_mode_keeps_heuristic(store, clang, tmp_path):
   # No compile-db scratch ever appears in the workspace with mode=off.
   assert not os.path.exists(os.path.join(root, ".compile-db-scratch"))
   assert store.get("symbol", "::a_fn") is not None
+
+
+def test_mixed_package_persists_per_symbol_languages(store, clang, tmp_path):
+  """A (python, cpp) package stamps each symbol with its file's language."""
+  root = os.path.join(str(tmp_path), "mixedpkg")
+  _write(root, "pkg/mod.py", "def py_fn(x):\n    return x + 1\n")
+  _write(root, "pkg/native.cpp", "int cpp_fn(int x) { return x + 1; }\n")
+  transport = FakeLLM(model="m1")
+  gateway = _gateway(transport)
+  _queue_summaries(transport, 8)
+  package = _package(package_id="local:mixedpkg",
+                     name="mixedpkg",
+                     language="python",
+                     languages=("python", "cpp"))
+  IndexPipeline(store, gateway, package, str(tmp_path), clang_session=clang).run()
+  by_suffix = {}
+  for record in store.scan("symbol"):
+    if record.get("package_id") == "local:mixedpkg":
+      by_suffix[record["qualified_name"].rsplit(".", 1)[-1]] = record
+  assert by_suffix["py_fn"]["language"] == "python"
+  assert by_suffix["cpp_fn"]["language"] == "cpp"
+  record = store.get("package", "local:mixedpkg")
+  assert record["language"] == "python"
+  assert record["languages"] == ["python", "cpp"]
+
+
+def test_mixed_package_without_clang_hard_fails(store, tmp_path):
+  """C++ participation without libclang must not degrade silently."""
+  root = os.path.join(str(tmp_path), "mixedpkg")
+  _write(root, "pkg/mod.py", "def py_fn(x):\n    return x + 1\n")
+  _write(root, "pkg/native.cpp", "int cpp_fn(int x) { return x + 1; }\n")
+  transport = FakeLLM(model="m1")
+  gateway = _gateway(transport)
+  package = _package(package_id="local:mixedpkg",
+                     name="mixedpkg",
+                     language="python",
+                     languages=("python", "cpp"))
+  with pytest.raises(IndexingError, match="requires libclang"):
+    IndexPipeline(store, gateway, package, str(tmp_path)).run()
+
+
+def test_mixed_package_cpp_lane_keyed_by_origin(store, clang, tmp_path):
+  """An unresolvable C++ include lanes as ``cpp:`` even beside Python."""
+  root = os.path.join(str(tmp_path), "mixedws")
+  _write(root, "main.cpp", "#include <myfuncs/math_ops.hpp>\n\n"
+         "int main() {\n    return 0;\n}\n")
+  _write(root, "mod.py", "def py_fn(x):\n    return x + 1\n")
+  transport = FakeLLM(model="m1")
+  gateway = _gateway(transport)
+  _queue_summaries(transport, 12)
+  package = _package(package_id="local:mixedws",
+                     name="mixedws",
+                     language="python",
+                     languages=("python", "cpp"))
+  searcher = _RecordingSearcher()
+  stats = IndexPipeline(store,
+                        gateway,
+                        package,
+                        str(tmp_path),
+                        websearch_config={
+                            "policy": "fallback",
+                            "max_unknown_apis": 8,
+                        },
+                        web_searcher=searcher,
+                        fetch_url_fn=lambda url: "myfuncs is a C++ library.",
+                        clang_session=clang).run()
+  assert stats["websearch_calls"] == 1
+  query = searcher.queries[0]
+  assert "C++ library" in query
+  assert "python library" not in query
+  assert query.startswith("myfuncs"), query

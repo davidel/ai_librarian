@@ -82,10 +82,7 @@ from collections import namedtuple
 from urllib.parse import urlparse
 
 from ai_librarian.models import PackageRecord
-from ai_librarian.parsing.base import (
-    adapter_for_language,
-    languages,
-)
+from ai_librarian.parsing.base import adapter_for_language
 from ai_librarian.parsing.cpp_adapter import CppAdapter
 from ai_librarian.parsing.python_adapter import PythonAdapter
 
@@ -487,13 +484,14 @@ def _load_local(directory, source_roots, store):
   root_folder_name = os.path.basename(relative_path.rstrip("/")) or relative_path
   version = _local_version(real)
   manifests = _scan_manifests(real)
-  language = _detect_language(real, manifests)
-  facts = _derive_package_facts(real, manifests, language)
+  languages = _detect_languages(real, manifests)
+  facts = _derive_package_facts(real, manifests, languages)
   package = PackageRecord(
       package_id=package_id,
       name=root_folder_name,
       version=version,
-      language=language,
+      language=languages[0],
+      languages=languages,
       origin_type="local",
       root_folder_name=root_folder_name,
       **facts,
@@ -592,8 +590,8 @@ def _load_remote(remote, store):
             f"Anchored subpath {remote['repo_subpath']!r} not found in "
             f"{remote['clone_url']!r}")
     manifests = _scan_manifests(package_root)
-    language = _detect_language(package_root, manifests)
-    facts = _derive_package_facts(package_root, manifests, language)
+    languages = _detect_languages(package_root, manifests)
+    facts = _derive_package_facts(package_root, manifests, languages)
     package_id = f"{remote['kind']}:{remote['identity_path']}"
     root_folder_name = (remote["repo_subpath"].rpartition("/")[2]
                         if remote["repo_subpath"] else
@@ -602,7 +600,8 @@ def _load_remote(remote, store):
         package_id=package_id,
         name=root_folder_name,
         version=commit,
-        language=language,
+        language=languages[0],
+        languages=languages,
         origin_type=remote["kind"],
         repo_url=remote["base_url"],
         root_folder_name=root_folder_name,
@@ -988,7 +987,7 @@ def _is_valid_import_root(name):
   return bool(name) and name.isidentifier() and not python_keyword.iskeyword(name)
 
 
-def _derive_package_facts(package_root, manifests, language):
+def _derive_package_facts(package_root, manifests, languages):
   """Deterministic package facts for the PackageRecord, by language."""
   facts = {
       "import_roots": (),
@@ -1005,7 +1004,7 @@ def _derive_package_facts(package_root, manifests, language):
       facts["cmake_origin"] = "manifest"
   if scripts:
     facts["script_names"] = scripts
-  if language == "python":
+  if "python" in languages:
     roots, origin = _derive_import_roots(package_root, manifests)
     facts["import_roots"] = roots
     facts["import_origin"] = origin
@@ -1093,25 +1092,31 @@ def _anchor_roots(package_root, paths):
   return tuple(sorted(roots))
 
 
-def _detect_language(package_root, manifests):
-  """Decisive manifest first, then a file-extension census.
+def _detect_languages(package_root, manifests):
+  """All participating languages: decisive manifests, else census.
 
-  A Python manifest outranks a C++ one because ``pyproject.toml``/
-  ``setup.py`` are unambiguous statements of the package's primary
-  language; C++ manifests (CMake etc.) are also used by Python builds,
-  so the tiebreak matters. Census keeps manifest-less trees indexable.
+  Every language whose ``MANIFEST_KINDS`` intersect the scanned
+  manifest kinds is included, in the adapters' registration order
+  (Python before C++), so the first element is the primary language.
+  A tree with no matched manifest falls back to the file-extension
+  census, which keeps every language with a non-zero count: per-file
+  parsing is extension-dispatched anyway, so detection describes
+  reality instead of crowning a winner.
   """
   kinds = {manifest.kind for manifest in manifests}
-  # Decisive manifest first, in the adapters' registration order (the
-  # Python-beats-C++ tiebreak is the adapters' own registry order).
-  for language, kinds_of_language in _MANIFEST_KINDS_BY_LANGUAGE.items():
-    if kinds & set(kinds_of_language):
-      return language
+  matched = tuple(
+      language for language, kinds_of_language in _MANIFEST_KINDS_BY_LANGUAGE.items()
+      if kinds & set(kinds_of_language))
+  if matched:
+    return matched
   # File-extension census fallback: one vote per source file, the
-  # adapter's own extension list is the single source of truth.
-  census = {language: 0 for language in languages()}
+  # adapter's own extension list is the single source of truth. The
+  # iteration order is the manifest map's (Python before C++), not the
+  # registry's import-time order, so `present[0]` stays the primary.
+  census = {language: 0 for language in _MANIFEST_KINDS_BY_LANGUAGE}
   extensions_by_language = {
-      adapter_for_language(language).EXTENSIONS: language for language in languages()
+      adapter_for_language(language).EXTENSIONS: language
+      for language in _MANIFEST_KINDS_BY_LANGUAGE
   }
   gitignore = gitignore_dirs(package_root)
   for _current, dirs, files in os.walk(package_root):
@@ -1120,9 +1125,10 @@ def _detect_language(package_root, manifests):
       for extensions, language in extensions_by_language.items():
         if filename.endswith(extensions):
           census[language] += 1
-  scored = sorted(census.items(), key=lambda item: -item[1])
-  if scored and scored[0][1] > 0:
-    return scored[0][0]
+  present = tuple(
+      language for language in _MANIFEST_KINDS_BY_LANGUAGE if census[language] > 0)
+  if present:
+    return present
   raise SourceLoadError(
       f"Cannot determine the language of {package_root!r}: no Python or "
       "C++ manifests and no .py/.cpp/.hpp sources")

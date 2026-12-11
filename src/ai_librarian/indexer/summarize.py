@@ -24,6 +24,7 @@ from ai_librarian.models import (
     SymbolMetadata,
     content_digest,
 )
+from ai_librarian.parsing.base import get_adapter
 from ai_librarian.parsing.registry import (
     EcosystemClassification,
     KnownEcosystemRegistry,
@@ -646,7 +647,7 @@ class SummarizeStage:
             f"- {api_name} ({digest.get('title') or 'no title'}): {summary}")
         continue
       root = key
-      if not (lane_language(root) != package.language or
+      if not (lane_language(root) not in package.languages or
               members.intersection(state.usage.get(root, {}).get("symbols", ()))):
         continue
       web_roots.append(root)
@@ -732,10 +733,12 @@ class SummarizeStage:
         end_line=symbol.end_line,
         ast_hash=symbol.ast_hash,
     )
+    adapter_cls = get_adapter(symbol.relative_path)
+    language = adapter_cls.LANGUAGE_NAME if adapter_cls else package.language
     metadata = SymbolMetadata(
         symbol_id=symbol.symbol_id,
         package_id=package.package_id,
-        language=package.language,
+        language=language,
         parent_symbol_id=symbol.parent_symbol_id,
         kind=symbol.kind,
         qualified_name=symbol.qualified_name,

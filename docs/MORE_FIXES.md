@@ -1,7 +1,9 @@
 # MORE_FIXES — Multi-language packages, then environment installs
 
-Status: PLAN — awaiting operator approval. Nothing in this document is
-implemented yet.
+Status: Part A implemented (pending commit review); Parts B/C remain
+plan. A language-generalization step (capability seams replacing
+`"cpp"` branches in generic stages) is recorded under Sequencing as
+step 1b, after Part A lands.
 
 Goal: make mixed-language packages (e.g. a Python package whose native
 extension is C++, like `fast_tree`) index **all** of their languages, and
@@ -584,6 +586,22 @@ Task:
 ## Sequencing
 
 1. Part A (multi-language) → tests → diff review → commit (separate).
+1b. Language generalization: replace capability-shaped `"cpp"` checks
+    in generic stages with adapter seams, behavior-preserving, its own
+    diff review + commit before any second session-backed language:
+    * `parse_stage._session_parse` / hard-fail guard — adapter class
+      attribute (e.g. `REQUIRES_SESSION_PARSE`, default False) instead
+      of `"cpp" in package.languages`.
+    * `parse_stage._rescue_for` — adapter capability hook instead of
+      `adapter_cls is CppAdapter`.
+    * `gate_stage` spelling_roots / declared attribution — capability
+      flag for spelling→declared-file attribution (a backend property,
+      not a language property); `cpp_declared_edges` /
+      `cpp_attributed_calls` stat names in `run_state.py` follow.
+    * `query/fetcher._interpretation` — adapter method for the
+      import/include snippet derivation instead of the `"cpp"` branch.
+    Identity-shaped checks stay explicit: `classify_cpp`, gate
+    bracket-include handling, stats keys, `LANGUAGE_TAGS`.
 2. Index `dcpl` via CLI; read run stats (flag-source/degradation) —
    first valid measurement of missing-header impact. Then `fast_tree`
    under Part A.

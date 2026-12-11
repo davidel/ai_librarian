@@ -543,15 +543,17 @@ def test_python_manifest_outranks_cmake_presence(roots, blob_store):
   _write(pkg, "CMakeLists.txt", "project(mixed)\n")
   loaded = load_source(str(pkg), source_roots=[str(roots)], store=blob_store)
   assert loaded.package.language == "python"
+  assert loaded.package.languages == ("python", "cpp")
 
 
-def test_census_picks_dominant_language(roots, blob_store):
+def test_census_keeps_every_present_language(roots, blob_store):
   pkg = roots / "mixedsrc"
   _write(pkg, "a.cpp", "int main() {}\n")
   _write(pkg, "b.hpp", "struct B {};\n")
   _write(pkg, "tiny.py", "x = 1\n")
   loaded = load_source(str(pkg), source_roots=[str(roots)], store=blob_store)
-  assert loaded.package.language == "cpp"
+  assert loaded.package.language == "python"
+  assert loaded.package.languages == ("python", "cpp")
 
 
 def test_unknown_language_fails_loudly(roots, blob_store):

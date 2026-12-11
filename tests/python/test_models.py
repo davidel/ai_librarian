@@ -66,7 +66,44 @@ def test_package_record_validations():
                           root_folder_name="demo",
                           repo_subpath="libs/math")
   assert package.repo_subpath == "libs/math"
+  assert package.languages == ("python",)
   assert PackageRecord.from_dict(package.to_dict()) == package
+
+
+def test_package_record_languages_roundtrip_and_validation():
+  package = PackageRecord(package_id="demo",
+                          name="demo",
+                          version="1.0",
+                          language="python",
+                          languages=("python", "cpp"),
+                          origin_type="github",
+                          root_folder_name="demo")
+  assert package.language == "python"
+  assert package.languages == ("python", "cpp")
+  assert PackageRecord.from_dict(package.to_dict()) == package
+  back = pickle.loads(pickle.dumps(package))
+  assert back == package
+  assert back.languages == ("python", "cpp")
+  # Legacy dicts without `languages` load as the primary singleton.
+  legacy = package.to_dict()
+  del legacy["languages"]
+  assert PackageRecord.from_dict(legacy).languages == ("python",)
+
+  base = dict(package_id="demo",
+              name="demo",
+              version="1.0",
+              origin_type="github",
+              root_folder_name="demo")
+  with pytest.raises(ValueError):
+    PackageRecord(language="cpp", languages=("python", "cpp"), **base)
+  with pytest.raises(ValueError):
+    PackageRecord(language="python", languages=("python", "python"), **base)
+  with pytest.raises(ValueError):
+    PackageRecord(language="python", languages=(), **base)
+  with pytest.raises(ValueError):
+    PackageRecord(language="python", languages=("python", "klingon"), **base)
+  with pytest.raises(TypeError):
+    PackageRecord(language="python", languages=("python", 3), **base)
 
 
 def test_wire_models_survive_pickle_roundtrip():
