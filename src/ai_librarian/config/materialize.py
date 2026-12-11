@@ -1,6 +1,7 @@
 """Materialization of the resolved config tables onto Config instances."""
 
 import logging
+import os
 from urllib.parse import urlsplit
 
 from ai_librarian.config.coerce import (
@@ -64,6 +65,7 @@ def _materialize(raw, environ):
   _materialize_query(raw.get("query") or {}, config)
   _materialize_indexer(raw.get("indexer") or {}, config)
   _materialize_websearch(raw.get("websearch") or {}, config, environ)
+  _materialize_environment(raw.get("environment") or {}, config)
   return config
 
 
@@ -83,6 +85,47 @@ def _materialize_query(raw_query, config):
     if value <= 0:
       raise ConfigError(f"The query.{key} must be a positive integer")
     config.query[key] = value
+
+
+_ENVIRONMENT_POLICIES = ("never", "manual", "auto")
+
+
+def _materialize_environment(raw_environment, config):
+  """Resolve the [environment] table onto the Config instance.
+
+  `root` is the operator-chosen environment folder (empty = disabled);
+  a relative root resolves against the working directory. Unknown keys
+  are rejected with the allowed set named, matching the query table's
+  strictness. `install_policy` gates whether discovered providers may
+  be installed during a run: "never" (default) never installs,
+  "manual" installs only operator-named providers, "auto" allows
+  deterministic discovery (stages 1-2) to install.
+  """
+  allowed = frozenset(DEFAULTS["environment"])
+  unknown = set(raw_environment) - allowed
+  if unknown:
+    raise ConfigError(f"Unknown environment fields: {sorted(unknown)!r} "
+                      f"(allowed: {sorted(allowed)!r})")
+  root = _as_str(raw_environment.get("root", ""), "environment.root").strip()
+  config.environment_root = os.path.abspath(os.path.expanduser(root)) if root else ""
+  policy = _as_str(raw_environment.get("install_policy", "never"),
+                   "environment.install_policy")
+  if policy not in _ENVIRONMENT_POLICIES:
+    raise ConfigError(f"The environment.install_policy must be one of "
+                      f"{sorted(_ENVIRONMENT_POLICIES)!r}, got {policy!r}")
+  config.environment_policy = policy
+  providers = raw_environment.get("providers", [])
+  if not isinstance(providers, list):
+    raise ConfigError("The environment.providers must be a list of "
+                      "{method, name, url?} dicts")
+  for entry in providers:
+    if not isinstance(entry, dict) or "method" not in entry or "name" not in entry:
+      raise ConfigError("Each environment.providers entry must be a dict "
+                        "with method and name keys")
+    if entry["method"] not in ("git", "deb", "rpm", "wheel"):
+      raise ConfigError(f"The environment.providers method must be one of "
+                        f"['deb', 'git', 'rpm', 'wheel'], got {entry['method']!r}")
+  config.environment_providers = [dict(entry) for entry in providers]
 
 
 def _materialize_indexer(raw_indexer, config):

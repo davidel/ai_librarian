@@ -232,7 +232,7 @@ class ParseWorkerPool:
     with self._cond:
       while True:
         if self._closed:
-          raise RuntimeError("the parse worker pool is closed")
+          raise RuntimeError("The parse worker pool is closed")
         while self._ready:
           worker = self._ready.pop(0)
           if worker.lease():

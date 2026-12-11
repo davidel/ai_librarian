@@ -1,6 +1,7 @@
 """Tests for multi-profile configuration."""
 
 import logging
+import os
 
 import pytest
 
@@ -19,6 +20,10 @@ def test_builtin_defaults():
   assert profile.base_url == "http://localhost:11434/v1"
   assert profile.embedding_dimension == 768
   assert config.index_store_uri == "sqlite://~/.ai_librarian/index.db"
+  # Environment (Part B) is disabled by default: no root, never install.
+  assert config.environment_root == ""
+  assert config.environment_policy == "never"
+  assert config.environment_providers == []
 
 
 def test_parse_config_override_types_and_fallback():
@@ -466,6 +471,51 @@ def test_config_file_yaml_is_loaded(tmp_path):
   assert (config.websearch["backend_urls"]["serper"] ==
           "http://127.0.0.1:9400/serper/search")
   assert config.websearch["backend_keys"]["serper"] == ""
+
+
+def test_environment_defaults_and_overrides():
+  # Relative roots resolve against the working directory.
+  config = load_config(environ={},
+                       overrides={
+                           "environment": {
+                               "root": "rel/env",
+                               "install_policy": "auto",
+                               "providers": [{
+                                   "method": "deb",
+                                   "name": "libfmt-dev",
+                               }],
+                           }
+                       })
+  assert config.environment_root.endswith(os.path.join("rel", "env"))
+  assert os.path.isabs(config.environment_root)
+  assert config.environment_policy == "auto"
+  assert config.environment_providers == [{
+      "method": "deb",
+      "name": "libfmt-dev",
+  }]
+
+
+def test_environment_rejects_bad_policy_and_unknown_keys():
+  with pytest.raises(ConfigError, match="install_policy"):
+    load_config(environ={}, overrides={"environment": {"install_policy": "sometimes",}})
+  with pytest.raises(ConfigError, match="Unknown environment fields"):
+    load_config(environ={}, overrides={"environment": {"bogus": 1}})
+
+
+def test_environment_providers_validation():
+  with pytest.raises(ConfigError, match="environment.providers"):
+    load_config(environ={}, overrides={"environment": {"providers": "nope"}})
+  with pytest.raises(ConfigError, match="method and name"):
+    load_config(environ={}, overrides={"environment": {"providers": [{"name": "x"}]}})
+  with pytest.raises(ConfigError, match="method must be one of"):
+    load_config(
+        environ={},
+        overrides={"environment": {
+            "providers": [{
+                "method": "curl",
+                "name": "x",
+            }]
+        }})
 
 
 def test_llm_round_budget_defaults_override_and_validation():

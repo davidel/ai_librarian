@@ -507,7 +507,7 @@ def test_search_subcommand_table_output(tmp_path, monkeypatch, capsys):
   assert code == 0
   out = capsys.readouterr().out
   assert "helper" in out
-  assert "no matches" not in out
+  assert "No matches" not in out
 
 
 def test_search_empty_index_errors_and_exits_1(tmp_path, monkeypatch, capsys):

@@ -1,0 +1,352 @@
+"""Part B env installer + discovery (docs/MORE_FIXES.md B.3/B.5).
+
+All acquisition is faked: a scripted runner records exact argv and
+produces the files the real tools would (clone dir, .deb/.rpm staging
+files, a wheel), and a fake `which` controls tool presence. Tests
+observe only public behavior — entries, argv shapes, manifest
+contents, and files on disk — never installer internals.
+"""
+
+import json
+import os
+import zipfile
+
+from ai_librarian.indexer.env_discovery import (
+    acquire_unresolvable,
+    declared_names,
+    propose,
+    root_of,
+)
+from ai_librarian.indexer.env_install import EnvInstaller
+
+
+class _FakeRunner:
+  """Scripted runner: records argv, mimics tool side effects."""
+
+  def __init__(self, fail=()):
+    self.calls = []
+    self.fail = set(fail)
+
+  def __call__(self, argv, cwd=None):
+    self.calls.append((list(argv), cwd))
+    program = os.path.basename(argv[0])
+    if program in self.fail:
+      return 1, "", f"{program} forced failure"
+    if program == "git" and argv[1] == "clone":
+      dest = argv[-1]
+      os.makedirs(dest, exist_ok=True)
+      with open(os.path.join(dest, "README.md"), "w") as handle:
+        handle.write("cloned\n")
+      return 0, "", ""
+    if program == "apt-cache" and argv[1] == "show":
+      return 0, f"Package: {argv[2]}\n", ""
+    if program == "apt-cache" and argv[1] == "depends":
+      return 0, (f"{argv[-1]}\n"
+                 f"  Depends: libfmt10\n"
+                 f"  Depends: libc6\n"), ""
+    if program == "apt-get" and argv[1] == "download":
+      for pkg in argv[2:]:
+        with open(os.path.join(cwd, f"{pkg}_1.0_amd64.deb"), "wb") as handle:
+          handle.write(b"fake deb\n")
+      return 0, "", ""
+    if program == "dpkg-deb":
+      root = argv[3]
+      os.makedirs(os.path.join(root, "usr", "include"), exist_ok=True)
+      with open(os.path.join(root, "usr", "include", "marker.h"), "w") as handle:
+        handle.write("// fake\n")
+      return 0, "", ""
+    if program == "dnf":
+      staging = [a for a in argv if a.startswith("--downloaddir=")][0]
+      staging = staging.split("=", 1)[1]
+      with open(os.path.join(staging, "fake-1.0.rpm"), "wb") as handle:
+        handle.write(b"fake rpm\n")
+      return 0, "", ""
+    if program == "rpm2cpio":
+      # Injected-runner spool contract: the fake writes the archive
+      # file the installer will look for (cwd/.<rpm>.cpio).
+      rpm_name = os.path.basename(argv[1])
+      with open(os.path.join(cwd, f".{rpm_name}.cpio"), "wb") as handle:
+        handle.write(b"fake cpio\n")
+      return 0, "", ""
+    if program == "cpio":
+      os.makedirs(os.path.join(cwd, "usr", "include"), exist_ok=True)
+      return 0, "", ""
+    if program in ("pip", "pip3") and "download" in argv:
+      dest = argv[argv.index("--dest") + 1]
+      name = argv[-1]
+      wheel = os.path.join(dest, f"{name}-1.0-py3-none-any.whl")
+      with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr(f"{name}/__init__.py", "# fake wheel\n")
+      return 0, "", ""
+    return 0, "", ""
+
+
+def _which_factory(present):
+
+  def _which(name):
+    return f"/usr/bin/{name}" if name in present else None
+
+  return _which
+
+
+def _installer(tmp_path,
+               policy="auto",
+               fail=(),
+               present=("git", "apt-cache", "apt-get", "dpkg-deb", "dnf", "rpm2cpio",
+                        "cpio", "pip3", "python3")):
+  runner = _FakeRunner(fail=fail)
+  root = str(tmp_path / "env")
+  installer = EnvInstaller(root,
+                           policy,
+                           runner=runner,
+                           which=_which_factory(set(present)))
+  return installer, runner, root
+
+
+def test_policy_never_never_installs(tmp_path):
+  installer, runner, _root = _installer(tmp_path, policy="never")
+  assert installer.ensure({
+      "method": "git",
+      "name": "demo",
+      "url": "https://example.com/demo.git"
+  }) is None
+  assert runner.calls == []
+
+
+def test_disabled_root_never_installs(tmp_path):
+  runner = _FakeRunner()
+  installer = EnvInstaller("", "auto", runner=runner, which=_which_factory({"git"}))
+  assert installer.ensure({
+      "method": "git",
+      "name": "demo",
+      "url": "https://example.com/demo.git"
+  }) is None
+  assert runner.calls == []
+
+
+def test_invalid_providers_rejected_before_any_argv(tmp_path):
+  installer, runner, _root = _installer(tmp_path)
+  bad = [
+      {
+          "method": "shell",
+          "name": "demo"
+      },
+      {
+          "method": "git",
+          "name": "../evil",
+          "url": "https://example.com/x.git"
+      },
+      {
+          "method": "git",
+          "name": "-rf",
+          "url": "https://example.com/x.git"
+      },
+      {
+          "method": "git",
+          "name": "demo",
+          "url": "file:///etc/passwd"
+      },
+      {
+          "method": "git",
+          "name": "demo",
+          "url": "https://example.com/x.git; rm -rf /"
+      },
+      {
+          "method": "deb",
+          "name": "a b"
+      },
+      {
+          "name": "demo"
+      },
+      "not-a-dict",
+  ]
+  for provider in bad:
+    assert installer.ensure(provider) is None, provider
+  assert runner.calls == []
+
+
+def test_git_install_and_manifest_skip(tmp_path):
+  installer, runner, root = _installer(tmp_path)
+  entry = installer.ensure({
+      "method": "git",
+      "name": "demo",
+      "url": "https://example.com/demo.git"
+  })
+  assert entry["method"] == "git"
+  assert entry["path"] == os.path.join(root, "src", "demo")
+  assert os.path.isfile(os.path.join(root, "src", "demo", "README.md"))
+  assert runner.calls[0][0] == [
+      "git", "clone", "--depth", "1", "--", "https://example.com/demo.git",
+      os.path.join(root, "src", "demo")
+  ]
+  # Second ensure is served from the manifest: no new argv.
+  before = len(runner.calls)
+  again = installer.ensure({
+      "method": "git",
+      "name": "demo",
+      "url": "https://example.com/demo.git"
+  })
+  assert again["name"] == "demo"
+  assert len(runner.calls) == before
+  manifest = json.loads(open(os.path.join(root, ".env-manifest.json")).read())
+  assert manifest["providers"]["demo"]["method"] == "git"
+
+
+def test_deb_install_closure_and_staging(tmp_path):
+  installer, runner, root = _installer(tmp_path)
+  entry = installer.ensure({"method": "deb", "name": "libfmt-dev"})
+  assert entry is not None and entry["method"] == "deb"
+  assert entry["path"] == os.path.join(root, "apt-root")
+  assert os.path.isfile(os.path.join(root, "apt-root", "usr", "include", "marker.h"))
+  programs = [os.path.basename(c[0][0]) for c in runner.calls]
+  # show + depends + download + one extract per closure member
+  # (libfmt-dev, libfmt10, libc6).
+  assert programs == ["apt-cache", "apt-cache", "apt-get", "dpkg-deb",
+                      "dpkg-deb", "dpkg-deb"]
+  download = [c for c in runner.calls if c[0][1] == "download"][0]
+  # Closure leads with the named package, then its library deps.
+  assert download[0][2] == "libfmt-dev"
+  assert "libfmt10" in download[0]
+  assert "libc6" in download[0]
+  assert download[1].endswith("deb-pkgs")
+
+
+def test_missing_tool_degrades_to_none(tmp_path):
+  installer, runner, _root = _installer(tmp_path, present=("git",))
+  assert installer.ensure({"method": "deb", "name": "libfmt-dev"}) is None
+  assert runner.calls == []
+
+
+def test_tool_failure_degrades_to_none(tmp_path):
+  installer, _runner, _root = _installer(tmp_path, fail=("apt-get",))
+  assert installer.ensure({"method": "deb", "name": "libfmt-dev"}) is None
+
+
+def test_wheel_install_unzips_into_src(tmp_path):
+  installer, runner, root = _installer(tmp_path)
+  entry = installer.ensure({"method": "wheel", "name": "demo"})
+  assert entry is not None and entry["method"] == "wheel"
+  assert os.path.isfile(os.path.join(root, "src", "demo", "demo", "__init__.py"))
+  download = [c for c in runner.calls if "download" in c[0]][0]
+  assert "--no-deps" in download[0]
+  assert "--dest" in download[0]
+  assert download[0][download[0].index("--dest") + 1].endswith("wheels")
+
+
+def test_rpm_install_extracts_into_rpm_root(tmp_path):
+  installer, runner, root = _installer(tmp_path)
+  entry = installer.ensure({"method": "rpm", "name": "libfmt-devel"})
+  assert entry is not None and entry["method"] == "rpm"
+  assert entry["path"] == os.path.join(root, "rpm-root")
+  assert os.path.isdir(os.path.join(root, "rpm-root", "usr", "include"))
+  programs = [os.path.basename(c[0][0]) for c in runner.calls]
+  assert programs == ["dnf", "rpm2cpio", "cpio"]
+  download = runner.calls[0][0]
+  assert any(
+      a.startswith("--downloaddir=") and a.endswith("rpm-pkgs") for a in download)
+
+
+def test_root_of_extraction():
+  assert root_of("<fmt/format.h>") == "fmt"
+  assert root_of('"dcpl/thread.h"') == "dcpl"
+  assert root_of("requests.api") == "requests"
+  assert root_of("") == ""
+
+
+def test_declared_names_reads_manifest_facts():
+
+  class _Manifest:
+    declared_dependencies = ("fmt", "Eigen3")
+
+  class _Bare:
+    pass
+
+  assert declared_names([_Manifest(), _Bare()]) == ["fmt", "Eigen3"]
+  assert declared_names(()) == []
+
+
+def test_propose_prefers_declared_then_probes():
+
+  def exists(method, name):
+    return method == "deb" and name == "libfmt-dev"
+
+  proposal = propose("libfmt-dev", ["libfmt-dev"], exists_fn=exists)
+  assert proposal["method"] == "deb"
+  assert proposal["declared"] is True
+  # Nothing exists: no proposal (never guessed).
+  assert propose("fmt", [], exists_fn=lambda m, n: False) is None
+
+
+def test_propose_probe_failure_degrades_to_next_method():
+
+  def flaky(method, name):
+    if method == "wheel":
+      raise RuntimeError("probe exploded")
+    return method == "deb"
+
+  proposal = propose("somepkg", [], exists_fn=flaky)
+  assert proposal["method"] == "deb"
+
+
+def test_acquire_auto_installs_declared_unresolvable(tmp_path):
+  installer, runner, _root = _installer(tmp_path)
+  verdicts = {
+      "<fmt/format.h>": ("EXTERNAL_UNRESOLVABLE", None),
+      "<vector>": ("KNOWN", None),
+  }
+
+  class _Manifest:
+    declared_dependencies = ("libfmt-dev",)
+
+  def exists(method, name):
+    return method == "deb" and name == "libfmt-dev"
+
+  installed = acquire_unresolvable(verdicts, [_Manifest()],
+                                   installer,
+                                   "auto",
+                                   exists_fn=exists)
+  assert [e["name"] for e in installed] == ["libfmt-dev"]
+
+
+def test_acquire_manual_installs_only_operator_named(tmp_path):
+  installer, _runner, _root = _installer(tmp_path)
+  verdicts = {"<fmt/format.h>": ("EXTERNAL_UNRESOLVABLE", None)}
+
+  def exists(method, name):
+    return method == "deb"
+
+  # Not operator-named: proposed but not installed.
+  assert acquire_unresolvable(verdicts, (), installer, "manual", exists_fn=exists) == []
+  # Operator-named: installs.
+  installed = acquire_unresolvable(verdicts, (),
+                                   installer,
+                                   "manual",
+                                   operator_providers=[{
+                                       "method": "deb",
+                                       "name": "fmt"
+                                   }],
+                                   exists_fn=exists)
+  assert [e["name"] for e in installed] == ["fmt"]
+
+
+def test_acquire_never_policy_is_a_noop(tmp_path):
+  installer, runner, _root = _installer(tmp_path, policy="never")
+  verdicts = {"<fmt/format.h>": ("EXTERNAL_UNRESOLVABLE", None)}
+  assert acquire_unresolvable(verdicts, (),
+                              installer,
+                              "never",
+                              exists_fn=lambda m, n: True) == []
+  assert runner.calls == []
+
+
+def test_acquire_ignores_non_unresolvable_verdicts(tmp_path):
+  installer, runner, _root = _installer(tmp_path)
+  verdicts = {
+      "<fmt/format.h>": ("EXTERNAL", None),
+      "os.path": ("KNOWN", None),
+  }
+  assert acquire_unresolvable(verdicts, (),
+                              installer,
+                              "auto",
+                              exists_fn=lambda m, n: True) == []
+  assert runner.calls == []

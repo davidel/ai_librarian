@@ -18,10 +18,10 @@ def _env_list_value(text):
       parsed = json.loads(text)
     except ValueError as error:
       raise ConfigError(
-          f"env override looks like a JSON array but does not parse: {error}"
+          f"Environment override looks like a JSON array but does not parse: {error}"
       ) from error
     if not isinstance(parsed, list):
-      raise ConfigError("env override JSON must be an array for list keys")
+      raise ConfigError("Environment override JSON must be an array for list keys")
     return parsed
   return [item.strip() for item in text.split(",") if item.strip()]
 

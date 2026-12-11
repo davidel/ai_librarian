@@ -113,7 +113,8 @@ def _index_one(target,
                gateway=None,
                clang_session=None,
                parse_pool=None,
-               defer_missing=False):
+               defer_missing=False,
+               collect=None):
   """Acquire, install-spec, pipeline-index one target; returns package.
 
   Stage-by-stage data flow for one target:
@@ -165,7 +166,7 @@ def _index_one(target,
   try:
     loaded = load_source(
         target,
-        source_roots=config.source_lookup_paths,
+        source_roots=_effective_lookup_paths(config),
         git_clone_hosts=config.git_clone_hosts,
         git_allow_file_targets=config.git_allow_file_targets,
         store=store,
@@ -175,6 +176,12 @@ def _index_one(target,
     return None
   try:
     package = loaded.package
+    if collect is not None:
+      # Hand the scanned manifests to the caller (auto-index's env
+      # discovery reads declared dependencies from them); the default
+      # None keeps every other caller byte-identical.
+      collect["manifests"] = loaded.manifests
+      collect["workspace_path"] = loaded.workspace_path
     install_spec = generate_install_spec(gateway or service.open_gateway(config),
                                          package,
                                          loaded.manifests,
@@ -191,7 +198,7 @@ def _index_one(target,
         gateway or service.open_gateway(config),
         package,
         loaded.workspace_path,
-        source_lookup_paths=config.source_lookup_paths,
+        source_lookup_paths=_effective_lookup_paths(config),
         websearch_config=websearch_config,
         web_searcher=web_searcher,
         fetch_url_fn=fetch_url_fn,
@@ -236,6 +243,53 @@ def _index_one(target,
       cleanup_loaded_source(loaded)
 
 
+def _effective_lookup_paths(config):
+  """Configured lookup roots plus the env `src/` dir when enabled.
+
+  The environment folder joins the lookup ladder in-memory only (the
+  config object is never mutated): providers cloned/installed under
+  ``<root>/src/<name>`` are then found by the existing source-loader
+  and auto-index discovery machinery, and classify INTERNAL once
+  indexed. Disabled env (empty root) leaves the ladder untouched.
+  """
+  paths = list(config.source_lookup_paths or ())
+  root = getattr(config, "environment_root", "") or ""
+  if root:
+    src = os.path.join(root, "src")
+    if src not in paths:
+      paths.append(src)
+  return paths
+
+
+def _acquire_env_providers(config, store, package_id, manifests):
+  """Install env providers for one consumer's unresolvable externals.
+
+  Runs only when an environment root is configured and the policy
+  allows installs ("manual" = operator-named only, "auto" =
+  deterministic stage 1-2 discovery). Returns installed entries.
+  Any failure degrades to [] — acquisition never aborts the run.
+  """
+  root = getattr(config, "environment_root", "") or ""
+  policy = getattr(config, "environment_policy", "never")
+  if not root or policy == "never":
+    return []
+  try:
+    from ai_librarian.indexer.env_discovery import acquire_unresolvable
+    from ai_librarian.indexer.env_install import EnvInstaller
+
+    verdicts = store.get("symbol", f"pkg:{package_id}:imports") or {}
+    installer = EnvInstaller(root, policy)
+    return acquire_unresolvable(
+        verdicts,
+        manifests or (),
+        installer,
+        policy,
+        operator_providers=getattr(config, "environment_providers", ()) or ())
+  except Exception as error:  # acquisition must never abort a run
+    _LOG.warning("Environment acquisition for %s failed (continuing): %s", package_id, error)
+    return []
+
+
 def _resolve_cli_target(candidate, config):
   """Map a dependency name to an indexable target.
 
@@ -244,7 +298,7 @@ def _resolve_cli_target(candidate, config):
   """
   if "://" in candidate or candidate.startswith("git@"):
     return candidate
-  for root in config.source_lookup_paths:
+  for root in _effective_lookup_paths(config):
     probe = os.path.join(os.path.expanduser(root), candidate)
     if os.path.isdir(probe):
       return probe
@@ -397,6 +451,7 @@ def _run_auto_index(args,
         if target in visited:
           continue
         visited.add(target)
+        collected = {}
         package = _index_one(target,
                              config,
                              store,
@@ -407,18 +462,22 @@ def _run_auto_index(args,
                              gateway=gateway,
                              clang_session=clang_session,
                              parse_pool=pool,
-                             defer_missing=True)
+                             defer_missing=True,
+                             collect=collected)
         if package is None:
           # A deferred target still reveals its externals: the pipeline
           # persisted the failed run's import verdicts, so the providers
           # are discovered now and land before the retry pass.
           package_id = _package_id_for(target, config)
+          _acquire_env_providers(config, store, package_id, collected.get("manifests"))
           for _raw, dep_target in _discover_externals(config, store, package_id):
             if dep_target not in visited:
               queue.append(dep_target)
           deferred.add(target)
           continue
         indexed_ids.add(package.package_id)
+        _acquire_env_providers(config, store, package.package_id,
+                               collected.get("manifests"))
         for _raw, dep_target in _discover_externals(config, store, package.package_id):
           if dep_target not in visited:
             queue.append(dep_target)
@@ -468,22 +527,25 @@ def _run_wave(wave,
   queue stay deterministic regardless of thread completion order.
   """
   wave_results = {}
+  collected_by_target = {}
   with concurrent.futures.ThreadPoolExecutor(max_workers=size) as executor:
-    futures = {
-        target:
-            executor.submit(_index_one,
-                            target,
-                            config,
-                            store,
-                            tally,
-                            websearch_config,
-                            web_searcher,
-                            fetch_url_fn,
-                            gateway=gateway,
-                            clang_session=clang_session,
-                            parse_pool=pool,
-                            defer_missing=True) for target in wave
-    }
+    futures = {}
+    for target in wave:
+      collected = {}
+      collected_by_target[target] = collected
+      futures[target] = executor.submit(_index_one,
+                                        target,
+                                        config,
+                                        store,
+                                        tally,
+                                        websearch_config,
+                                        web_searcher,
+                                        fetch_url_fn,
+                                        gateway=gateway,
+                                        clang_session=clang_session,
+                                        parse_pool=pool,
+                                        defer_missing=True,
+                                        collect=collected)
     for target, future in futures.items():
       try:
         wave_results[target] = future.result()
@@ -492,16 +554,19 @@ def _run_wave(wave,
         wave_results[target] = None
   for target in wave:
     package = wave_results[target]
+    manifests = (collected_by_target.get(target) or {}).get("manifests")
     if package is None:
       # A deferred target still reveals its externals (see the
       # sequential branch).
       package_id = _package_id_for(target, config)
+      _acquire_env_providers(config, store, package_id, manifests)
       for _raw, dep_target in _discover_externals(config, store, package_id):
         if dep_target not in visited:
           queue.append(dep_target)
       deferred.add(target)
       continue
     indexed_ids.add(package.package_id)
+    _acquire_env_providers(config, store, package.package_id, manifests)
     for _raw, dep_target in _discover_externals(config, store, package.package_id):
       if dep_target not in visited:
         queue.append(dep_target)
@@ -513,7 +578,7 @@ def _print_search_results(results, as_json):
     print(json.dumps(results, indent=2))
     return
   if not results:
-    print("no matches")
+    print("No matches")
     return
   width = max(len(r["symbol_id"] or "") for r in results)
   for result in results:
@@ -608,7 +673,7 @@ def _add_config_override_args(sub):
                    nargs="+",
                    dest="config_overrides",
                    metavar="CFG_PATH=VALUE",
-                   help="override parsed YAML values; CFG_PATH is a dot-separated "
+                   help="Override parsed YAML values; CFG_PATH is a dot-separated "
                    "path into the config tree, so a.b.c=17 sets cfg['a']['b']['c']; "
                    "use a /-separated path to keep dots literal in key names; VALUE "
                    "is parsed with ast.literal_eval (plain words fall back to the "
@@ -622,53 +687,62 @@ def _build_parsers():
       description="Index internal/private code libraries for AI agents.")
   parser.add_argument(
       "--config-file",
-      help="path to the YAML config file (default: the "
+      help="Path to the YAML config file (default: the "
       "AI_LIBRARIAN_CONFIG environment variable, else built-in defaults)")
   parser.add_argument("--log_level",
                       default="info",
-                      help="minimum log level for stderr and the log file")
+                      help="Minimum log level for stderr and the log file")
   parser.add_argument("--log_file",
                       default=None,
-                      help="also append the log to this file (same lines as stderr)")
+                      help="Also append the log to this file (same lines as stderr)")
   parser.add_argument("--log_mod_levels",
                       default=None,
-                      help="per-module log levels, comma-separated: mod.name=level,...")
+                      help="Per-module log levels, comma-separated: mod.name=level,...")
   subparsers = parser.add_subparsers(dest="command", required=True)
   for name in ("index", "auto-index"):
     sub = subparsers.add_parser(name)
     sub.add_argument("targets",
                      nargs="+",
-                     help="local source path or git URL of the package(s) to index")
+                     help="Local source path or git URL of the package(s) to index")
+    sub.add_argument("--env-root",
+                     default=None,
+                     help="Environment folder for missing dependencies "
+                     "(overrides environment.root for this run)")
+    sub.add_argument("--env-policy",
+                     choices=("never", "manual", "auto"),
+                     default=None,
+                     help="Installer policy for this run "
+                     "(overrides environment.install_policy)")
     _add_config_override_args(sub)
   search = subparsers.add_parser("search",
-                                 help="search_library: hybrid recall + LLM stages")
-  search.add_argument("query", help="natural-language query for the indexed libraries")
+                                 help="Search_library: hybrid recall + LLM stages")
+  search.add_argument("query", help="Natural-language query for the indexed libraries")
   search.add_argument("--lang",
                       required=True,
                       choices=LANGUAGE_TAGS,
-                      help="canonical language key of the query (mandatory)")
+                      help="Canonical language key of the query (mandatory)")
   search.add_argument("--limit",
                       type=int,
                       default=QUERY_SEARCH_LIMIT,
-                      help="maximum results to return")
+                      help="Maximum results to return")
   search.add_argument("--no-rewrite",
                       action="store_true",
-                      help="skip the LLM query-rewrite stage")
+                      help="Skip the LLM query-rewrite stage")
   search.add_argument("--no-rerank",
                       action="store_true",
-                      help="skip the LLM rerank stage")
-  search.add_argument("--json", action="store_true", help="machine-readable output")
+                      help="Skip the LLM rerank stage")
+  search.add_argument("--json", action="store_true", help="Machine-readable output")
   _add_config_override_args(search)
   fetch = subparsers.add_parser("fetch-source",
-                                help="fetch_symbol_source: text, URL, or neither")
+                                help="Fetch_symbol_source: text, URL, or neither")
   fetch.add_argument("symbol_id",
-                     help="symbol id to fetch source for (from search results)")
+                     help="Symbol id to fetch source for (from search results)")
   fetch.add_argument("--with-deps",
                      action="store_true",
-                     help="attach depth-1 cross-package internal deps")
-  fetch.add_argument("--json", action="store_true", help="machine-readable output")
+                     help="Attach depth-1 cross-package internal deps")
+  fetch.add_argument("--json", action="store_true", help="Machine-readable output")
   _add_config_override_args(fetch)
-  mcp = subparsers.add_parser("mcp", help="serve the MCP stdio server")
+  mcp = subparsers.add_parser("mcp", help="Serve the MCP stdio server")
   _add_config_override_args(mcp)
   return parser
 
@@ -698,6 +772,12 @@ def main(argv=None):
                 log_mod_levels=known.log_mod_levels)
   overrides = overrides_from_specs(known.config_overrides or [])
   config = load_config(environ=os.environ, overrides=overrides, path=known.config_file)
+  # Run-scoped env overrides (index/auto-index flags): apply to the
+  # in-memory config only, never written back to the config file.
+  if getattr(known, "env_root", None):
+    config.environment_root = os.path.abspath(os.path.expanduser(known.env_root))
+  if getattr(known, "env_policy", None):
+    config.environment_policy = known.env_policy
   store = service.open_store(config)
   if known.command == "mcp":
     # The MCP server opens and closes its own store; serve blocks until

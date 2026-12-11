@@ -196,6 +196,11 @@ class Config:
         "timeout_s": DEFAULTS["websearch"]["timeout_s"],
         "max_unknown_apis": DEFAULTS["websearch"]["max_unknown_apis"],
     }
+    # Environment folder for missing dependencies (Part B); empty root =
+    # disabled. Populated by `_materialize_environment`.
+    self.environment_root = ""
+    self.environment_policy = DEFAULTS["environment"]["install_policy"]
+    self.environment_providers = []
 
   def llm_profile(self, name):
     profile = self.profiles.get(name)

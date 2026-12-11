@@ -72,6 +72,7 @@ TOP_LEVEL_FIELDS = (
     "query",
     "indexer",
     "websearch",
+    "environment",
     "git_clone_hosts",
     "git_allow_file_targets",
 )
@@ -172,5 +173,17 @@ DEFAULTS = {
         # Optional websearch rate limit (requests/minute); None =
         # unlimited, matching the LLM profile's rate limiter pattern.
         "requests_per_minute": WS_REQUESTS_PER_MINUTE,
+    },
+    # Environment folder for missing dependencies (Part B). Disabled
+    # by default: an empty root means no env is consulted and no
+    # installer ever runs, so existing behavior is unchanged.
+    # `install_policy`: "never" | "manual" | "auto".
+    "environment": {
+        "root": "",
+        "install_policy": "never",
+        # Operator-named providers for install_policy=manual: a list of
+        # {method, name, url?} dicts. Only these install under manual;
+        # "auto" installs discovered proposals regardless.
+        "providers": [],
     },
 }
