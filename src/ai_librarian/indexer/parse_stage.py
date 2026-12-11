@@ -14,8 +14,7 @@ from ai_librarian.indexer.errors import IndexingError
 from ai_librarian.indexer.source_loader import STORED_MANIFEST_PATHS
 from ai_librarian.indexer.sources import file_stamp, walk_source_files
 from ai_librarian.models import ModuleImports
-from ai_librarian.parsing import cpp_adapter
-from ai_librarian.parsing.base import ParseResult, get_adapter
+from ai_librarian.parsing.base import ParseResult, adapter_for_language, get_adapter
 from ai_librarian.parsing.compile_db import (
     DEFAULT_GENERATE_TIMEOUT_S,
     DEFAULT_MAX_GROUPS,
@@ -149,24 +148,33 @@ class ParseStage:
     executor failure (crash/exception/hang) the run raises — C++ has no
     structural fallback to degrade into.
     """
+    # Only an adapter declaring REQUIRES_SESSION_PARSE opts this
+    # package into the session pass at all; with no session backend
+    # wired the pass is skipped here and `run()` raises the
+    # hard-fail for the same capability.
     package = self._package
-    if "cpp" not in package.languages:
-      return None
-    cpp_files = [
-        rel for rel, full in walk_source_files(self._workspace)
-        if get_adapter(rel) is cpp_adapter.CppAdapter
+    session_adapters = [
+        adapter for adapter in (
+            adapter_for_language(language) for language in package.languages)
+        if adapter is not None and adapter.REQUIRES_SESSION_PARSE
     ]
-    if not cpp_files:
+    if not session_adapters or self._clang_session is None:
       return None
-    # _parse_stage hard-fails before this helper can run without a
-    # session; the guard keeps the helper total for direct callers.
-    if self._clang_session is None:
+    # Per-file opt-in mirrors the package-level one: in a mixed
+    # package only the session-backed language's files enter the
+    # pass; the rest keep their structural parse below.
+    files = []
+    for rel, _full in walk_source_files(self._workspace):
+      adapter_cls = get_adapter(rel)
+      if adapter_cls is not None and adapter_cls.REQUIRES_SESSION_PARSE:
+        files.append(rel)
+    if not files:
       return None
     workspace = os.path.realpath(self._workspace)
     flag_groups = self._flag_groups_for(workspace)
     request = ParseRequest(
         package_root=workspace,
-        files=cpp_files,
+        files=files,
         texts_by_rel=None,
         cache_dir=self._session_cache_dir,
         flag_groups=flag_groups,
@@ -178,13 +186,14 @@ class ParseStage:
     try:
       reply = ParseExecutor(idle_timeout_s=self._parse_idle_timeout_s).run(request)
     except Exception as exc:
-      raise IndexingError(f"Parse executor failed for {self._package.package_id}: "
-                          f"{exc} — C++ indexing has no structural fallback to degrade "
-                          "into") from exc
+      raise IndexingError(
+          f"Parse executor failed for {self._package.package_id}: "
+          f"{exc} — session indexing has no structural fallback to degrade "
+          "into") from exc
     if reply.failure is not None:
       raise IndexingError(
           f"Isolated parse failed for {self._package.package_id}: "
-          f"{reply.failure.reason} ({reply.failure.detail}) — C++ indexing "
+          f"{reply.failure.reason} ({reply.failure.detail}) — session indexing "
           "has no structural fallback to degrade into")
     # The child's outcome is already the record the pipeline consumes
     # (symbols, resolve_events, imports_by_file, tus_parsed); downstream
@@ -238,15 +247,16 @@ class ParseStage:
     if not symbols:
       return None
     imports = outcome.imports_by_file.get(rel) or ()
-    return ParseResult(
-        symbols=symbols,
-        module_imports=ModuleImports.build(
-            imports={
-                "cpp_system": [r for r in imports if r.startswith("<")],
-                "cpp_local": [r[1:-1] for r in imports if not r.startswith("<")],
-            }),
-        module_header=None,
-        backend="libclang")
+    adapter_cls = get_adapter(rel)
+    grouped = (adapter_cls.session_import_groups(imports)
+               if adapter_cls is not None else {})
+    # `backend="libclang"` stays literal: this function *is* the
+    # clang rescue, so the tag names the implementation, not a
+    # language branch.
+    return ParseResult(symbols=symbols,
+                       module_imports=ModuleImports.build(imports=grouped),
+                       module_header=None,
+                       backend="libclang")
 
   def run(self, state):
     """Parse every dispatchable file; errors skip with a warning.
@@ -282,11 +292,18 @@ class ParseStage:
       - Symbols are keyed by relative path (posix separators) so they
         match the gate's import roots
     """
-    if "cpp" in self._package.languages and self._clang_session is None:
-      raise IndexingError(
-          "C++ indexing requires libclang-ng: "
-          "install the indexer extra (pip install 'ai-librarian[index]') "
-          f"— package {self._package.package_id} cannot be parsed")
+    # A session-backed language without its backend is a hard fail,
+    # never a silent structural degradation: declaration evidence
+    # cannot be invented from spelling alone.
+    for language in self._package.languages:
+      adapter_cls = adapter_for_language(language)
+      if (adapter_cls is not None and adapter_cls.REQUIRES_SESSION_PARSE and
+          self._clang_session is None):
+        backend = adapter_cls.SESSION_BACKEND or "a session backend"
+        raise IndexingError(
+            f"{adapter_cls.LANGUAGE_NAME} indexing requires {backend}: "
+            "install the indexer extra (pip install 'ai-librarian[index]') "
+            f"— package {self._package.package_id} cannot be parsed")
     results = {}
     parsed = 0
     parse_exceptions = {}
@@ -307,18 +324,13 @@ class ParseStage:
         source_text = source_bytes.decode("utf-8", errors="replace")
         if session is not None and rel in by_rel:
           # Session-derived imports keep the written bracket spellings;
-          # the adapter's cpp_local convention strips the quotes, so
-          # the gate sees identical raw strings either way.
+          # the owning adapter groups them into identical raw strings.
           raws = session.imports_by_file.get(rel, ())
-          result = ParseResult(
-              symbols=list(by_rel[rel]),
-              module_imports=ModuleImports.build(
-                  imports={
-                      "cpp_system": [r for r in raws if r.startswith("<")],
-                      "cpp_local": [r[1:-1] for r in raws if not r.startswith("<")],
-                  }),
-              module_header=None,
-              backend="clang-session")
+          result = ParseResult(symbols=list(by_rel[rel]),
+                               module_imports=ModuleImports.build(
+                                   imports=adapter_cls.session_import_groups(raws)),
+                               module_header=None,
+                               backend="clang-session")
         else:
           adapter = adapter_cls(rescue_fn=self._rescue_parse)
           result = adapter.extract_file(rel, source_text, package_root=self._workspace)

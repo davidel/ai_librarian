@@ -30,6 +30,8 @@ dependency closure.
 
 import logging
 
+from ai_librarian.parsing.base import adapter_for_language
+
 __all__ = ["SourceFetcher"]
 
 _LOG = logging.getLogger(__name__)
@@ -105,10 +107,10 @@ def _scripts_source(pkg):
 def _interpretation(record, package):
   """How an agent should import/include this symbol, honestly derived.
 
-  Python symbols derive from the package's import roots; C++ symbols
-  derive an include chain from the defining path. When nothing honest
-  can be said the unknown form is emitted — present-but-null, never
-  fabricated.
+  The owning adapter derives the form from the symbol's own language
+  tag (stamped at index time), falling back to the package primary
+  for pre-multi-language records. When nothing honest can be said the
+  unknown form is emitted — present-but-null, never fabricated.
   """
   unknown = {
       "kind": "unknown",
@@ -118,114 +120,15 @@ def _interpretation(record, package):
   }
   if not package:
     return unknown
-  language = package.get("language")
-  qualified_name = record.get("qualified_name") or ""
-  coordinates = record.get("coordinates") or {}
-  relative_path = coordinates.get("relative_path") or ""
-  if language == "python":
-    roots = list(package.get("import_roots") or [])
-    if not roots:
-      return unknown
-    origin = package.get("import_origin") or "unknown"
-    module = _python_module(relative_path, roots)
-    if module is None:
-      return unknown
-    # A qualified name already anchored at the module (prefix match,
-    # or the module's leaf repeated as its head) is the reference as
-    # written; otherwise the leaf hangs off the module path.
-    symbol_ref = _symbol_ref(module, qualified_name)
-    leaf = qualified_name.rsplit(".", 1)[-1] if qualified_name else ""
-    if leaf and module == leaf:
-      snippet = f"import {module}"
-    elif leaf:
-      snippet = f"from {module} import {leaf}"
-    else:
-      snippet = f"import {module}"
-    return {
-        "kind": "import",
-        "snippet": snippet,
-        "symbol_ref": symbol_ref,
-        "origin": origin,
-    }
-  if language == "cpp":
-    chain = _cpp_include_chain(relative_path)
-    if chain is None:
-      return unknown
-    return {
-        "kind": "include",
-        "snippet": f"#include <{chain}>",
-        "symbol_ref": chain,
-        "origin": "derived",
-    }
-  return unknown
-
-
-def _symbol_ref(module, qualified_name):
-  """`module` + symbol leaf, without doubling an already-qualified name."""
-  if not qualified_name:
-    return module
-  head = qualified_name.split(".")[0]
-  tail = module.rsplit(".", 1)[-1]
-  if qualified_name.startswith(module + "."):
-    return qualified_name
-  if qualified_name == module and "." in module:
-    return qualified_name
-  if head == tail and "." in module:
-    base = module[:-(len(tail) + 1)]
-    return f"{base}.{qualified_name}"
-  return f"{module}.{qualified_name}"
-
-
-def _python_module(relative_path, roots):
-  """Dotted module for a `.py` path under the best-matching root.
-
-  Returns None when the path sits under no declared root — the honest
-  answer, since import statements under other roots would not resolve
-  to this file.
-  """
-  if not relative_path:
-    return None
-  stripped = relative_path[:-3] if relative_path.endswith(".py") else relative_path
-  parts = [part for part in stripped.split("/") if part]
-  if parts and parts[-1] == "__init__":
-    parts = parts[:-1]
-  if not parts:
-    # A bare `__init__.py` at the import root names the root itself.
-    return roots[0] if roots else None
-  best = None
-  for root in roots:
-    root_parts = root.split(".")
-    if parts[:len(root_parts)] == root_parts and len(parts) >= len(root_parts):
-      if best is None or len(root_parts) > len(best):
-        best = root_parts
-  if best is None:
-    return None
-  if len(parts) == len(best):
-    return ".".join(best)
-  return ".".join(parts)
-
-
-def _cpp_include_chain(relative_path):
-  """Include-root-relative chain for a defining path, or None.
-
-  Headers under an `include/` segment or a leading `src/` name their
-  own chain. Implementation files never name one honestly — a `.cc`
-  symbol stays unknown rather than guessing its header.
-  """
-  if not relative_path:
-    return None
-  parts = [part for part in relative_path.split("/") if part]
-  if not parts:
-    return None
-  headers = (".h", ".hpp", ".hh", ".hxx")
-  if not relative_path.endswith(headers):
-    return None
-  for index, segment in enumerate(parts):
-    if segment == "include" and index < len(parts) - 1:
-      return "/".join(parts[index + 1:])
-  if parts[0] == "src" and len(parts) > 1:
-    return "/".join(parts[1:])
-  return "/".join(parts)
+  # The symbol's own language tag wins: in a mixed package the
+  # primary language would misdescribe every other lane's symbols.
+  # Pre-multi-language records have no tag and fall back as before.
+  language = record.get("language") or package.get("language")
+  adapter_cls = adapter_for_language(language) if language else None
+  if adapter_cls is None:
+    return unknown
+  derived = adapter_cls.interpretation(record, package)
+  return derived if derived is not None else unknown
 
 
 def _slice_span(text, start_line, end_line):

@@ -81,13 +81,14 @@ def build_run_stats(outcome):
       # 6.5: per-import-root usage surface (distinct APIs / call sites
       # / consumer symbols), computed pre-gate from the parse alone.
       "usage_surface": outcome.gate_data.usage,
-      # C++ declaration attribution: call edges carrying
-      # libclang declaration evidence (declared_path/declared_file),
-      # and how many of those attributed to an external lane root
-      # through the reverse include index (0 for Python runs and for
-      # C++ without libclang).
-      "cpp_declared_edges": outcome.gate_data.cpp_declared_edges,
-      "cpp_attributed_calls": outcome.gate_data.cpp_attributed_calls,
+      # Declaration attribution: call edges carrying `declared_file`
+      # evidence from a semantic backend, and how many of those
+      # attributed to an external lane root through the reverse
+      # include index (0 for runs whose backends emit no declaration
+      # evidence). Key names are language-neutral: more than one
+      # backend may emit evidence.
+      "declared_edges": outcome.gate_data.declared_edges,
+      "attributed_calls": outcome.gate_data.attributed_calls,
       # 6.6: lane decisions + web I/O spent this run. The per-API
       # counters are additive: cache hits (global TTL hits that skipped
       # both search and summary), summaries (fresh LLM summaries

@@ -79,9 +79,9 @@ class GateRunData:
     #: (gate stage; C++ declaration attribution).
     self.declared_roots_by_file = {}
     #: count of call edges carrying declaration evidence (run stats).
-    self.cpp_declared_edges = 0
+    self.declared_edges = 0
     #: subset of the above whose declaration resolved through the index.
-    self.cpp_attributed_calls = 0
+    self.attributed_calls = 0
     #: lane root -> lane name for every unresolvable import root.
     self.websearch_lanes = {}
 
@@ -209,20 +209,20 @@ class RunState:
     self.gate.declared_roots_by_file = value
 
   @property
-  def cpp_declared_edges(self):
-    return self.gate.cpp_declared_edges
+  def declared_edges(self):
+    return self.gate.declared_edges
 
-  @cpp_declared_edges.setter
-  def cpp_declared_edges(self, value):
-    self.gate.cpp_declared_edges = value
+  @declared_edges.setter
+  def declared_edges(self, value):
+    self.gate.declared_edges = value
 
   @property
-  def cpp_attributed_calls(self):
-    return self.gate.cpp_attributed_calls
+  def attributed_calls(self):
+    return self.gate.attributed_calls
 
-  @cpp_attributed_calls.setter
-  def cpp_attributed_calls(self, value):
-    self.gate.cpp_attributed_calls = value
+  @attributed_calls.setter
+  def attributed_calls(self, value):
+    self.gate.attributed_calls = value
 
   @property
   def websearch_lanes(self):

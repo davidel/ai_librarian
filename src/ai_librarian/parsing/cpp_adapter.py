@@ -163,6 +163,9 @@ class CppAdapter(_CppScanMixin, _CppWalkMixin, LanguageAdapter):
   LANGUAGE_NAME = "cpp"
   EXTENSIONS = (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".h", ".hxx")
   IMPORT_GROUPS = ("cpp_local", "cpp_system")
+  REQUIRES_SESSION_PARSE = True
+  SESSION_BACKEND = "libclang-ng"
+  DECLARED_FILE_ATTRIBUTION = True
   MANIFEST_KINDS = ("cmake", "conanfile", "vcpkg")
   #: Name-only fallback for case 2 when no toolchain is probeable
   #: (see the module-level GOVERNING RULE comment).
@@ -339,6 +342,66 @@ class CppAdapter(_CppScanMixin, _CppWalkMixin, LanguageAdapter):
     """
     lane_root = root[4:] if root.startswith("cpp:") else root
     return f"{lane_root} C++ library {' '.join(apis[:3])}".strip()
+
+  @staticmethod
+  def session_import_groups(raw_imports):
+    """Split session spellings on the bracket form.
+
+    Mirrors the structural scan's convention exactly: system
+    includes keep their ``<...>`` spelling; every other spelling
+    loses its first and last character (the quotes). The strip is
+    unconditional on purpose — both paths must feed the gate
+    identical raw strings, whatever the session recorded.
+    """
+    return {
+        "cpp_system": [r for r in raw_imports if r.startswith("<")],
+        "cpp_local": [r[1:-1] for r in raw_imports if not r.startswith("<")],
+    }
+
+  @staticmethod
+  def interpretation(record, package):
+    """Include chain derived from the defining header path.
+
+    Implementation files never name a chain honestly — a ``.cc``
+    symbol stays unknown rather than guessing its header.
+    """
+    del package
+    coordinates = record.get("coordinates") or {}
+    relative_path = coordinates.get("relative_path") or ""
+    chain = CppAdapter._include_chain(relative_path)
+    if chain is None:
+      return None
+    return {
+        "kind": "include",
+        "snippet": f"#include <{chain}>",
+        "symbol_ref": chain,
+        "origin": "derived",
+    }
+
+  @staticmethod
+  def _include_chain(relative_path):
+    """Include-root-relative chain for a defining path, or None.
+
+    Headers under an `include/` segment or a leading `src/` name their
+    own chain. Implementation files never name one honestly — a `.cc`
+    symbol stays unknown rather than guessing its header. (Segment
+    positions are checked, not substrings, so a directory literally
+    named `myinclude/` never anchors a chain.)
+    """
+    if not relative_path:
+      return None
+    parts = [part for part in relative_path.split("/") if part]
+    if not parts:
+      return None
+    headers = (".h", ".hpp", ".hh", ".hxx")
+    if not relative_path.endswith(headers):
+      return None
+    for index, segment in enumerate(parts):
+      if segment == "include" and index < len(parts) - 1:
+        return "/".join(parts[index + 1:])
+    if parts[0] == "src" and len(parts) > 1:
+      return "/".join(parts[1:])
+    return "/".join(parts)
 
   @staticmethod
   def search_api_query(root, api_name):

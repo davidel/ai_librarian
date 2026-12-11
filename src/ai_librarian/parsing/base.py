@@ -92,6 +92,20 @@ class LanguageAdapter:
       Downstream stages (the import gate, the websearch lane) iterate
       this declaration instead of hard-coding per-language field
       names, so adding a language never touches those stages.
+    REQUIRES_SESSION_PARSE: Whether this language's files are parsed
+      by the isolated session pass (a whole-workspace pass in a child
+      process) and hard-require its backend. Structural adapters
+      leave this ``False`` and degrade to their structural walk when
+      a backend is missing; session-backed ones (C++ via libclang)
+      cannot degrade — the parse stage raises instead.
+    SESSION_BACKEND: Display label for the session backend (e.g.
+      ``"libclang-ng"``), used in hard-fail messages. Only meaningful
+      when `REQUIRES_SESSION_PARSE` is true.
+    DECLARED_FILE_ATTRIBUTION: Whether call edges may carry
+      ``declared_file`` evidence that the import gate resolves
+      through the reverse-include index. A backend property, not a
+      grammar property: tree-sitter alone cannot prove where a
+      declaration lives, only the semantic backend can.
 
   Subclasses may also override the import-grammar hooks below. Every
   hook is a pure function of its arguments so callers may cache per
@@ -106,6 +120,9 @@ class LanguageAdapter:
   BUILTIN_ROOTS = frozenset()
   EXTENSIONS = ()
   IMPORT_GROUPS = ()
+  REQUIRES_SESSION_PARSE = False
+  SESSION_BACKEND = None
+  DECLARED_FILE_ATTRIBUTION = False
 
   def __init__(self, rescue_fn=None):
     #: Optional semantic-rescue hook: ``(file_path, content,
@@ -271,6 +288,47 @@ class LanguageAdapter:
     """
     return f"{root} python {api_name} reference documentation"
 
+  @staticmethod
+  def session_import_groups(raw_imports):
+    """Group session-pass raw import spellings into `ModuleImports`.
+
+    The session pass reports bare spellings with the written form
+    kept (C++ keeps ``<...>`` for system includes and ``"..."`` for
+    local ones); only the adapter that owns the session grammar
+    knows the group split, so the parse stage delegates here
+    instead of hard-coding it. The groups produced must carry the
+    same raw strings the structural scan emits, so the gate sees
+    identical spellings from either path.
+
+    Args:
+      raw_imports: Raw spellings exactly as the session recorded
+        them for one file.
+
+    Returns:
+      dict[str, list]: Import group name -> spellings, keyed by the
+      adapter's `IMPORT_GROUPS` names. The default emits no groups;
+      an adapter declaring `REQUIRES_SESSION_PARSE` must override
+      this (enforced at registration).
+    """
+    del raw_imports
+    return {}
+
+  @staticmethod
+  def interpretation(record, package):
+    """How an agent should import/include this symbol.
+
+    Args:
+      record: The symbol payload dict from the index.
+      package: The owning package payload dict.
+
+    Returns:
+      dict | None: ``{"kind", "snippet", "symbol_ref", "origin"}``
+      fragment for the fetch payload, or ``None`` when nothing
+      honest can be derived (the fetcher emits its unknown form).
+    """
+    del record, package
+    return None
+
   def resolve_backend(self, file_path, content):
     """Report which extraction backend this file will route to.
 
@@ -427,6 +485,15 @@ class AdapterRegistry:
       raise ValueError(f"{adapter_cls.__name__} must set LANGUAGE_NAME")
     if not adapter_cls.EXTENSIONS:
       raise ValueError(f"{adapter_cls.__name__} must set EXTENSIONS")
+    # Probe the grouping hook with one spelling per bracket form: a
+    # session-backed adapter that forgets to override it would
+    # silently emit no imports at all, which must fail here — at
+    # registration — rather than as empty gate results at run time.
+    if adapter_cls.REQUIRES_SESSION_PARSE and (adapter_cls.session_import_groups(
+        ["<x>", '"y"']) == {}):
+      raise ValueError(f"{adapter_cls.__name__} declares "
+                       "REQUIRES_SESSION_PARSE but session_import_groups "
+                       "returns no groups")
     if not adapter_cls.IMPORT_GROUPS:
       raise ValueError(f"{adapter_cls.__name__} must declare at least one "
                        "IMPORT_GROUPS entry (the names it emits into "

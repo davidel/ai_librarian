@@ -588,20 +588,29 @@ Task:
 1. Part A (multi-language) → tests → diff review → commit (separate).
 1b. Language generalization: replace capability-shaped `"cpp"` checks
     in generic stages with adapter seams, behavior-preserving, its own
-    diff review + commit before any second session-backed language:
+    diff review + commit before any second session-backed language.
+    Implemented (pending commit review):
     * `parse_stage._session_parse` / hard-fail guard — adapter class
-      attribute (e.g. `REQUIRES_SESSION_PARSE`, default False) instead
-      of `"cpp" in package.languages`.
-    * `parse_stage._rescue_for` — adapter capability hook instead of
-      `adapter_cls is CppAdapter`.
-    * `gate_stage` spelling_roots / declared attribution — capability
-      flag for spelling→declared-file attribution (a backend property,
-      not a language property); `cpp_declared_edges` /
-      `cpp_attributed_calls` stat names in `run_state.py` follow.
-    * `query/fetcher._interpretation` — adapter method for the
-      import/include snippet derivation instead of the `"cpp"` branch.
+      attributes `REQUIRES_SESSION_PARSE` (default False) and
+      `SESSION_BACKEND` instead of `"cpp" in package.languages`;
+      session file filter keys off the same flag.
+    * Session-result import grouping — `session_import_groups` adapter
+      hook replaces the hand-built `cpp_system`/`cpp_local` splits in
+      the parse stage; registration rejects a session-backed adapter
+      that does not override it. (The earlier `adapter_cls is
+      CppAdapter` rescue wiring was already gone: `rescue_fn` is
+      injected unconditionally.)
+    * `gate_stage` spelling_roots / declared attribution —
+      `DECLARED_FILE_ATTRIBUTION` capability flag (a backend
+      property, not a language property); `cpp_declared_edges` /
+      `cpp_attributed_calls` renamed to `declared_edges` /
+      `attributed_calls` in `run_state.py` and the stats dict.
+    * `query/fetcher._interpretation` — per-symbol dispatch via the
+      adapter `interpretation` hook (symbol language tag, falling
+      back to the package primary), fixing mixed packages whose
+      non-primary symbols previously returned `unknown`.
     Identity-shaped checks stay explicit: `classify_cpp`, gate
-    bracket-include handling, stats keys, `LANGUAGE_TAGS`.
+    bracket-include handling, stats-key *values*, `LANGUAGE_TAGS`.
 2. Index `dcpl` via CLI; read run stats (flag-source/degradation) —
    first valid measurement of missing-header impact. Then `fast_tree`
    under Part A.

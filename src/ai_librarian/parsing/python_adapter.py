@@ -161,6 +161,91 @@ class PythonAdapter(LanguageAdapter):
       parts = parts[:-1]
     return ".".join(parts)
 
+  @staticmethod
+  def interpretation(record, package):
+    """Import statement derived from the package's import roots.
+
+    The snippet is a from-import of the qualified name's leaf when
+    the symbol is qualified, else a plain module import — except the
+    degenerate case where the module is a single segment equal to
+    the leaf (a top-level module defining a same-named symbol),
+    where a plain import is the honest form. ``None`` when the path
+    sits under no declared root — the honest answer, since imports
+    under other roots would not resolve.
+    """
+    coordinates = record.get("coordinates") or {}
+    relative_path = coordinates.get("relative_path") or ""
+    roots = list(package.get("import_roots") or [])
+    module = PythonAdapter._module_path(relative_path, roots)
+    if module is None:
+      return None
+    qualified_name = record.get("qualified_name") or ""
+    symbol_ref = PythonAdapter._symbol_ref_path(module, qualified_name)
+    origin = package.get("import_origin") or "unknown"
+    leaf = qualified_name.rsplit(".", 1)[-1] if qualified_name else ""
+    # `module == leaf` covers `helpers.py` defining `helpers`: a
+    # from-import of a single-segment module by its own name would
+    # be circular nonsense, so the plain import wins.
+    if leaf and module == leaf:
+      snippet = f"import {module}"
+    elif leaf:
+      snippet = f"from {module} import {leaf}"
+    else:
+      snippet = f"import {module}"
+    return {
+        "kind": "import",
+        "snippet": snippet,
+        "symbol_ref": symbol_ref,
+        "origin": origin,
+    }
+
+  @staticmethod
+  def _module_path(relative_path, roots):
+    """Dotted module for a `.py` path under the best-matching root.
+
+    Matching is segment-wise (``pkg`` does not match ``pkgx/mod.py``)
+    and the longest matching root wins, so nested roots resolve to
+    the most specific declared layout. Returns None when the path
+    sits under no declared root — the honest answer, since import
+    statements under other roots would not resolve to this file.
+    """
+    if not relative_path:
+      return None
+    stripped = relative_path[:-3] if relative_path.endswith(".py") else relative_path
+    parts = [part for part in stripped.split("/") if part]
+    if parts and parts[-1] == "__init__":
+      parts = parts[:-1]
+    if not parts:
+      # A bare `__init__.py` at the import root names the root itself.
+      return roots[0] if roots else None
+    best = None
+    for root in roots:
+      root_parts = root.split(".")
+      if parts[:len(root_parts)] == root_parts and len(parts) >= len(root_parts):
+        if best is None or len(root_parts) > len(best):
+          best = root_parts
+    if best is None:
+      return None
+    if len(parts) == len(best):
+      return ".".join(best)
+    return ".".join(parts)
+
+  @staticmethod
+  def _symbol_ref_path(module, qualified_name):
+    """`module` + symbol leaf, without doubling an already-qualified name."""
+    if not qualified_name:
+      return module
+    head = qualified_name.split(".")[0]
+    tail = module.rsplit(".", 1)[-1]
+    if qualified_name.startswith(module + "."):
+      return qualified_name
+    if qualified_name == module and "." in module:
+      return qualified_name
+    if head == tail and "." in module:
+      base = module[:-(len(tail) + 1)]
+      return f"{base}.{qualified_name}"
+    return f"{module}.{qualified_name}"
+
   def extract_file(self, file_path, content, package_root=None):
     """Extract top-level defs/classes with their methods.
 

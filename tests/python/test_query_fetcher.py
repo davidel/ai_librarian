@@ -54,11 +54,12 @@ def _symbol(symbol_id,
             start_line,
             end_line,
             name=None,
-            summary="does the thing"):
+            summary="does the thing",
+            language="python"):
   return SymbolMetadata(
       symbol_id=symbol_id,
       package_id=package_id,
-      language="python",
+      language=language,
       kind="function",
       qualified_name=name or symbol_id.rsplit("::", 1)[-1],
       signature=f"def {name or symbol_id}(): ...",
@@ -443,13 +444,46 @@ def test_interpretation_include_from_include_dir(store):
                cmake_targets=("mylib::foo",),
                cmake_origin="manifest"))
   store.upsert_symbol(
-      _symbol("::Foo", "local:cpppkg", "include/pkg/h.hpp", 1, 2, name="Foo"))
+      _symbol("::Foo",
+              "local:cpppkg",
+              "include/pkg/h.hpp",
+              1,
+              2,
+              name="Foo",
+              language="cpp"))
   result = SourceFetcher(store).fetch("::Foo")
   interp = result["interpretation"]
   assert interp["kind"] == "include"
   assert interp["snippet"] == "#include <pkg/h.hpp>"
   assert interp["symbol_ref"] == "pkg/h.hpp"
   assert interp["origin"] == "derived"
+
+
+def test_interpretation_mixed_package_cpp_symbol_in_python_package(store):
+  """Per-symbol dispatch: a C++ symbol in a Python-primary mixed
+  package gets the include form, not the package-primary unknown."""
+  store.upsert_package(
+      _package("local:fasttree",
+               "fasttree",
+               language="python",
+               import_roots=("fasttree",),
+               import_origin="manifest"))
+  store.upsert_symbol(
+      _symbol("::Shape",
+              "local:fasttree",
+              "include/fasttree/shape.hpp",
+              1,
+              2,
+              name="Shape",
+              language="cpp"))
+  store.put_file("local:fasttree", "include/fasttree/shape.hpp", "class Shape {};\n")
+  result = SourceFetcher(store).fetch("::Shape")
+  assert result["interpretation"] == {
+      "kind": "include",
+      "snippet": "#include <fasttree/shape.hpp>",
+      "symbol_ref": "fasttree/shape.hpp",
+      "origin": "derived",
+  }
 
 
 def test_interpretation_include_cc_symbol_unknown(store):

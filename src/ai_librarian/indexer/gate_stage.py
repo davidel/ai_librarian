@@ -27,8 +27,8 @@ class GateStage:
   Inputs: parse results + store-scanned indexed package names.
   Outputs: an ImportGate (raw_import -> (verdict, target)) plus
   run-state fields consumed by later stages:
-    declared_roots_by_file, usage, cpp_declared_edges,
-    cpp_attributed_calls, websearch_lanes.
+    declared_roots_by_file, usage, declared_edges,
+    attributed_calls, websearch_lanes.
   """
 
   def __init__(self, store, package, source_lookup_paths=(), websearch_config=None):
@@ -42,7 +42,7 @@ class GateStage:
 
     Args:
       state: RunState (mutated: declared_roots_by_file, usage,
-          cpp_declared_edges, cpp_attributed_calls, websearch_lanes).
+          declared_edges, attributed_calls, websearch_lanes).
       parse_results: dict[str, ParseResult] keyed by relative path.
 
     Returns:
@@ -114,34 +114,43 @@ class GateStage:
           f"Unresolved external dependencies in {package.package_id}: "
           f"{externals} — index the providing packages first or extend the "
           "known-ecosystem registry")
-    # C++ attribution: usage surface computed after gate verdicts exist,
-    # because declaration evidence resolves through the reverse include
-    # index (declared file -> lane root of the spelling that pulled it
-    # in). Pure-Python runs compute the same surface as before (no
-    # declared files exist).
+    # Declaration attribution: usage surface computed after gate
+    # verdicts exist, because declaration evidence resolves through
+    # the reverse include index (declared file -> lane root of the
+    # spelling that pulled it in). Only languages whose backend
+    # emits declared files participate; other runs compute the same
+    # surface as before (no declared files exist) — excluding them
+    # keeps their import spellings out of the reverse index, where a
+    # same-named header could otherwise steal the attribution.
+    attributing = set()
+    for language in package.languages:
+      adapter_cls = adapter_for_language(language)
+      if (adapter_cls is not None and adapter_cls.DECLARED_FILE_ATTRIBUTION):
+        attributing.add(language)
     spelling_roots = {}
-    if "cpp" in package.languages:
-      for key, verdict in gate.mapping.items():
-        lang, sep, raw = key.partition(":")
-        if sep and lang == "cpp" and verdict[0] in (IMPORT_EXTERNAL,
-                                                    IMPORT_EXTERNAL_UNRESOLVABLE):
-          spelling_roots[raw] = lane_root(raw, lang)
+    for key, verdict in gate.mapping.items():
+      # Bare Python verdict keys carry no ":" separator and are
+      # skipped by the partition check, as before.
+      lang, sep, raw = key.partition(":")
+      if (sep and lang in attributing and
+          verdict[0] in (IMPORT_EXTERNAL, IMPORT_EXTERNAL_UNRESOLVABLE)):
+        spelling_roots[raw] = lane_root(raw, lang)
     state.gate.declared_roots_by_file = build_reverse_index(
         state.parse.resolve_events or (), spelling_roots)
     declared_root_for_file = (state.gate.declared_roots_by_file.get
                               if state.gate.declared_roots_by_file else None)
     state.gate.usage = aggregate_usage(parse_results, declared_root_for_file)
-    state.gate.cpp_declared_edges = 0
-    state.gate.cpp_attributed_calls = 0
+    state.gate.declared_edges = 0
+    state.gate.attributed_calls = 0
     for result in parse_results.values():
       for symbol in result.symbols:
         for edge in symbol.calls or ():
           if edge.declared_file is None:
             continue
-          state.gate.cpp_declared_edges += 1
+          state.gate.declared_edges += 1
           if (declared_root_for_file is not None and
               state.gate.declared_roots_by_file.get(edge.declared_file) is not None):
-            state.gate.cpp_attributed_calls += 1
+            state.gate.attributed_calls += 1
     if unresolvables:
       policy = websearch_policy(self._websearch_config)
       if policy == "never":

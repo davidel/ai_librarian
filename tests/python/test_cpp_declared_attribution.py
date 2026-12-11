@@ -140,8 +140,8 @@ def test_declared_home_wins_over_spelling(store, clang, tmp_path, apifoo_sysroot
                             "max_unknown_apis": 8,
                         }).run()
   # Declaration evidence existed and attributed through the index.
-  assert stats["cpp_declared_edges"] >= 1
-  assert stats["cpp_attributed_calls"] >= 1
+  assert stats["declared_edges"] >= 1
+  assert stats["attributed_calls"] >= 1
   # Declared home wins over the namespace spelling: the API groups
   # under the include's lane root, NOT under a bare ``Apfoo`` root.
   usage = stats["usage_surface"]
