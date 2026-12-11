@@ -215,7 +215,8 @@ def _index_one(target,
         compile_commands=config.indexer["compile_commands"],
         compile_db_timeout_s=config.indexer["compile_db_timeout_s"],
         compile_db_max_groups=config.indexer["compile_db_max_groups"],
-        parse_pool=parse_pool)
+        parse_pool=parse_pool,
+        env_include_dirs=_env_include_dirs(config))
     stats = pipeline.run()
     # compile-db → heuristic degradations: warned at point of occurrence
     # by the pipeline; here they are
@@ -263,6 +264,23 @@ def _effective_lookup_paths(config):
     if src not in paths:
       paths.append(src)
   return paths
+
+
+def _env_include_dirs(config):
+  """Environment header dirs for the parse session (layer B.4.2).
+
+  Mirrors ``_effective_lookup_paths``: the header dirs of every
+  provider already provisioned under the configured env root (see
+  ``env_install.env_include_dirs``), so ``--env-root`` overrides work
+  and an unset root feeds nothing. Computed per package run, so
+  providers acquired mid-run are picked up by the next package.
+  """
+  root = getattr(config, "environment_root", "") or ""
+  if not root:
+    return ()
+  from ai_librarian.indexer.env_install import env_include_dirs
+
+  return env_include_dirs(root)
 
 
 def _acquire_env_providers(config, store, package_id, manifests):

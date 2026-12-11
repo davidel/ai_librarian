@@ -298,3 +298,70 @@ def test_parse_package_flags_schema_partitions_the_cache(clang, tmp_path):
          } == {s.qualified_name for s in tagged.symbols}
   assert [e.spelling for e in warm.resolve_events
          ] == [e.spelling for e in tagged.resolve_events]
+
+
+def _write_env_only_consumer(pkg):
+  (pkg / "consumer.h").write_text(
+      '#include <envonly/envonly.h>\n\ninline int envonly_anchor() {\n  return 1;\n}\n')
+
+
+def _env_only_include_root(tmp_path):
+  """``env/src`` — the dir under which ``<envonly/envonly.h>`` resolves."""
+  root = tmp_path / "env" / "src"
+  (root / "envonly").mkdir(parents=True)
+  (root / "envonly" / "envonly.h"
+  ).write_text("#pragma once\n\ninline int envonly_value() {\n  return 42;\n}\n")
+  return root
+
+
+def test_parse_package_env_include_dirs_resolve_missing_header(clang, tmp_path):
+  # Part B layer B.4.2: identical package text — unresolved before,
+  # resolved once the env header dir is fed in.
+  pkg = tmp_path / "pkg"
+  pkg.mkdir()
+  _write_env_only_consumer(pkg)
+  env_include = _env_only_include_root(tmp_path)
+
+  plain = clang.parse_package(str(pkg))
+  assert any(e.spelling == "<envonly/envonly.h>" and e.resolved_path is None
+             for e in plain.resolve_events)
+
+  with_env = clang.parse_package(str(pkg), include_dirs=(str(env_include),))
+  assert any(e.spelling == "<envonly/envonly.h>" and e.resolved_path
+             for e in with_env.resolve_events)
+
+
+def test_parse_package_env_include_dirs_partition_the_cache(clang, tmp_path):
+  # The session itself keys the cache on flags_schema alone; the
+  # partition guarantee comes from ParseStage folding the env dir set
+  # into the schema tag (Part B layer B.4.2): same schema replays
+  # warm, an env-tagged schema parses cold into its own partition.
+  pkg = tmp_path / "pkg"
+  pkg.mkdir()
+  _write_env_only_consumer(pkg)
+  env_include = _env_only_include_root(tmp_path)
+  cache_dir = tmp_path / "astcache"
+
+  cold = clang.parse_package(str(pkg), cache_dir=str(cache_dir))
+  assert cold.tus_parsed >= 1
+
+  replay = clang.parse_package(str(pkg),
+                               cache_dir=str(cache_dir),
+                               include_dirs=(str(env_include),))
+  assert replay.tus_parsed == 0  # same schema -> warm replay
+
+  env_cold = clang.parse_package(str(pkg),
+                                 cache_dir=str(cache_dir),
+                                 flags_schema="heuristic+env-deadbeef",
+                                 include_dirs=(str(env_include),))
+  assert env_cold.tus_parsed >= 1  # env schema -> cold re-parse
+  assert any(e.spelling == "<envonly/envonly.h>" and e.resolved_path
+             for e in env_cold.resolve_events)
+
+  warm = clang.parse_package(str(pkg),
+                             cache_dir=str(cache_dir),
+                             flags_schema="heuristic+env-deadbeef",
+                             include_dirs=(str(env_include),))
+  assert warm.tus_parsed == 0
+  assert [e.spelling for e in warm.resolve_events
+         ] == [e.spelling for e in env_cold.resolve_events]

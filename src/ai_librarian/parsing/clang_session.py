@@ -148,7 +148,8 @@ class ClangSession:
                     cache_dir=None,
                     progress=None,
                     flag_groups=None,
-                    flags_schema=None):
+                    flags_schema=None,
+                    include_dirs=()):
     """Single-session extraction over the package closure.
 
     Args:
@@ -182,6 +183,11 @@ class ClangSession:
         with the empty ``files`` tuple is the representative set for
         every remaining package file. ``None`` keeps the heuristic
         flags for every file (backward compatible).
+      include_dirs: Optional environment-folder header directories
+        appended to every wrapper argv as ``-isystem`` (layer B.4.2);
+        supplements heuristic and compile-DB flag partitions alike.
+        The caller folds the set into ``flags_schema`` so cached
+        parses partition on it.
 
     Returns:
       ParseOutcome(symbols, resolve_events, parse_time_s, backend=
@@ -310,7 +316,9 @@ class ClangSession:
           wrapper_dir = ast_dir or work_dir
           wrapper_path = os.path.join(wrapper_dir, _wrapper_name(includer_rel))
           _write_atomic(wrapper_path, wrapper_source, prefix=".wrapper-")
-          tu = self._parse_wrapper(index, wrapper_path, _wrapper_args(root, flags))
+          tu = self._parse_wrapper(
+              index, wrapper_path, _wrapper_args(root, flags,
+                                                 include_dirs=include_dirs))
           tus_parsed += 1
           fatal = any(d.severity >= cindex.Diagnostic.Error
                       for d in tu.diagnostics

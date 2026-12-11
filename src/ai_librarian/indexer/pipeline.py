@@ -108,7 +108,8 @@ class IndexPipeline:
                max_summary_chars=300,
                max_context_lines=15,
                parse_idle_timeout_s=120,
-               parse_pool=None):
+               parse_pool=None,
+               env_include_dirs=()):
     self._package = package
     #: Item-level deferral ledger (repair-pass bookkeeping). Key is the
     #: tuple of the item's member ids, value carries reason ("llm",
@@ -138,13 +139,29 @@ class IndexPipeline:
         max_summary_chars=int(max_summary_chars),
         max_context_lines=max(1, int(max_context_lines)),
         parse_idle_timeout_s=float(parse_idle_timeout_s),
-        parse_pool=parse_pool)
+        parse_pool=parse_pool,
+        env_include_dirs=list(env_include_dirs or ()))
 
-  def _build_stages(self, store, gateway, package, workspace, max_workers,
-                    deferred_retry_rounds, source_lookup_paths, websearch_config,
-                    web_searcher, fetch_url_fn, clang_session, compile_commands,
-                    compile_db_timeout_s, compile_db_max_groups, max_summary_chars,
-                    max_context_lines, parse_idle_timeout_s, parse_pool):
+  def _build_stages(self,
+                    store,
+                    gateway,
+                    package,
+                    workspace,
+                    max_workers,
+                    deferred_retry_rounds,
+                    source_lookup_paths,
+                    websearch_config,
+                    web_searcher,
+                    fetch_url_fn,
+                    clang_session,
+                    compile_commands,
+                    compile_db_timeout_s,
+                    compile_db_max_groups,
+                    max_summary_chars,
+                    max_context_lines,
+                    parse_idle_timeout_s,
+                    parse_pool,
+                    env_include_dirs=()):
     # Stages are constructed once, with their collaborators named
     # explicitly: each constructor is the stage's whole contract, so a
     # wiring mistake is a TypeError here instead of an AttributeError
@@ -163,7 +180,8 @@ class IndexPipeline:
         compile_commands=compile_commands,
         compile_db_timeout_s=compile_db_timeout_s,
         compile_db_max_groups=compile_db_max_groups,
-        parse_idle_timeout_s=parse_idle_timeout_s)
+        parse_idle_timeout_s=parse_idle_timeout_s,
+        env_include_dirs=env_include_dirs)
     self._gate_stage = GateStage(store,
                                  package,
                                  source_lookup_paths=source_lookup_paths,

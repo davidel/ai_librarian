@@ -17,7 +17,7 @@ from ai_librarian.indexer.env_discovery import (
     declared_repositories,
     propose,
 )
-from ai_librarian.indexer.env_install import EnvInstaller
+from ai_librarian.indexer.env_install import EnvInstaller, env_include_dirs
 from ai_librarian.indexer.lanes import (
     split_verdict_key,
     verdict_key,
@@ -481,3 +481,44 @@ def test_acquire_ignores_non_unresolvable_verdicts(tmp_path):
                               "auto",
                               exists_fn=lambda m, n: True) == []
   assert runner.calls == []
+
+
+def test_env_include_dirs_discovers_all_layout_candidates(tmp_path):
+  root = tmp_path / "env"
+  candidates = [
+      root / "apt-root" / "usr" / "include",
+      root / "rpm-root" / "usr" / "include",
+      root / "src" / "dcpl",
+      root / "src" / "pybind11",
+      root / "src" / "pybind11" / "include",
+  ]
+  for candidate in candidates:
+    candidate.mkdir(parents=True)
+  # A plain file under src/ and stray dirs outside the layout never
+  # leak in.
+  (root / "src" / "NOTES.txt").write_text("notes\n")
+  (root / "elsewhere").mkdir()
+
+  found = env_include_dirs(str(root))
+
+  assert found == tuple(sorted(str(path) for path in candidates))
+
+
+def test_env_include_dirs_empty_or_absent_root(tmp_path):
+  assert env_include_dirs("") == ()
+  assert env_include_dirs(str(tmp_path / "missing")) == ()
+  bare = tmp_path / "bare"
+  bare.mkdir()
+  assert env_include_dirs(str(bare)) == ()
+
+
+def test_env_include_dirs_deduplicates_symlinked_paths(tmp_path):
+  root = tmp_path / "env"
+  real = root / "src" / "realpkg" / "include"
+  real.mkdir(parents=True)
+  link = root / "src" / "linkpkg"
+  os.symlink(root / "src" / "realpkg", link)
+
+  found = env_include_dirs(str(root))
+
+  assert found == (str(root / "src" / "realpkg"), str(real))

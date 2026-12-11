@@ -47,13 +47,21 @@ ResolveEvent = namedtuple("ResolveEvent", ["spelling", "includer", "resolved_pat
 #: wrapper flags (schema tag omitted so existing heuristic cache
 #: entries stay valid), ``"cdb-v1"`` = flags from compile_commands.json
 #: v1 semantics. Bumping the tag invalidates only the DB-flag caches.
+#: With environment headers active (layer B.4.2 of Part B in
+#: ``docs/MORE_FIXES.md``) ``ParseStage`` appends ``+env-<digest>``,
+#: the digest identifying the header-dir set, so a cache built
+#: without those headers is never reused with them.
+#:
+#: ``include_dirs`` carries environment-folder header directories as
+#: plain absolute path strings; the child appends each as ``-isystem``
+#: to the wrapper argv. Default ``()`` keeps old constructions valid.
 ParseRequest = namedtuple(
     "ParseRequest",
     [
         "package_root", "files", "texts_by_rel", "cache_dir", "flag_groups",
-        "flags_schema"
+        "flags_schema", "include_dirs"
     ],
-    defaults=[None, None, None, None],
+    defaults=[None, None, None, None, ()],
 )
 
 #: Why the child produced no outcome.

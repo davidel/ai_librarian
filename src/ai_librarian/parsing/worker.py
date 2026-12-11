@@ -74,6 +74,7 @@ def _run(request, conn):
       progress=heartbeat,
       flag_groups=request.flag_groups,
       flags_schema=request.flags_schema,
+      include_dirs=request.include_dirs,
   )
 
 

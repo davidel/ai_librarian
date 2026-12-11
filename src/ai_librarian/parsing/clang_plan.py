@@ -130,7 +130,7 @@ def umbrella_candidates(package_root, files, texts_by_rel=None):
   return candidates
 
 
-def _wrapper_args(root, flags):
+def _wrapper_args(root, flags, include_dirs=()):
   """Wrapper TU argv for one flag partition.
 
   Base is the heuristic wrapper argv (``-x c++ -std=c++17 -I{root}
@@ -141,11 +141,18 @@ def _wrapper_args(root, flags):
   session-owned: ``-ferror-limit=0`` always, ``-I{root}`` so
   unresolved spellings of package files keep surfacing as gate
   evidence, and ``-x c++`` forced for header/umbrella wrappers.
+
+  ``include_dirs`` (environment-folder header dirs, layer B.4.2)
+  append as ``-isystem`` pairs after the semantic flags: they only
+  add resolution for otherwise-missing headers and never outrank a
+  project's own ``-I``/``-D`` categories.
   """
   args = ["-x", "c++"]
   if not any(flag == "-std" or flag.startswith("-std=") for flag in flags):
     args.append("-std=c++17")
   args.extend(flags)
+  for include_dir in include_dirs or ():
+    args.extend(["-isystem", include_dir])
   args.extend([
       f"-I{root}",
       # Workspaces named like include roots (pybind11's

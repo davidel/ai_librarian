@@ -917,6 +917,40 @@ def test_cpp_unresolvable_lane_searches_cpp_language(store, clang, tmp_path):
   assert "cpp:<myfuncs/math_ops.hpp>" in verdicts
 
 
+def test_env_include_dir_classifies_known_without_websearch(store, clang, tmp_path):
+  """Part B layer B.4.2: an angle include resolvable under a fed env
+  header dir classifies KNOWN (no websearch lane, no missing-deps
+  failure) — the gate publishes env dirs into system_include_dirs."""
+  workspace = os.path.join(str(tmp_path), "envcpp")
+  _write(
+      workspace, "main.cpp", "#include <envonly/envonly.h>\n\n"
+      "int main() {\n    return envonly_value();\n}\n")
+  env_include = os.path.join(str(tmp_path), "env", "src")
+  _write(os.path.join(env_include, "envonly"), "envonly.h",
+         "#pragma once\n\ninline int envonly_value() {\n  return 42;\n}\n")
+  transport = FakeLLM(model="m1")
+  _queue_summaries(transport, 2)
+  gateway = _gateway(transport)
+  package = _package(package_id="local:envcpp", name="envcpp", language="cpp")
+  searcher = _RecordingSearcher()
+  stats = IndexPipeline(store,
+                        gateway,
+                        package,
+                        str(tmp_path),
+                        websearch_config={
+                            "policy": "fallback",
+                            "max_unknown_apis": 8,
+                        },
+                        web_searcher=searcher,
+                        fetch_url_fn=lambda url: "unused",
+                        clang_session=clang,
+                        env_include_dirs=[env_include]).run()
+  assert stats["websearch_calls"] == 0
+  assert searcher.queries == []
+  verdicts = store.get("symbol", "pkg:local:envcpp:imports")
+  assert verdicts["cpp:<envonly/envonly.h>"] == [IMPORT_KNOWN, None]
+
+
 _SUMMARY_TEXT = "io_context represents the executor of asio"
 
 

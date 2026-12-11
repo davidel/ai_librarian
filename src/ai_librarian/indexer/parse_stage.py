@@ -43,6 +43,9 @@ class ParseStage:
     compile_db_timeout_s: generation timeout for a discovered DB.
     compile_db_max_groups: cap on generated flag groups.
     parse_idle_timeout_s: child idle watchdog.
+    env_include_dirs: environment-folder header directories
+      (layer B.4.2); appended as ``-isystem`` to every session argv
+      and published into the gate's system-include set.
   """
 
   def __init__(self,
@@ -55,7 +58,8 @@ class ParseStage:
                compile_commands=None,
                compile_db_timeout_s=None,
                compile_db_max_groups=None,
-               parse_idle_timeout_s=120):
+               parse_idle_timeout_s=120,
+               env_include_dirs=()):
     self._package = package
     self._workspace = workspace
     self._store = store
@@ -66,6 +70,7 @@ class ParseStage:
     self._compile_db_timeout_s = compile_db_timeout_s
     self._compile_db_max_groups = compile_db_max_groups
     self._parse_idle_timeout_s = float(parse_idle_timeout_s)
+    self._env_include_dirs = tuple(env_include_dirs or ())
     #: Flag resolution scratch: resolved once per run, then published
     #: into RunState for the run stats.
     self._flag_groups = None
@@ -73,21 +78,40 @@ class ParseStage:
     self._compile_db_fallbacks = []
 
   def _probed_system_include_dirs(self):
-    """Case-2 system dirs from the session's backend, or ``None``.
+    """Case-2 system dirs: toolchain probe ∪ environment headers.
 
     The probe (``<driver> -E -xc++ -v``) asks the toolchain itself for
     its include search path; the result is memoized on the backend. No
     session/backend, or no compiler driver on the host → ``None``: the
     gate then falls back to the adapter's compiler-internal name set
-    (the documented degradation contract).
+    (the documented degradation contract). Environment-folder header
+    dirs (layer B.4.2) join unconditionally, so env-resolvable angle
+    includes classify KNOWN even before the provider is indexed.
     """
-    if self._clang_session is None:
-      return None
-    try:
-      dirs = self._clang_session.backend.system_include_dirs()
-    except Exception:
-      return None
-    return dirs or None
+    dirs = ()
+    if self._clang_session is not None:
+      try:
+        dirs = self._clang_session.backend.system_include_dirs() or ()
+      except Exception:
+        dirs = ()
+    merged = tuple(dict.fromkeys(list(dirs) + list(self._env_include_dirs)))
+    return merged or None
+
+  def _flags_schema_for(self, flag_groups):
+    """Cache-schema tag for one session parse (Part B layer B.4.2).
+
+    Legacy values stay byte-identical when no environment headers are
+    active (``None`` heuristic, ``"cdb-v1"`` DB); with env headers the
+    tag gains ``+env-<digest>`` — a short hash of the sorted resolved
+    paths — so a warm degraded cache built without them is never
+    reused with them, and a changed env set re-partitions.
+    """
+    base = "cdb-v1" if flag_groups is not None else None
+    if not self._env_include_dirs:
+      return base
+    digest = hashlib.sha1("\n".join(sorted(
+        self._env_include_dirs)).encode("utf-8")).hexdigest()[:8]
+    return f"{base or 'heuristic'}+env-{digest}"
 
   def _record_flag_degradation(self, reason, detail):
     """One compile-db → heuristic degradation (a tally event).
@@ -181,7 +205,8 @@ class ParseStage:
         # DB flags parse under the cdb-v1 cache schema so a future
         # flag-semantics bump invalidates only those caches (heuristic
         # keys stay byte-identical, warm caches keep hitting).
-        flags_schema="cdb-v1" if flag_groups is not None else None,
+        flags_schema=self._flags_schema_for(flag_groups),
+        include_dirs=self._env_include_dirs,
     )
     try:
       reply = ParseExecutor(idle_timeout_s=self._parse_idle_timeout_s).run(request)
@@ -238,7 +263,8 @@ class ParseStage:
                            texts_by_rel={rel: content},
                            cache_dir=self._session_cache_dir,
                            flag_groups=flag_groups,
-                           flags_schema="cdb-v1" if flag_groups is not None else None)
+                           flags_schema=self._flags_schema_for(flag_groups),
+                           include_dirs=self._env_include_dirs)
     reply = self._run_parse(request)
     if reply.failure is not None:
       return None

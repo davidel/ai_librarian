@@ -76,6 +76,44 @@ def is_valid_provider_name(name):
   return bool(_NAME_RE.match(name or ""))
 
 
+def env_include_dirs(root):
+  """Existing header directories provisioned under an environment root.
+
+  Layout candidates (``docs/MORE_FIXES.md`` B.4.2): the extracted
+  system trees (``apt-root/usr/include``, ``rpm-root/usr/include``)
+  and, for each provider checkout under ``src/``, both the checkout
+  root (``src/<name>``, e.g. ``src/dcpl`` → ``<dcpl/threadpool.h>``)
+  and its ``include/`` subdirectory when present (e.g.
+  ``src/pybind11`` → ``<pybind11/...>``). Returns a sorted,
+  de-duplicated tuple of absolute paths; empty when `root` is unset
+  or absent. Read-only: installing stays the caller's decision.
+  """
+  if not root:
+    return ()
+  root = os.path.abspath(os.path.expanduser(root))
+  candidates = [
+      os.path.join(root, "apt-root", "usr", "include"),
+      os.path.join(root, "rpm-root", "usr", "include"),
+  ]
+  src = os.path.join(root, "src")
+  if os.path.isdir(src):
+    for entry in sorted(os.listdir(src)):
+      child = os.path.join(src, entry)
+      if not os.path.isdir(child):
+        continue
+      candidates.append(child)
+      candidates.append(os.path.join(child, "include"))
+  found = []
+  seen = set()
+  for candidate in candidates:
+    resolved = os.path.realpath(candidate)
+    if resolved in seen or not os.path.isdir(resolved):
+      continue
+    seen.add(resolved)
+    found.append(resolved)
+  return tuple(sorted(found))
+
+
 class EnvInstaller:
   """Provision named providers into one environment root.
 
