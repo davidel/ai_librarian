@@ -24,10 +24,24 @@ keys are language-tagged, `lanes.py` owns the conversion, adapters
 own root extraction; `da3d74d`: discovery re-resolves
 unresolvable roots post-acquisition and queues hits; wheel
 staging no longer leaks empty package roots). Remaining fidelity
-gap is Phase 2's by design: `fast_tree` still parses with
-heuristic flags (pybind11/Eigen absent → CMake configure fails).
-Phases 2 (B.4.2 header-env) and 3 (stage-3 oracle + build
-methods) remain evidence-gated.
+Phase 2 (B.4.2 header-env) implemented and committed (`f5d9170`):
+environment-folder header dirs feed libclang parses as `-isystem`
+(discovered across the apt/rpm extracted trees and provider
+checkouts), cross the spawn boundary on `ParseRequest.include_dirs`,
+fold the dir set into the `flags_schema` cache tag, and publish
+into the gate's `system_include_dirs`. Live validation (fresh
+store, pybind11 + Eigen pre-provisioned under `env/src`, same
+`auto-index` flow): `fast_tree` cpp symbols 278 → 294 —
+`PYBIND11_MODULE` now expands through the real headers
+(`PyInit_fast_tree_pylib`, `pybind11_init_*`) — while verdicts and
+dependency edges hold (pybind11 was already KNOWN by compiler
+fallback; env headers feed parsing, not indexing). Remaining
+fidelity gap: heuristic flags persist (CMake configure-env —
+`CMAKE_PREFIX_PATH` / `FETCHCONTENT_SOURCE_DIR_*` — not wired, by
+scope), and provider *fetching* for KNOWN-classified roots (e.g.
+pybind11) still needs operator pre-provisioning, since
+acquisition fires only on unresolvable roots. Phase 3 (stage-3
+oracle + build methods) remains evidence-gated.
 
 Goal: make mixed-language packages (e.g. a Python package whose native
 extension is C++, like `fast_tree`) index **all** of their languages, and
