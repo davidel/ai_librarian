@@ -1,9 +1,11 @@
 # MORE_FIXES — Multi-language packages, then environment installs
 
-Status: Part A implemented (pending commit review); Parts B/C remain
-plan. A language-generalization step (capability seams replacing
-`"cpp"` branches in generic stages) is recorded under Sequencing as
-step 1b, after Part A lands.
+Status: Part A and step 1b implemented and committed (`3fa40d6`,
+`530b34d`); `dcpl` + `fast_tree` CLI-indexed into the scratch store
+(`fast_tree`: 278 cpp + 37 python symbols, `languages=['python','cpp']`;
+compile DB generation failed without pybind11, so heuristic-flag
+libclang session via AST cache — see Part B evidence). Part C.1 done
+(env-only). Part B remains plan, next up.
 
 Goal: make mixed-language packages (e.g. a Python package whose native
 extension is C++, like `fast_tree`) index **all** of their languages, and
@@ -536,50 +538,22 @@ or after Parts A/B) as their own small commits.
 
 ## Part C — Small fixes (independent, any time)
 
-### C.1 `_MAX_RESPONSE_BYTES` overridable from the environment
+### C.1 `_MAX_RESPONSE_BYTES` env-overridable (DONE, env only)
 
-Current state: `_MAX_RESPONSE_BYTES = 2_000_000` is a module constant in
-`websearch/http.py:26`, enforced in `RequestsHttp.request` (`:149`).
-It sits **outside** the config flow every sibling knob uses: numeric
-websearch knobs are `env_value("WS_...", int, default)` constants in
-`config/defaults.py` (e.g. `WS_FETCH_MAX_CHARS`, `:160`), materialized
-into `Config.websearch`, and threaded as constructor args —
-`RequestsHttp(timeout_s=settings["timeout_s"])` in
-`service.py:websearch_services`. The byte cap cannot be raised for
-hosts whose legitimate pages exceed 2 MB (large docs indexes, bundled
-JS/CSS payloads in search-result pages) without editing code.
+Implemented env-only, per operator decision: the global is overridable
+from the environment **only** — deliberately no config-file key, no
+`Config.websearch` field, no constructor knob, no service threading.
+A safety bound does not need a flag chain.
 
-Task:
-
-1. `config/defaults.py`: add
-   `WS_MAX_RESPONSE_BYTES = env_value("WS_MAX_RESPONSE_BYTES", int, 2_000_000)`
-   next to the other `WS_*` constants, and
-   `"max_response_bytes": WS_MAX_RESPONSE_BYTES` in
-   `DEFAULTS["websearch"]` (same comment style as siblings).
-   Malformed values fail loudly via `env_value`/`ConfigError` — the
-   established contract, no silent fallback.
-2. `config/materialize.py`: `_materialize_websearch` has an explicit
-   key allowlist (`:178`) plus an error-message list (`:192`) — add
-   `"max_response_bytes"` to **both**, and resolve it via `_as_int`
-   like its siblings so a config-file value works too.
-   (`config/model.py:Config.websearch` initial dict at `:188` mirrors
-   the keys — add it there as well.)
-3. `websearch/http.py`: `RequestsHttp.__init__` gains
-   `max_response_bytes=2_000_000` (kwarg, same style as `timeout_s`);
-   the check at `:149` and its error message use `self._max_response_bytes`.
-   The module constant may remain as the constructor default.
-4. `service.py:websearch_services`:
-   `RequestsHttp(timeout_s=settings["timeout_s"], max_response_bytes=settings["max_response_bytes"])`.
-5. Tests (public behavior): defaults — unset env ⇒ 2_000_000 in
-   `Config.websearch`; `test_config.py` env-override case
-   (`WS_MAX_RESPONSE_BYTES` parses int, malformed raises `ConfigError`);
-   transport — injected fake `requests` response over the cap raises
-   `HttpTransportError` at the default and passes at a raised cap
-   (extend the existing `RequestsHttp` test doubles in
-   `test_service_websearch.py`; do not poke the constant itself).
-6. Note (no action): the materialized-config dict is the only path —
-   `websearch_stage.py` and `fetch.py` consume `fetch_max_chars`, not
-   the byte cap, and are unaffected.
+* `websearch/http.py`: `_MAX_RESPONSE_BYTES` is now
+  `env_value("WS_MAX_RESPONSE_BYTES", int, 2_000_000)` (import-time,
+  leaf `config/env.py` helper; malformed values fail loudly with
+  `ConfigError`). `RequestsHttp.request` enforcement unchanged.
+* Tests (`test_websearch.py`): subprocess probe driving the real
+  `RequestsHttp` against a stub `requests` module — default cap
+  rejects oversized bodies, raised cap accepts, lowered cap rejects,
+  malformed env fails at import. Public behavior only; the global
+  itself is never asserted on.
 
 ---
 
@@ -611,8 +585,9 @@ Task:
       non-primary symbols previously returned `unknown`.
     Identity-shaped checks stay explicit: `classify_cpp`, gate
     bracket-include handling, stats-key *values*, `LANGUAGE_TAGS`.
-2. Index `dcpl` via CLI; read run stats (flag-source/degradation) —
-   first valid measurement of missing-header impact. Then `fast_tree`
-   under Part A.
+2. ~~Index `dcpl` via CLI; read run stats — first valid measurement of
+   missing-header impact. Then `fast_tree` under Part A.~~ **Done**
+   (see Status; the evidence narrowed Part B — env folder optional, no
+   indexer change required for these two repos).
 3. Part B phase 1 → review → commit; phases 2–3 each gated on real-run
    evidence that phase 1 was insufficient.

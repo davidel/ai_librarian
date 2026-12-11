@@ -14,6 +14,8 @@ identify by credential instead and should not use it.
 """
 import random
 
+from ai_librarian.config.env import env_value
+
 __all__ = [
     "HttpTransportError",
     "HttpTransport",
@@ -23,7 +25,11 @@ __all__ = [
     "BROWSER_USER_AGENTS",
 ]
 
-_MAX_RESPONSE_BYTES = 2_000_000
+# Hard cap on one response body; env-overridable for deployments
+# whose upstreams need more (same import-time pattern as the WS_*
+# knobs in config/defaults.py). Env only — deliberately no config
+# key or constructor knob for this safety bound.
+_MAX_RESPONSE_BYTES = env_value("WS_MAX_RESPONSE_BYTES", int, 2_000_000)
 
 # Browser-ish headers with a randomized modern User-Agent.
 #

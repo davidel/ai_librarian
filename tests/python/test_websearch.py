@@ -2,7 +2,10 @@
 fetch extraction and redirect re-validation — all network-free."""
 
 import io
+import json
+import os
 import shutil
+import subprocess
 import sys
 import types
 
@@ -710,3 +713,75 @@ def test_keyed_backends_do_not_send_browser_fingerprint():
       assert headers["Authorization"].startswith("Bearer ")
     else:
       assert headers["X-Subscription-Token"] == "b"
+
+
+def _run_response_cap_probe(body_size, env_value):
+  """Drive the real RequestsHttp in a subprocess (the cap is fixed at
+  import time, so an in-process reload would poke module internals).
+
+  The probe stubs the `requests` module before import, so the body
+  size is exact and no network is touched. Returns (returncode,
+  parsed-json-or-None, stderr).
+  """
+  probe = ("import json, sys, types\n"
+           "fake = types.ModuleType('requests')\n"
+           "class _RequestException(Exception):\n"
+           "  pass\n"
+           "class _Resp:\n"
+           "  def __init__(self, body):\n"
+           "    self.status_code = 200\n"
+           "    self.headers = {'Content-Type': 'text/plain'}\n"
+           "    self.content = body\n"
+           "def _request(method, url, **kwargs):\n"
+           "  return _Resp(b'x' * int(url.rsplit('/', 1)[-1]))\n"
+           "fake.request = _request\n"
+           "fake.RequestException = _RequestException\n"
+           "sys.modules['requests'] = fake\n"
+           "from ai_librarian.websearch.http import HttpTransportError, RequestsHttp\n"
+           "http = RequestsHttp(timeout_s=1.0)\n"
+           "try:\n"
+           "  resp = http.request('GET', 'https://example.com/' + sys.argv[1])\n"
+           "  print(json.dumps({'outcome': 'ok', 'len': len(resp.content)}))\n"
+           "except HttpTransportError as exc:\n"
+           "  print(json.dumps({'outcome': 'error', 'detail': str(exc)}))\n")
+  env = dict(os.environ)
+  env.pop("WS_MAX_RESPONSE_BYTES", None)
+  if env_value is not None:
+    env["WS_MAX_RESPONSE_BYTES"] = env_value
+  proc = subprocess.run(
+      [sys.executable, "-c", probe, str(body_size)],
+      capture_output=True,
+      text=True,
+      env=env,
+      timeout=60)
+  parsed = None
+  if proc.returncode == 0 and proc.stdout.strip():
+    parsed = json.loads(proc.stdout.strip().splitlines()[-1])
+  return proc.returncode, parsed, proc.stderr
+
+
+def test_response_size_cap_env_overridable():
+  """WS_MAX_RESPONSE_BYTES is env-only: no config key, no constructor
+  knob. Default cap rejects oversized bodies; a raised cap accepts
+  them; a lowered cap rejects smaller ones; malformed values fail
+  loudly at import (env_value's contract)."""
+  # Default (2_000_000): a small body passes, an oversized one fails.
+  rc, out, _err = _run_response_cap_probe(100, None)
+  assert (rc, out) == (0, {"outcome": "ok", "len": 100})
+  rc, out, _err = _run_response_cap_probe(3_000_000, None)
+  assert rc == 0
+  assert out["outcome"] == "error"
+  assert "exceeds 2000000 bytes" in out["detail"]
+  # Raised cap: the same oversized body now passes.
+  rc, out, _err = _run_response_cap_probe(3_000_000, "5000000")
+  assert (rc, out) == (0, {"outcome": "ok", "len": 3_000_000})
+  # Lowered cap: a body under the old default now fails.
+  rc, out, _err = _run_response_cap_probe(2000, "1000")
+  assert rc == 0
+  assert out["outcome"] == "error"
+  assert "exceeds 1000 bytes" in out["detail"]
+  # Malformed value: import-time ConfigError, nonzero exit.
+  rc, out, err = _run_response_cap_probe(100, "lots")
+  assert rc != 0
+  assert out is None
+  assert "WS_MAX_RESPONSE_BYTES" in err
