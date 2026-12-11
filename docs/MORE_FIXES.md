@@ -13,12 +13,21 @@ before the first real run: the CMake reader captured
 `FetchContent_Declare` names but never their `GIT_REPOSITORY` URLs,
 so `auto` could propose only nameless providers and a git download
 of e.g. `dcpl` was impossible; the reader now records
-`declared_repositories` (name → stated URL) and discovery proposes
-git with that exact URL (uncommitted — this change). Real-world
-validation (fresh store, `install_policy: auto`, `fast_tree` over
-its GitHub URL, program downloads `dcpl` itself) runs after this
-commit lands. Phases 2 (B.4.2 header-env) and 3 (stage-3 oracle +
-build methods) remain evidence-gated.
+also records `declared_repositories` (name → stated URL) and discovery proposes
+git with that exact URL (`658aafd`). Real-world validation
+completed live (fresh store, `install_policy: auto`, `fast_tree`
+over its GitHub URL): the program cloned `dcpl` into the env
+folder from the address read out of `fast_tree`'s CMake and
+indexed both packages in one `auto-index` run — after two
+boundary fixes the live run forced (`e2b9946`: exported verdict
+keys are language-tagged, `lanes.py` owns the conversion, adapters
+own root extraction; `da3d74d`: discovery re-resolves
+unresolvable roots post-acquisition and queues hits; wheel
+staging no longer leaks empty package roots). Remaining fidelity
+gap is Phase 2's by design: `fast_tree` still parses with
+heuristic flags (pybind11/Eigen absent → CMake configure fails).
+Phases 2 (B.4.2 header-env) and 3 (stage-3 oracle + build
+methods) remain evidence-gated.
 
 Goal: make mixed-language packages (e.g. a Python package whose native
 extension is C++, like `fast_tree`) index **all** of their languages, and
