@@ -25,12 +25,20 @@ never re-derive it with ad-hoc splits.
 Public surface:
   verdict_key          — exported (language-tagged) key for a raw import
   split_verdict_key    — inverse: (language, bare raw import)
+  verdict_root         — (language, provider root) for an exported key
   lane_root            — language-tagged lane key for a raw import
   lane_language        — inverse of lane_root
   lane_for_root        — lane for one unresolvable root
   websearch_policy     — resolved policy for the run
 """
 
+# Importing the adapter modules performs their `register_adapter`
+# side effect; `verdict_root` dispatches through the registry and
+# stays empty without this (same pattern as pipeline.py).
+from ai_librarian.parsing import (
+    cpp_adapter,  # noqa: F401
+    python_adapter,  # noqa: F401
+)
 from ai_librarian.parsing.base import adapter_for_language
 
 
@@ -56,6 +64,25 @@ def split_verdict_key(key):
   if not sep:
     return "", key or ""
   return language, raw
+
+
+def verdict_root(key):
+  """(language, root) for one exported verdict key.
+
+  Root extraction is language grammar, so it dispatches through the
+  language adapter's ``import_roots``; the first candidate is the
+  anchoring package name (``cpp:dcpl/threadpool.h`` -> ``dcpl``,
+  ``cpp:<fmt/format.h>`` -> ``fmt``, ``python:requests.api`` ->
+  ``requests``). Unknown language or no candidates degrade to an
+  empty root — generic consumers skip the verdict rather than
+  guessing a name.
+  """
+  language, bare_raw = split_verdict_key(key)
+  adapter_cls = adapter_for_language(language)
+  if adapter_cls is None:
+    return language, ""
+  candidates = adapter_cls.import_roots(bare_raw)
+  return language, candidates[0] if candidates else ""
 
 
 def lane_root(raw_import, language):

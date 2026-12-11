@@ -143,7 +143,8 @@ class EnvInstaller:
       return existing
     if method == "git":
       if not url or not _url_allowed(url):
-        _LOG.warning("Environment installer: rejecting git provider %r (bad URL)", provider)
+        _LOG.warning("Environment installer: rejecting git provider %r (bad URL)",
+                     provider)
         return None
       entry = self._install_git(name, url)
     elif method == "deb":
@@ -223,8 +224,8 @@ class EnvInstaller:
       text = line.strip()
       if ":" in text:
         text = text.split(":", 1)[1].strip()
-      if (not text or text.startswith("|") or text.startswith("<") or
-          " " in text or "\t" in text):
+      if (not text or text.startswith("|") or text.startswith("<") or " " in text or
+          "\t" in text):
         continue
       if is_valid_provider_name(text) and text not in closure:
         closure.append(text)
@@ -271,7 +272,8 @@ class EnvInstaller:
       return None
     dest = os.path.join(self.src_dir, name)
     staging = os.path.join(self._root, "wheels")
-    os.makedirs(dest, exist_ok=True)
+    # `dest` is created only at extraction time (below): a failed
+    # download must never leave an empty package root in the ladder.
     os.makedirs(staging, exist_ok=True)
     pip = self._tool("pip3") or self._tool("pip") or "pip3"
     # --no-deps: the env records exactly the provider named, never a
@@ -288,6 +290,7 @@ class EnvInstaller:
       return None
     wheel_path = os.path.join(staging, wheels[0])
     try:
+      os.makedirs(dest, exist_ok=True)
       with zipfile.ZipFile(wheel_path) as archive:
         archive.extractall(dest)
     except (OSError, zipfile.BadZipFile) as error:
@@ -325,7 +328,8 @@ class EnvInstaller:
       _LOG.warning("Environment installer: rpm2cpio %s raised %s", rpm_path, error)
       return False
     if proc.returncode != 0:
-      _LOG.warning("Environment installer: rpm2cpio %s exited %s", rpm_path, proc.returncode)
+      _LOG.warning("Environment installer: rpm2cpio %s exited %s", rpm_path,
+                   proc.returncode)
       return False
     return True
 
@@ -340,7 +344,8 @@ class EnvInstaller:
     try:
       return self._runner(argv, cwd=cwd)
     except Exception as error:  # runner bugs degrade, never abort
-      _LOG.warning("Environment installer: %s raised %s", argv[0] if argv else "?", error)
+      _LOG.warning("Environment installer: %s raised %s", argv[0] if argv else "?",
+                   error)
       return 127, "", str(error)
 
   def _run(self, argv, cwd=None):

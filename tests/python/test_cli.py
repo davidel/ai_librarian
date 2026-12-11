@@ -417,6 +417,43 @@ def test_auto_index_recurses_into_dependency(tmp_path, monkeypatch):
   store.close()
 
 
+def test_auto_index_discovers_provider_from_env_root_only(tmp_path, monkeypatch):
+  """``app`` imports ``mylib``, which lives only under an env root.
+
+  The provider is reachable solely through ``--env-root`` (never in
+  ``source_lookup_paths``): auto-index must still discover it via
+  the effective lookup ladder, index it, and complete ``app`` —
+  including deriving its package identity for verdict readback.
+  """
+  roots = tmp_path / "roots"
+  env_root = tmp_path / "env"
+  _make_lib(str(env_root / "src"), "mylib")
+  _write(str(roots), "app/mod_a.py",
+         "import mylib\n\n\ndef use(x):\n    return mylib.helper(x)\n")
+  _write(str(roots), "app/mod_b.py", "import app.mod_a\n")
+  transport = FakeLLM(model="m1")
+  transport.queue("m1", json.dumps(dict(_INSTALL_SPEC)))  # app
+  transport.queue("m1", json.dumps(dict(_INSTALL_SPEC)))  # mylib
+  for _ in range(32):
+    transport.queue("m1", json.dumps(dict(_SUMMARY)))
+  db = str(tmp_path / "index.db")
+  _patch_cli(monkeypatch, transport, db, source_roots=[str(roots)])
+  code = main([
+      "--log_level",
+      "error",
+      "auto-index",
+      os.path.join(str(roots), "app"),
+      "--env-root",
+      str(env_root),
+  ])
+  assert code == 0
+  store = _open_db(db)
+  assert store.get("symbol", "::mod_a.use") is not None
+  assert store.get("symbol", "::mod_a.helper") is not None
+  assert store.get("package", "local:mylib") is not None
+  store.close()
+
+
 def test_auto_index_cap_stops_discovery_but_completes_retry(tmp_path, monkeypatch):
   roots = _two_libs_tree(tmp_path)
   db = str(tmp_path / "index.db")

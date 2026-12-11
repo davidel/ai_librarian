@@ -23,16 +23,7 @@ import subprocess
 
 from ai_librarian.indexer.env_install import is_valid_provider_name
 from ai_librarian.indexer.import_gate import IMPORT_EXTERNAL_UNRESOLVABLE
-from ai_librarian.indexer.lanes import split_verdict_key
-
-# Importing the adapter modules performs their `register_adapter`
-# side effect; root extraction below dispatches through the registry
-# and stays empty without this (same pattern as pipeline.py).
-from ai_librarian.parsing import (
-    cpp_adapter,  # noqa: F401
-    python_adapter,  # noqa: F401
-)
-from ai_librarian.parsing.base import adapter_for_language
+from ai_librarian.indexer.lanes import verdict_root
 
 _LOG = logging.getLogger(__name__)
 
@@ -186,15 +177,9 @@ def acquire_unresolvable(verdicts,
     verdict = (verdicts.get(raw) or (None,))[0]
     if verdict != IMPORT_EXTERNAL_UNRESOLVABLE:
       continue
-    # Exported keys carry their language tag; root extraction is
-    # language grammar, so it dispatches through the adapter — the
-    # first candidate root is the anchoring package name.
-    language, bare_raw = split_verdict_key(raw)
-    adapter_cls = adapter_for_language(language)
-    if adapter_cls is None:
-      continue
-    candidates = adapter_cls.import_roots(bare_raw)
-    root = candidates[0] if candidates else ""
+    # Exported keys carry their language tag; lanes owns the
+    # tag-strip + adapter root extraction.
+    _language, root = verdict_root(raw)
     if not root or root in seen_roots:
       continue
     seen_roots.add(root)

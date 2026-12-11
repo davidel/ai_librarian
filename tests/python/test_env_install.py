@@ -18,7 +18,11 @@ from ai_librarian.indexer.env_discovery import (
     propose,
 )
 from ai_librarian.indexer.env_install import EnvInstaller
-from ai_librarian.indexer.lanes import split_verdict_key, verdict_key
+from ai_librarian.indexer.lanes import (
+    split_verdict_key,
+    verdict_key,
+    verdict_root,
+)
 from ai_librarian.indexer.source_loader import load_source
 from ai_librarian.storage.sqlite_store import SQLiteIndexStore
 
@@ -237,6 +241,15 @@ def test_wheel_install_unzips_into_src(tmp_path):
   assert download[0][download[0].index("--dest") + 1].endswith("wheels")
 
 
+def test_wheel_failed_download_leaves_no_staging_dir(tmp_path):
+  installer, _runner, root = _installer(tmp_path, fail=("pip3",))
+  entry = installer.ensure({"method": "wheel", "name": "demo"})
+  assert entry is None
+  # No empty package root may leak into the src ladder: discovery
+  # would otherwise try to index the staging directory as a package.
+  assert not os.path.exists(os.path.join(root, "src", "demo"))
+
+
 def test_rpm_install_extracts_into_rpm_root(tmp_path):
   installer, runner, root = _installer(tmp_path)
   entry = installer.ensure({"method": "rpm", "name": "libfmt-devel"})
@@ -355,6 +368,20 @@ def test_verdict_key_round_trip():
   assert split_verdict_key("python:requests.api") == ("python", "requests.api")
   assert split_verdict_key("untagged") == ("", "untagged")
   assert split_verdict_key("") == ("", "")
+
+
+def test_verdict_root_extraction():
+  # Root extraction is adapter-owned grammar reached through the
+  # exported key: C++ local/bracket/quoted spellings, Python dotted.
+  assert verdict_root("cpp:dcpl/threadpool.h") == ("cpp", "dcpl")
+  assert verdict_root('cpp:"dcpl/thread.h"') == ("cpp", "dcpl")
+  assert verdict_root("cpp:<fmt/format.h>") == ("cpp", "fmt")
+  assert verdict_root("cpp:<Eigen/Dense>") == ("cpp", "Eigen")
+  assert verdict_root("python:requests.api") == ("python", "requests")
+  assert verdict_root("python:fast_tree_pylib") == ("python", "fast_tree_pylib")
+  # No anchor (single-segment bracket) or unknown language: no root.
+  assert verdict_root("cpp:<vector>") == ("cpp", "")
+  assert verdict_root("untagged") == ("", "")
 
 
 def test_declared_names_reads_manifest_facts():

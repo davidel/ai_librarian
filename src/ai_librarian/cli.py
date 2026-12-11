@@ -60,9 +60,12 @@ from ai_librarian.config.defaults import QUERY_SEARCH_LIMIT
 from ai_librarian.config.loader import load_config
 from ai_librarian.config.overrides import overrides_from_specs
 from ai_librarian.indexer.errors import MissingDependenciesError
-from ai_librarian.indexer.import_gate import IMPORT_EXTERNAL
+from ai_librarian.indexer.import_gate import (
+    IMPORT_EXTERNAL,
+    IMPORT_EXTERNAL_UNRESOLVABLE,
+)
 from ai_librarian.indexer.install_spec import generate_install_spec
-from ai_librarian.indexer.lanes import split_verdict_key
+from ai_librarian.indexer.lanes import verdict_root
 from ai_librarian.indexer.pipeline import IndexPipeline
 from ai_librarian.indexer.source_loader import (
     SourceLoadError,
@@ -320,7 +323,7 @@ def _package_id_for(target, config):
   if parse_remote_target(target) is not None:
     remote = parse_remote_target(target)
     return f"{remote['kind']}:{remote['identity_path']}"
-  for root in config.source_lookup_paths:
+  for root in _effective_lookup_paths(config):
     root_real = os.path.realpath(os.path.expanduser(root))
     target_real = os.path.realpath(os.path.expanduser(target))
     candidate = os.path.relpath(target_real, root_real)
@@ -336,20 +339,32 @@ def _discover_externals(config, store, package_id):
   import string) alongside its package record; the CLI reads them
   back and maps EXTERNAL names to indexable targets in the source
   roots. Unresolvable names are reported, not guessed.
+
+  Verdicts are a snapshot from index time, so
+  EXTERNAL_UNRESOLVABLE roots are re-resolved against the *current*
+  ladder as well: a provider may have landed since (env acquisition
+  cloning into the environment folder is the motivating case). Only
+  roots that resolve now are queued; still-absent unresolvable roots
+  stay silent here (the gate lane already reported them at index
+  time), while missing EXTERNAL roots keep today's log line.
   """
   verdicts = store.get("symbol", f"pkg:{package_id}:imports") or {}
   candidates = []
   for raw, verdict in sorted(verdicts.items()):
     # Stored verdicts are [verdict, target] lists; the first element
     # is the classification, the second the unresolved target.
-    if verdict[0] != IMPORT_EXTERNAL:
+    if verdict[0] not in (IMPORT_EXTERNAL, IMPORT_EXTERNAL_UNRESOLVABLE):
       continue
-    # Exported verdict keys carry their language tag
-    # (``python:mylib``); the dependency name is the bare spelling.
-    _language, name = split_verdict_key(raw)
+    # Exported verdict keys carry their language tag; the provider
+    # name is the adapter-computed root token (``cpp:dcpl/x.h`` ->
+    # ``dcpl``) — lanes owns the conversion.
+    _language, name = verdict_root(raw)
+    if not name:
+      continue
     target = _resolve_cli_target(name, config)
     if target is None:
-      _LOG.info("No source root contains %r; skipped", name)
+      if verdict[0] == IMPORT_EXTERNAL:
+        _LOG.info("No source root contains %r; skipped", name)
       continue
     candidates.append((name, target))
   return candidates
