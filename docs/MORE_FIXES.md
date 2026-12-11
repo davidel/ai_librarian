@@ -1,0 +1,591 @@
+# MORE_FIXES — Multi-language packages, then environment installs
+
+Status: PLAN — awaiting operator approval. Nothing in this document is
+implemented yet.
+
+Goal: make mixed-language packages (e.g. a Python package whose native
+extension is C++, like `fast_tree`) index **all** of their languages, and
+later let missing dependencies be installed into a user-chosen
+"environment folder" instead of the system, so libclang and the gate can
+see their real headers/sources.
+
+Conventions inherited from the project:
+
+* Google Python style, 2-space indent, yapf (`.style.yapf`), Ruff-clean.
+  No silencer comments without asking.
+* **No typing annotations and no dataclasses** in this codebase (enforced
+  by `tests/python/test_module_hygiene.py`): record types are hand-written
+  `_Record` subclasses; namedtuples only at process boundaries
+  (`parsing/proto.py`). This plan follows that rule.
+* Tests exercise public behavior only — never `_`-prefixed internals.
+* Diff is shown hunk-by-hunk with rationale before any commit; never
+  amend/squash; no `Co-Authored-By:`.
+
+---
+
+## Part A — Multi-language packages (priority 1)
+
+### A.0 Current state (verified)
+
+* `PackageRecord.language` is a single scalar string
+  (`src/ai_librarian/models.py`, `PackageRecord`; validated by
+  `validate_language`). Symbols already carry their **own** `language`
+  (`SymbolMetadata.language`), which is what search filters on
+  (`sqlite_store.py` `symbols.language` column).
+* `indexer/source_loader.py:_detect_language(package_root, manifests)`
+  returns exactly one language: decisive manifest first (via
+  `_MANIFEST_KINDS_BY_LANGUAGE`, built from each adapter's
+  `MANIFEST_KINDS` — Python `pyproject`/`setup_py` before Cpp
+  `cmake`/`conanfile`/`vcpkg`), else extension-census winner.
+* `_derive_package_facts(package_root, manifests, language)` branches on
+  that single language to compute `import_roots`, `cmake_targets`,
+  `script_names`.
+* Consumers of `package.language`:
+  * `indexer/parse_stage.py`: `_session_parse` early-returns unless
+    `package.language == "cpp"`; the hard-fail guard is
+    `package.language == "cpp" and clang_session is None`.
+  * `indexer/gate_stage.py`: `adapter_for_language(package.language)` and
+    its `IMPORT_GROUPS` drive classification; `lane_root(raw,
+    package.language)` keys websearch lanes.
+  * `indexer/summarize.py`: `_web_context_for` filters lanes by
+    `lane_language(root) != package.language`; `_build_member_metadata`
+    stamps every symbol with `language=package.language`.
+* Per-file parsing is **already** extension-based
+  (`parsing/base.py:get_adapter(rel)`), so mixed trees already parse
+  file-by-file; only the package-level decisions above are single-lane.
+* `ExtractedSymbol` carries **no** language field; per-file language is
+  re-derived from the extension downstream (`indexer/graph.py`).
+* SQLite: `packages.language TEXT NOT NULL`; `upsert_package` writes the
+  column plus a `kv_package` JSON blob (`extra`). No schema migration
+  mechanism exists beyond the `meta` key/value singleton.
+* Existing test `test_python_manifest_outranks_cmake_presence`
+  (`tests/python/test_source_loader.py:541`) pins the current
+  Python-beats-CMake ranking — semantics change deliberately here.
+
+### A.1 Detection: `_detect_languages()` returns all languages
+
+In `indexer/source_loader.py`:
+
+1. Rename/extend `_detect_language` → `_detect_languages` returning a
+   **tuple of canonical tags in registration order** (PythonAdapter
+   first, then CppAdapter — same iteration order as
+   `_MANIFEST_KINDS_BY_LANGUAGE` today):
+   * **Manifest rule:** every language whose `MANIFEST_KINDS` intersect
+     the scanned manifest kinds is included. (`fast_tree`: pyproject +
+     setup_py + cmake → `("python", "cpp")`.)
+   * **Census rule (only when no manifest matched any language):**
+     every language whose extension census is **non-zero**. Today the
+     census takes the max; instead return all languages with count > 0.
+     Rationale: per-file parsing is extension-dispatched anyway, so a
+     stray `.py` in a C++ tree or `.cc` in a Python tree is already
+     being parsed — detection should describe reality, not crown a
+     winner. (Noise guard: census already walks the same ignored dirs
+     as the rest of the loader.)
+   * If nothing matched: same `SourceLoadError` as today.
+2. Keep a thin `_detect_language`-compatible shim only if call sites
+   need it during the transition; final state: no single-language
+   helper remains (Ruff will flag dead code anyway).
+3. Update both call sites in `source_loader.py` (local + remote load
+   paths) to pass the tuple through.
+
+### A.2 Model: `PackageRecord.languages` (primary kept for compat)
+
+In `models.py`:
+
+1. Add field `languages`: tuple of canonical tags, validated element-wise
+   with `validate_language`, non-empty, no duplicates; add `"languages"`
+   to `_TUPLE_LISTS` so `_Record` serialization round-trips it
+   (same mechanism as `import_roots`/`cmake_targets`).
+2. Keep `language` as the **primary** tag = `languages[0]`, same
+   validation as today. `language` remains the value written to the
+   `packages.language` column (see A.6), so existing stores and readers
+   keep working untouched; `languages` rides in the KV blob (`extra`)
+   and in `to_dict`/`from_dict`.
+3. Constructor stays backward-compatible for existing callers/tests:
+   accept `languages=None` → defaults to `(language,)`; when both are
+   given, require `languages[0] == language` (raise `ValueError`
+   otherwise). `_check_language` gains the tuple check.
+4. `_replace_install_spec` (`cli.py`) rebuilds records via
+   `type(package)(**{**vars(package), ...})` — verify the new field
+   flows through `vars()` automatically; add coverage in
+   `test_package_record_validations` / `test_wire_models_survive_pickle_roundtrip`.
+
+### A.3 Facts derivation is per-language, merged
+
+`_derive_package_facts(package_root, manifests, language)` →
+`_derive_package_facts(package_root, manifests, languages)`:
+
+* `import_roots`: merge the Python derivation **iff** `"python" in
+  languages` (today's code path unchanged otherwise).
+* `cmake_targets` / `cmake_origin`: merge **iff** `"cpp" in languages`
+  (today's CMake scan unchanged).
+* `script_names`: merged from all manifests regardless of language
+  (today's behavior; scripts are language-agnostic metadata).
+* `<x>_origin` fields only claimed when their language participates.
+
+### A.4 Parse stage: clang session when C++ participates
+
+In `indexer/parse_stage.py`:
+
+* `_session_parse`: run the whole-package libclang session when
+  `"cpp" in package.languages` (instead of `package.language == "cpp"`).
+  Non-C++ files in the tree keep going through the per-file
+  extension-dispatched loop as today.
+* Hard-fail guard: if `"cpp" in package.languages` and no clang session
+  is available, raise (same message/behavior as today) — a package that
+  declares C++ and cannot get libclang must not silently degrade to
+  structural parsing. Python-only packages are unaffected.
+* Compile-DB flag resolution already keys off the package root/files;
+  no change needed beyond the two guards above.
+
+### A.5 Gate stage: classify every participating language
+
+In `indexer/gate_stage.py` (and `indexer/import_gate.py` only if a seam
+requires it):
+
+* Iterate over `package.languages`; for each, use
+  `adapter_for_language(language)` and its `IMPORT_GROUPS`
+  (`("python",)` / `("cpp_local", "cpp_system")`) to classify that
+  language's imports. The verdict ladder
+  (`ImportGate.classify(raw_import, language)` — local → indexed →
+  known → external) is already language-parameterized; lanes are
+  already language-tagged (`indexer/lanes.py:lane_root`), and
+  `websearch_stage.py` already handles mixed lane keys.
+* Websearch lane keys: `lane_root(raw, language)` per origin language
+  (today: `package.language`).
+* The `package.language == "cpp"` special cases in the gate (system-dir
+  handling) become `"cpp" in package.languages` checks scoped to the
+  C++ import groups.
+
+### A.6 Summarize: per-symbol language from its file's adapter
+
+In `indexer/summarize.py`:
+
+* `_build_member_metadata`: `language=` comes from the symbol's own
+  file — `get_adapter(symbol.relative_path)` → its `LANGUAGE_NAME` —
+  falling back to `package.language` when the extension is unregistered
+  (should not happen for parsed files, but keeps the record valid).
+* `_web_context_for`: lane filter compares `lane_language(root)` against
+  per-symbol/per-file language instead of the package scalar, so a C++
+  symbol in a mixed package still receives its `cpp:` websearch digests
+  and a Python symbol does not.
+* `SymbolMetadata.language` validation unchanged (still one canonical
+  tag per symbol — correct by construction once stamped per-file).
+
+Note: `ExtractedSymbol` deliberately does **not** gain a language field;
+extension dispatch already answers "which language is this file" at every
+stage that needs it, and re-deriving avoids a second source of truth
+across the parse-child wire (`parsing/proto.py` stays untouched).
+
+### A.7 Persistence: no migration needed
+
+* `packages.language` column keeps storing the primary tag (A.2);
+  existing rows read back with `languages == (language,)`.
+* `languages` persists inside the `kv_package` blob (`extra`) via
+  `_Record.to_dict`; `get_package` reconstructs it. Older blobs without
+  the key default to `(language,)` on load.
+* `symbols.language` is already per-symbol — search/SQL filters need no
+  change. `upsert_package`/`delete_package` otherwise untouched.
+
+### A.8 Tests (public behavior only, no `_` poking)
+
+New/updated in `tests/python/test_source_loader.py`:
+
+* Mixed tree (pyproject + setup.py + CMakeLists.txt + `.py` + `.cc`
+  files) loads as `languages == ("python", "cpp")`,
+  `language == "python"`, `cmake_targets` and `import_roots` both
+  populated. (Replaces the ranking pin in
+  `test_python_manifest_outranks_cmake_presence` — update that test's
+  expectation and docstring to the new multi-language contract.)
+* Manifest-less mixed tree (only sources): census returns both
+  languages present.
+* Single-language trees unchanged (Python-only → `("python",)`;
+  CMake-only → `("cpp",)`).
+* Unknown tree still raises `SourceLoadError`.
+
+`tests/python/test_models.py`:
+
+* `PackageRecord` with `languages=("python", "cpp")` validates and
+  round-trips through `to_dict`/`from_dict` and pickle; mismatched
+  `language` vs `languages[0]` raises; duplicate/empty/unknown tags
+  raise; legacy dict without `languages` loads as `(language,)`.
+* `_replace_install_spec` preserves `languages`.
+
+`tests/python/test_storage_sqlite.py`:
+
+* Package round-trip preserves `languages`; legacy row (primary only)
+  reads back as a 1-tuple.
+
+`tests/python/test_indexer_pipeline.py` (or the stage test module):
+
+* Mixed package: gate classifies both the Python imports and the C++
+  `cpp_local`/`cpp_system` includes (verdict map contains both
+  language-tagged keys); an unresolvable C++-only include lands in a
+  `cpp:` websearch lane while Python imports resolve normally.
+* Mixed package with clang session available: C++ files go through the
+  session path (libclang-accurate symbols present with
+  `language == "cpp"` on the persisted `SymbolMetadata`), Python files
+  persist with `language == "python"`; a targeted search filtered by
+  `--lang cpp` returns only the C++ symbols.
+* Mixed package with C++ present but clang unavailable: hard failure
+  (existing guard semantics), Python-only package unaffected.
+
+Regression: full suite green; the previously-failing census/ranking
+expectations updated as above. Run yapf + Ruff on every touched file.
+
+### A.9 Out of scope for Part A
+
+* No change to adapters, wire protocol (`parsing/proto.py`), query
+  engine, MCP server, or search CLI (`--lang` already takes one tag and
+  that's correct per-symbol).
+* No language *override* CLI/config knob (detection becomes honest
+  instead of overridable). Revisit only if a real tree misdetects.
+
+---
+
+## Part B — Environment folder for missing dependencies (priority 2)
+
+### B.0 Design rules (non-negotiable)
+
+* **`.chatty/scratch/...` is a local-only convention and must never
+  appear in shipped config/defaults/code.** The env root is a *user*
+  setting (config file or CLI flag) defaulting to **disabled**. Nothing
+  in the repo may hardcode scratch paths.
+* Out of the box: `install_policy` defaults to `never` — zero behavior
+  change for existing users (today's websearch lane / fail-fast semantics
+  preserved).
+* **Identification and installation are separate.** Discovery (B.5)
+  proposes a provider — repo URL, apt name, pip name — in three stages
+  of decreasing confidence (declared manifest deps → deterministic
+  index lookup → websearch+LLM naming oracle). A deterministic
+  installer *validates* the proposal (identifier syntax, exists in the
+  named index — `apt-cache show` / `dnf repoquery` / pip index / git
+  URL host allowlist reuse) and executes only its own templated
+  commands with `shell=False` and argv lists. The LLM's job ends at
+  naming `(method, name/url)` — it returns **no command text**, and no
+  shell text sourced from a web page or an LLM is ever executed. (The
+  "install into a given folder" flag is rendered by our templates, not
+  rewritten into an extracted command by the LLM.)
+* Prefer methods that execute **nothing upstream**: git clone,
+  `apt-get download` + `dpkg-deb -x`, `dnf download` + `rpm2cpio|cpio`
+  extract, `pip download`/wheel unzip. Build-based methods (vcpkg,
+  conan, CMake install) are explicit opt-ins, phase 2.
+* Failure contract matches the codebase: any env problem warns and
+  degrades to today's behavior; it never hard-fails a run (except
+  existing fail-fast policies, which stay unchanged).
+* Budgets still apply: env discovery counts against the same
+  auto-index/search caps; nothing installs unboundedly.
+
+### B.1 Config surface (pattern: `config/defaults.py` → `config/materialize.py` → `Config`)
+
+New section, all keys optional with safe defaults:
+
+```yaml
+environment:
+  root: ""            # user-chosen directory; "" = disabled
+  install_policy: never   # never | manual | auto
+```
+
+* `defaults.py`: `DEFAULTS["environment"] = {"root": "", "install_policy": "never"}`.
+* `materialize.py`: new `_materialize_environment(raw, environ)` following
+  the `_materialize_websearch` pattern (validate policy enum; root
+  resolved to an absolute path when set; relative roots resolved
+  against CWD — document in config docs, not code comments).
+* `model.py`: `Config.environment_root` (str, `""` when disabled) and
+  `Config.environment_policy`.
+* CLI: `--env-root PATH` / `--env-policy {never,manual,auto}` flags on
+  `index`/`auto-index` overriding config for that run (same override
+  style as existing flags). Redaction: root path is not a secret; no
+  change to `redacted_dict` needed beyond including the section.
+* Tests in `test_config.py`: defaults, override, invalid policy raises,
+  empty root = disabled. CLI fixture updates in `test_cli.py`.
+
+### B.2 Layout under the env root (operator-chosen, e.g. `~/.cache/ai-librarian-env`)
+
+```
+<root>/
+  src/<provider-name>/        # git clones / unpacked wheels & sdists (source-first)
+  apt-root/usr/include/...    # dpkg-deb -x extracts (headers only needed)
+  rpm-root/usr/include/...    # rpm2cpio extracts
+  vcpkg/installed/x64-linux/  # phase 2, opt-in
+  .env-manifest.json          # install records (see B.4)
+```
+
+* `src/` is added to the effective `source_lookup_paths` for the run
+  (in-memory composition in `cli.py` where `_discover_externals` already
+  reads lookup roots) — **not** written back to any config file.
+* `apt-root`/`rpm-root` trees: contrib `usr/include`, `usr/lib/<triple>`
+  etc. exactly as extracted by `dpkg-deb`/`cpio` — no rewriting.
+
+### B.3 Installer (`indexer/env_install.py`, new module — plan sketch, no annotations/dataclasses)
+
+Public surface (hand-written classes, no dataclasses):
+
+* `EnvInstaller(root, policy)` with `ensure(provider) -> EnvEntry|None`:
+  checks `.env-manifest.json` first (skip what's present), else installs
+  via the method-specific templated command, records the entry
+  (provider name, method, resolved version/at-source-ref, paths,
+  timestamp, command argv used) and returns it. Any failure logs a
+  warning and returns `None` (degrade).
+* Methods — the closed enum shared with discovery (B.5 stage 3's
+  schema): `git | deb | rpm | wheel` (phase 1), plus build-based
+  methods (phase 2, below). Discovery names the method + package/url;
+  the installer renders the argv. Templates (phase 1, all
+  download+extract — no upstream code executes):
+  * `git`: `git clone --depth 1 <url> <root>/src/<name>` — URL must pass
+    the existing clone-host allowlist logic from `source_loader`.
+  * `deb`: resolve name via `apt-cache show` (must exist), then
+    `apt-get download <pkg> <deps...>` in a staging subdir under the
+    env root and `dpkg-deb -x` each `.deb` into `<root>/apt-root`.
+    Dependency closure via `apt-cache depends --recurse --no-recommends`
+    filtering to library packages; `-dev` packages carry the headers.
+  * `rpm`: `dnf download --resolve --downloaddir=<root>/rpm-pkgs <pkg>`
+    then `rpm2cpio <file> | cpio -idmv` in `<root>/rpm-root`.
+  * `wheel`: `pip download --no-deps -d <root>/wheels <pkg>` then unzip
+    into `<root>/src/<name>` (pure-Python wheels = readable source;
+    compiled extensions are ignored by the indexer anyway).
+* Build-based methods (phase 2, only with `install_policy: auto` **and**
+  a per-tool opt-in flag): `vcpkg install --x-install-root=<root>/vcpkg
+  <ports>`; `conan install` with `--output-folder`; CMake
+  `--install-prefix`. These execute upstream build scripts — never
+  default-on, regardless of which discovery stage named them.
+* Policies:
+  * `never`: installer never runs; env root still usable read-only if
+    the operator pre-populated it manually (dirs are just discovered).
+  * `manual`: installer runs only for providers the operator named via
+    CLI/config (explicit list), never from discovery proposals.
+  * `auto`: installer may run for a discovered provider (B.5 stages
+    1–3) after validation, subject to budgets
+    (`auto_index_max_packages`, package cap).
+
+### B.4 Consumption — how the env actually helps
+
+1. **Source env (main mechanism):** `env/src` joins the run's lookup
+   roots, so the existing machinery does the rest unchanged:
+   `resolve_external_source` finds the provider source,
+   `auto-index` (`_discover_externals` → `_index_one`) indexes it, and
+   later packages see it as INTERNAL via the indexed-name ladder
+   (`ImportGate` indexed rung). Summarize prompts then carry real API
+   summaries instead of websearch digests.
+2. **Header env for libclang (phase 1, C++ only):** when a C++ project
+   participates (Part A), header dirs under `apt-root`/`rpm-root`
+   (`usr/include`, `usr/include/<triple>`, `usr/lib/gcc/.../include` —
+   discovered by walking the extracted tree for `include/` dirs) are:
+   * appended to the heuristic wrapper argv in
+     `parsing/clang_plan.py:_wrapper_args` and the per-file parses in
+     `parsing/clang_ng_backend.py:parse_tu` (explicit `-isystem` flags —
+     env vars like `CPATH` do **not** reach libclang through the
+     spawned child reliably, so argv is the contract);
+   * threaded through `ParseRequest` (`parsing/proto.py`) as an extra
+     tuple field so the isolated child applies them identically;
+   * folded into the clang cache key via a new `flags_schema` value
+     (e.g. `"env1"` appended when env headers are active) so warm caches
+     from header-less degraded runs are not wrongly reused
+     (`parsing/clang_cache.py:_cache_key` already partitions on it);
+   * published to the gate as `system_include_dirs` additions, so
+     includes resolvable from the env classify KNOWN (no websearch
+     storm) — using the existing `_probed_system_include_dirs` seam in
+     `parse_stage.py`.
+3. **Python packages (classification/discovery only — stated plainly):**
+   our Python parsing is tree-sitter static analysis; nothing imports
+   target code and `sys.path`/`PYTHONPATH` are never consulted. Installing
+   a Python package therefore buys Part B.4.1 (source gets indexed) and
+   nothing else. Docs/config comments must not oversell `PYTHONPATH`.
+
+### B.5 Discovery: how a needed provider is found (three stages)
+
+**Trigger.** A root that survives the full gate ladder — local →
+file-relative → indexed → registry-known → system-include probe →
+`source_lookup_paths` probe — and ends up `IMPORT_EXTERNAL_UNRESOLVABLE`.
+Discovery never fires for KNOWN/INTERNAL roots. Execution point: the
+deferred-retry loop of `_run_auto_index` (`cli.py`), which already
+reads persisted per-package verdicts (`pkg:{id}:imports`) to find
+externals; env acquisition slots in as "provider acquisition" before
+the consumer package is retried.
+
+**Stage 1 — declared dependencies (highest confidence, no web).**
+Manifest readers already parse `declared_dependencies`
+(`source_loader.py:ManifestInfo`) deterministically — pyproject/
+setup.py (`install_requires`), CMake (`find_package`,
+`FetchContent_Declare`), conan `[requires]`, vcpkg — and
+`install_spec.py` already merges them into `InstallSpec`; the gate
+simply never consults them. Cross-check each UNRESOLVABLE root
+against the package's declared deps: `#include <dcpl/...>` ↔
+`FetchContent_Declare(dcpl GIT_REPOSITORY ...)`; `import foo` ↔ `foo`
+in `install_requires`. A match yields a trusted, operator-authored
+provider name plus usually the method (FetchContent URL → `git`;
+`find_package(Foo)` → deb/rpm/vcpkg name; pip spec → `wheel`). No
+search, no LLM.
+
+**Stage 2 — deterministic index lookup by root name.** No declaration
+matched (or none exists). Resolve the root name itself in the host's
+native index — existence checks only, no downloads yet:
+
+| Root shape | Lookup | Success → method |
+|---|---|---|
+| `boost/...`, `Eigen/...` | `apt-cache show libboost-*-dev` / `dnf repoquery` (rarely reached: registry-known roots verdict KNOWN first) | `deb`/`rpm` extract |
+| `import requests`, `import yaml` | pip index name resolution | `wheel` |
+| `fmt/...`, `spdlog/...` | curated header→package map (registry-adjacent table) | `git` |
+| anything | provider source already under a lookup root | no install — classification only |
+
+Validation: identifier syntax (`^[A-Za-z0-9][A-Za-z0-9._+-]*$`); index
+existence (`apt-cache show` / `dnf repoquery` / pip index / git host
+in the existing clone allowlist); resolved version recorded in
+`.env-manifest.json`.
+
+**Stage 3 — websearch + LLM naming oracle (`auto` policy only).**
+Only when stages 1–2 fail. The query asks how to install, but its
+results are consumed as *naming evidence*, never as instructions:
+
+* **Search:** `how to install {language} {pkg}?` (`{root} C++ library
+  github` is an acceptable variant template). Reuses the existing
+  provider chain, budgets, and TTL cache of the websearch stage.
+* **Fetch** the top 1–2 hits (`fetch_url`, char-capped like the
+  existing lane).
+* **LLM extraction with a closed schema** — mirroring
+  `INSTALL_SPEC_PROMPT` + `validate_api_summary` (`llm/prompts.py`,
+  `indexer/websearch_stage.py`): strict JSON
+  `{"method": "git|deb|rpm|wheel", "name": "...", "url": "..."}` with
+  a validator requiring a non-empty name/url and a method in the
+  enum. **There is no `cmd` field.** The prompt forbids commands,
+  flags, script URLs, and index-url overrides; invalid replies fail
+  validation, degrade, and are never retried into execution.
+* **Deterministic re-verification** identical to stage 2 (syntax,
+  host allowlist, index existence). The proposal is logged
+  (`.env-manifest.json`) with its resolved identity.
+* **Templated install** from `EnvInstaller`'s own argv tables into the
+  env root (B.3): `--target`/`--install-prefix`/`dpkg-deb -x` dest are
+  rendered by us, not extracted or LLM-rewritten. Download+extract
+  methods execute no upstream code.
+* **Retry:** with the provider present, the deferred consumer package
+  re-runs through the existing auto-index loop; the root now resolves
+  INTERNAL (source) or KNOWN (header dir). Any failure at any step
+  degrades to today's behavior (websearch digest or missing-deps
+  error) — the env path never hard-fails a run.
+
+**Policies.** `never`: no stage runs (today's behavior byte-identical).
+`manual`: only operator-named providers, via stages 1–2 mechanics.
+`auto`: stages 1–3, subject to budgets — identification searches count
+against `max_searches_per_package`, installs against
+`auto_index_max_packages`. A stage-3 "not found" outcome is cached
+with TTL like websearch findings, so re-runs don't re-probe.
+
+**Why not execute the extracted command?** Install pages are the
+worst source class for verbatim execution (`curl | sh`, `sudo`,
+`--break-system-packages`, third-party PPAs, `--index-url` mirrors),
+and LLM extraction adds its own failure modes (hallucinated names,
+wrong-distro conflation). The valuable output is the triple
+`(method, name-or-url, env-root)` — small and validatable; our
+templates lose nothing by generating the argv ourselves. This
+mirrors the existing contract: `INSTALL_SPEC` is LLM-proposed,
+deterministically re-verified, stored as metadata, and never
+executed; `validate_api_summary` shows the closed-schema validator
+pattern. Build-based methods (vcpkg/conan/CMake) run upstream build
+scripts and stay phase-2 opt-in regardless of stage.
+
+### B.6 Security posture
+
+* Templated argv only, `shell=False`, fixed binary names resolved via
+  `shutil.which` (missing binary → degrade with warning).
+* Download+extract methods run no upstream code. Build methods run
+  upstream build scripts and are phase-2 opt-in.
+* Env root is operator-chosen; the tool never writes outside it (plus
+  the existing scratch/cache conventions for staging downloads, which
+  are cleaned or retained under the env root).
+* No system state is touched: no `apt-get install`, no `pip install`
+  into any interpreter, no `sudo` anywhere in this feature.
+
+### B.7 Tests
+
+* `test_config.py`: env defaults/overrides/validation (B.1).
+* New `tests/python/test_env_install.py`: manifest skip-if-present;
+  templated argv construction per method (fake runner injected — public
+  surface only); validation rejections (bad names, missing binaries);
+  failure → `None` + degrade. No real network/apt in tests: inject the
+  command runner.
+* Discovery (B.5): stage-1 declared-dep match resolves without network
+  (FetchContent→git, install_requires→wheel); stage-2 index lookup
+  hits/misses via injected index probes; stage-3 extractor schema
+  validation — replies carrying a `cmd` field, script URLs, unknown
+  methods, or empty names are rejected and degrade; stage-3 success
+  flows through the same stage-2 re-verification before any install;
+  budgets and not-found TTL caching honored.
+* Pipeline-level: provider present under env `src/` resolves
+  INTERNAL without network; env header dirs reach `_wrapper_args` and
+  classify KNOWN in the gate; `flags_schema` changes when env headers
+  are active (cache partition), identical when disabled.
+* Regression: with `environment` unset (default), full suite behavior is
+  byte-identical to today.
+
+### B.8 Phasing
+
+1. **B.1–B.4.1 + B.5 stages 1–2** config + installer (git/deb/rpm/wheel)
+   + source env + declared-dep/deterministic discovery — the 80% case
+   (`fast_tree` → `dcpl`-style discovery, no websearch involved).
+2. **B.4.2** header env for libclang (argv + `ParseRequest` field +
+   `flags_schema` + gate system dirs).
+3. **B.5 stage 3 + build methods** websearch+LLM naming oracle +
+   vcpkg/conan/CMake — only after 1–2 prove out in real indexing runs.
+
+Part C tasks are independent and can land at any point (before, between,
+or after Parts A/B) as their own small commits.
+
+---
+
+## Part C — Small fixes (independent, any time)
+
+### C.1 `_MAX_RESPONSE_BYTES` overridable from the environment
+
+Current state: `_MAX_RESPONSE_BYTES = 2_000_000` is a module constant in
+`websearch/http.py:26`, enforced in `RequestsHttp.request` (`:149`).
+It sits **outside** the config flow every sibling knob uses: numeric
+websearch knobs are `env_value("WS_...", int, default)` constants in
+`config/defaults.py` (e.g. `WS_FETCH_MAX_CHARS`, `:160`), materialized
+into `Config.websearch`, and threaded as constructor args —
+`RequestsHttp(timeout_s=settings["timeout_s"])` in
+`service.py:websearch_services`. The byte cap cannot be raised for
+hosts whose legitimate pages exceed 2 MB (large docs indexes, bundled
+JS/CSS payloads in search-result pages) without editing code.
+
+Task:
+
+1. `config/defaults.py`: add
+   `WS_MAX_RESPONSE_BYTES = env_value("WS_MAX_RESPONSE_BYTES", int, 2_000_000)`
+   next to the other `WS_*` constants, and
+   `"max_response_bytes": WS_MAX_RESPONSE_BYTES` in
+   `DEFAULTS["websearch"]` (same comment style as siblings).
+   Malformed values fail loudly via `env_value`/`ConfigError` — the
+   established contract, no silent fallback.
+2. `config/materialize.py`: `_materialize_websearch` has an explicit
+   key allowlist (`:178`) plus an error-message list (`:192`) — add
+   `"max_response_bytes"` to **both**, and resolve it via `_as_int`
+   like its siblings so a config-file value works too.
+   (`config/model.py:Config.websearch` initial dict at `:188` mirrors
+   the keys — add it there as well.)
+3. `websearch/http.py`: `RequestsHttp.__init__` gains
+   `max_response_bytes=2_000_000` (kwarg, same style as `timeout_s`);
+   the check at `:149` and its error message use `self._max_response_bytes`.
+   The module constant may remain as the constructor default.
+4. `service.py:websearch_services`:
+   `RequestsHttp(timeout_s=settings["timeout_s"], max_response_bytes=settings["max_response_bytes"])`.
+5. Tests (public behavior): defaults — unset env ⇒ 2_000_000 in
+   `Config.websearch`; `test_config.py` env-override case
+   (`WS_MAX_RESPONSE_BYTES` parses int, malformed raises `ConfigError`);
+   transport — injected fake `requests` response over the cap raises
+   `HttpTransportError` at the default and passes at a raised cap
+   (extend the existing `RequestsHttp` test doubles in
+   `test_service_websearch.py`; do not poke the constant itself).
+6. Note (no action): the materialized-config dict is the only path —
+   `websearch_stage.py` and `fetch.py` consume `fetch_max_chars`, not
+   the byte cap, and are unaffected.
+
+---
+
+## Sequencing
+
+1. Part A (multi-language) → tests → diff review → commit (separate).
+2. Index `dcpl` via CLI; read run stats (flag-source/degradation) —
+   first valid measurement of missing-header impact. Then `fast_tree`
+   under Part A.
+3. Part B phase 1 → review → commit; phases 2–3 each gated on real-run
+   evidence that phase 1 was insufficient.
