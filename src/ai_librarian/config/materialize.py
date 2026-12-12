@@ -264,7 +264,7 @@ def _materialize_websearch(raw_websearch, config, environ):
       "yahoo",
   }
   # Endpoint overrides relax the key requirement: a keyed backend
-  # pointed at an auth-injecting proxy (tools/superproxy) does not
+  # pointed at an auth-injecting proxy (the superproxy package) does not
   # need the key in this process — the proxy holds it. A placeholder
   # key is sent; the proxy overwrites it.
   override_urls = raw_websearch.get("backend_urls") or {}

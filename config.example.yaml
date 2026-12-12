@@ -162,8 +162,8 @@ websearch:
   #   - "duckduckgo"
   #   - "yahoo"
 
-  # Point a keyed backend at a different endpoint - typically
-  # tools/superproxy, so the key lives in the proxy's environment and
+  # Point a keyed backend at a different endpoint - typically the
+  # superproxy package (PyPI: superproxy), so the key lives in the proxy's environment and
   # not in this process. An override relaxes the key requirement: the
   # placeholder key sent upstream is overwritten by the proxy. Keyless
   # backends (duckduckgo, yahoo) and searxng don't use this.

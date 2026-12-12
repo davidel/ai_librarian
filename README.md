@@ -438,7 +438,8 @@ If you'd rather never do web I/O, set `policy = "never"` in the
 ## Keeping keys out of sandboxed environments
 
 If your indexer or agent runs somewhere you don't fully trust, use
-[`tools/superproxy/`](https://github.com/davidel/ai_librarian/blob/main/tools/superproxy/README.md). It's a small proxy
+[`superproxy`](https://github.com/davidel/superproxy) (PyPI: `superproxy`; install
+with `pip install "ai-librarian[superproxy]"` or just `pip install superproxy`). It's a small proxy
 that holds the API keys (OpenRouter, OpenAI, Serper, Tavily, Brave)
 and injects them into requests. The sandbox talks to the proxy; the
 proxy talks to the providers. Keys never enter the sandbox.

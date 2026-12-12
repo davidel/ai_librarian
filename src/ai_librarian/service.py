@@ -139,7 +139,7 @@ def websearch_services(config):
   http = RequestsHttp(timeout_s=settings["timeout_s"])
   keys = settings["backend_keys"]
   # Endpoint overrides from [websearch].backend_urls: keyed backends
-  # can be pointed at an auth-injecting proxy (tools/superproxy) or a
+  # can be pointed at an auth-injecting proxy (the superproxy package) or a
   # private mirror instead of their vendor URL. Keyless backends and
   # SearXNG already carry their URL through config or have none.
   urls = settings.get("backend_urls", {})

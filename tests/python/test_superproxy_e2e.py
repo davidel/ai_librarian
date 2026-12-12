@@ -27,7 +27,8 @@ from ai_librarian.websearch.search import HttpTransportError, WebSearch
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("AI_LIBRARIAN_E2E_SUPERPROXY"),
-    reason="opt-in e2e; needs local network and `tools/superproxy` on hand")
+    reason="opt-in e2e; needs local network and the `superproxy` pip "
+    "package installed (pip install superproxy)")
 
 
 def _free_port():
@@ -42,14 +43,10 @@ class _Superproxy:
   def __init__(self, tmp_path):
     self.port = _free_port()
     self.log_path = tmp_path / "superproxy-e2e.log"
+    # The proxy is the standalone PyPI `superproxy` package (own repo,
+    # own CI); it must be installed for this opt-in test to run.
     env = dict(
         os.environ,
-        PYTHONPATH=os.path.join(
-            os.path.dirname(os.path.dirname(os.path.dirname(
-                os.path.abspath(__file__)))),
-            "tools",
-            "superproxy",
-        ),
         SERPER_API_KEY="e2e-placeholder-key",
         SUPERPROXY_PORT=str(self.port),
         SUPERPROXY_LOG_FILE=str(self.log_path),

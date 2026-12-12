@@ -50,6 +50,12 @@ index = [
   "compiledb>=0.10",
 ]
 mcp = ["mcp>=2.3"]
+# Optional auth-injecting websearch proxy (own repo davidel/superproxy,
+# own PyPI release, own CI suite). ai_librarian only talks HTTP to it —
+# handler names, ports, /healthz — never imports it. Opt-in extra so
+# runtime installs stay light; the proxy also runs as a standalone
+# service on the indexer host (keys live in ITS environment).
+superproxy = ["superproxy>=0.3"]
 # dev includes every optional extra so a plain `pip install -e .[dev]`
 # yields a complete test environment (mcp-server tests import the SDK
 # unconditionally).
