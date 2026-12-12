@@ -831,8 +831,7 @@ def test_acquire_skips_cmake_proposal_without_build_policy(tmp_path):
   def finder(root_name, language=""):
     return {"method": "cmake", "name": "demo", "url": "https://example.com/demo.git"}
 
-  installed = acquire_unresolvable(verdicts,
-                                   [],
+  installed = acquire_unresolvable(verdicts, [],
                                    installer,
                                    "auto",
                                    exists_fn=lambda root_name, language: False,
@@ -842,8 +841,7 @@ def test_acquire_skips_cmake_proposal_without_build_policy(tmp_path):
   assert runner.calls == []
 
   installer, runner, _root = _installer(tmp_path, build_policy="auto")
-  installed = acquire_unresolvable(verdicts,
-                                   [],
+  installed = acquire_unresolvable(verdicts, [],
                                    installer,
                                    "auto",
                                    exists_fn=lambda root_name, language: False,
