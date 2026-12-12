@@ -13,6 +13,7 @@ from ai_librarian.parsing.clang_ng_backend import (
     KIND_MAP,
     SKIP_KINDS,
     collect_calls,
+    is_function_local,
     qualified_name,
     usr_hash,
 )
@@ -51,6 +52,8 @@ def _walk_one(c, out, seen_ids, package_root, def_keys=None):
 
   kind = c.kind.name
   if kind in SKIP_KINDS:
+    return
+  if kind == "VAR_DECL" and is_function_local(c):
     return
   mapped = KIND_MAP.get(kind)
   if mapped is None:

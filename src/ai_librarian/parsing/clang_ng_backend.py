@@ -192,6 +192,8 @@ class ClangBackend:
       kind = c.kind.name
       if kind in SKIP_KINDS:
         continue
+      if kind == "VAR_DECL" and is_function_local(c):
+        continue
       mapped = KIND_MAP.get(kind)
       if mapped is None:
         continue
@@ -373,6 +375,25 @@ KIND_MAP = {
 # (No "USING_DECL": libclang has no such cursor kind — using-declarations
 # are USING_DECLARATION and mapped above; directives are USING_DIRECTIVE.)
 SKIP_KINDS = {"NAMESPACE", "TRANSLATION_UNIT"}
+
+#: Semantic-parent kinds that make a VAR_DECL a function-local. Locals
+#: have no cross-file identity (their qualified names repeat per parse
+#: context); globals/namespace-scope variables parent to TU or
+#: NAMESPACE, and static members parent to their class.
+_CALLABLE_PARENT_KINDS = frozenset([
+    "FUNCTION_DECL",
+    "CXX_METHOD",
+    "CONSTRUCTOR",
+    "DESTRUCTOR",
+    "FUNCTION_TEMPLATE",
+    "LAMBDA_EXPR",
+])
+
+
+def is_function_local(cursor):
+  """True when ``cursor`` is a variable local to a callable body."""
+  parent = cursor.semantic_parent
+  return parent is not None and parent.kind.name in _CALLABLE_PARENT_KINDS
 
 
 def qualified_name(cursor):

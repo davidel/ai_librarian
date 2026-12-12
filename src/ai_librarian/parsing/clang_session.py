@@ -127,7 +127,8 @@ class ClangSession:
       return False
     try:
       for name in ast_paths:
-        tu = self.backend.index().read(os.path.join(ast_dir, name))
+        ast_path = os.path.join(ast_dir, name)
+        tu = self.backend.index().read(ast_path)
         walk_symbols(tu.cursor, symbols, {}, package_root)
       for line in _read_events(os.path.join(ast_dir, "events")):
         spelling, includer, resolved = line
@@ -291,10 +292,18 @@ class ClangSession:
               files_covered=len(rel_files))
       for flags, partition_files in partitions:
         # Flags partition the plan; each partition covers its own
-        # share. The whole early-exit applies across partitions.
-        if len(covered) >= len(rel_files):
-          break
-        for batch in _batches(partition_files, covered, chunk=_BATCH_SIZE):
+        # share. Symbol coverage is partition-local: a TU parsed under
+        # one partition's flags may preprocess (and thus "cover") a
+        # file owned by another partition, but its symbols were
+        # extracted with the wrong flags (macro definitions left
+        # unexpanded, conditional code mis-selected). Only resolution
+        # coverage crosses partitions — the early-exit below is
+        # therefore per-partition, gated on this partition's files.
+        # Seeded empty: coverage earned under another partition's
+        # flags (including mere include resolution) never satisfies
+        # this partition's obligation to parse its files itself.
+        covered_in_partition = set()
+        for batch in _batches(partition_files, covered_in_partition, chunk=_BATCH_SIZE):
           if progress is not None:
             # Heartbeat BEFORE the parse: if this TU wedges, the last
             # heartbeat names exactly the batch being parsed.
@@ -330,6 +339,8 @@ class ClangSession:
           walk_symbols(tu.cursor, symbols, seen_ids, root, def_keys)
           for symbol in symbols[before:]:
             covered.add(symbol.relative_path)
+            if symbol.relative_path in partition_files:
+              covered_in_partition.add(symbol.relative_path)
           # Directive scans need the includer's text — including files
           # covered by RESOLUTION (not batch membership): their records
           # still stream directives whose written spelling the verdict
@@ -349,12 +360,18 @@ class ClangSession:
               rel = os.path.relpath(event.resolved_path, root).replace(os.sep, "/")
               if not rel.startswith(".."):
                 covered.add(rel)
+                # Resolution evidence is flag-insensitive (an include
+                # resolves either way), so it may satisfy this
+                # partition's batching too — but only for files this
+                # partition owns, or the count could trip the break.
+                if rel in partition_files:
+                  covered_in_partition.add(rel)
           if ast_dir:
             try:
               _save_ast(tu, os.path.join(ast_dir, f"batch-{tus_parsed}.ast"))
             except Exception:  # pragma: no cover - cache is best-effort
               pass
-          if len(covered) >= len(rel_files):
+          if len(covered_in_partition) >= len(partition_files):
             break
       if ast_dir:
         try:

@@ -31,11 +31,15 @@ checkouts), cross the spawn boundary on `ParseRequest.include_dirs`,
 fold the dir set into the `flags_schema` cache tag, and publish
 into the gate's `system_include_dirs`. Live validation (fresh
 store, pybind11 + Eigen pre-provisioned under `env/src`, same
-`auto-index` flow): `fast_tree` cpp symbols 278 → 294 —
-`PYBIND11_MODULE` now expands through the real headers
+auto-index` flow): `fast_tree` cpp symbols 278 → 294 — in that
+probe context (DB flags with a resolvable `Python.h`)
+`PYBIND11_MODULE` expanded through the real headers
 (`PyInit_fast_tree_pylib`, `pybind11_init_*`) — while verdicts and
 dependency edges hold (pybind11 was already KNOWN by compiler
-fallback; env headers feed parsing, not indexing). Remaining
+fallback; env headers feed parsing, not indexing). (Later live runs
+showed this does not hold in general: the session's DB-flag parses
+degrade on dangling generated-DB scratch paths and the per-file
+rescue leaves the macro unexpanded — see C.2.) Remaining
 fidelity gap at that point: heuristic flags persist and provider
 *fetching* for KNOWN-classified roots (e.g. pybind11) still needs
 operator pre-provisioning, since acquisition fires only on
@@ -54,15 +58,19 @@ store `profile_lib-phase3b.db`, same `auto-index` flow): configure
 succeeds (27-entry compile DB), `fast_tree` dep-edges 29 → 40,
 `dcpl` unchanged (1208 symbols / 478 edges), symbol names clean
 under real TU context. Two pre-existing extractor traits DB-mode
-flags expose — NOT lever defects — remain as fidelity gaps: (1) local
-variables emit as symbols per parse context, so heuristic header-TU
-parses multiplied them (220 normalized-name losses, mostly locals,
-on the phase3b comparison — index pollution that DB mode trims);
-(2) macro-generated definitions record the macro spelling
-(`::PYBIND11_MODULE` instead of `PyInit_fast_tree_pylib`; likewise
-`TEST` ×6) — the walk trusts `cursor.spelling` with no macro-
-expansion name resolution. Each wants its own fix. Phase 3 (stage-3
-oracle + build methods) remains evidence-gated.
+flags expose — NOT lever defects — surfaced on the phase3b
+comparison: (1) local variables emit as symbols per parse context,
+so heuristic header-TU parses multiplied them (220 normalized-name
+losses, mostly locals — index pollution that DB mode trims) — FIXED
+by the locals filter (`is_function_local` semantic-parent check in
+both walks; pending commit review with this doc); (2) macro-generated
+definitions record the macro spelling (`::PYBIND11_MODULE` instead
+of `PyInit_fast_tree_pylib`; likewise `TEST` ×6). The earlier guess
+("the walk trusts `cursor.spelling` with no macro-expansion name
+resolution") was wrong — the root cause is generation-layer path
+dangling (C.2); the walk records expansions faithfully whenever
+preprocessing succeeds. Phase 3 (stage-3 oracle + build methods)
+remains evidence-gated.
 
 Goal: make mixed-language packages (e.g. a Python package whose native
 extension is C++, like `fast_tree`) index **all** of their languages, and
@@ -633,6 +641,68 @@ A safety bound does not need a flag chain.
   malformed env fails at import. Public behavior only; the global
   itself is never asserted on.
 
+### C.2 Generated-DB scratch paths dangle (`PyInit_fast_tree_pylib` absent) — DEFERRED
+
+Status: root-caused (probe-verified), fix deliberately not yet
+designed. Operator decision: record here, solve later; the blast
+radius is one entry-point symbol, one junk macro symbol, a severed
+python↔cpp bridge, and one phantom verdict — not worth more
+chasing ahead of the generation-layer design it implies.
+
+* Symptom (phase3e/phase3f live stores, `github:davidel/fast_tree`):
+  `PyInit_fast_tree_pylib` absent, `::PYBIND11_MODULE` present as a
+  junk function symbol; the binding implementations
+  (`fast_tree::pymod::*`) are present; zero python→cpp dependency
+  edges (18 python-origin edges stay inside Python, 22 cpp-origin
+  edges inside C++); phantom `EXTERNAL_UNRESOLVABLE`
+  `python:fast_tree_pylib` verdict (the package's own extension
+  module treated as an external to fetch). `TEST` ×6 macro-name
+  symbols are the same family.
+* Root cause (generation layer, NOT the walk): generated compile-DB
+  entries reference the ephemeral build scratch —
+  `-I…/.compile-db-scratch/_deps/dcpl-src/include` (glued form) and
+  separated `-isystem <scratch>/…` — which `generate_compile_db`
+  deletes after configure. `_rewrite_scratch_paths` rewrites the
+  separated form to `<root>/_deps/…` (still nonexistent) and does
+  not rewrite glued `-I<scratch>/…` at all. Session DB-flag parses
+  therefore degrade near-empty (probe: dcpl DB-mode 80 symbols /
+  51 covered vs heuristic 1959 / 68); the per-file rescue does the
+  real work with heuristic flags, under which `Python.h` is
+  unresolved, preprocessing of pybind11 headers aborts early, the
+  `PYBIND11_MODULE` macro definition never becomes available, and
+  the invocation is recorded by its macro token. Under faithful
+  flags (resolvable `Python.h`) libclang expands the paste macro
+  correctly — the walk is innocent.
+* Secondary unexplained fact: `FETCHCONTENT_SOURCE_DIR_DCPL` did
+  not redirect dcpl sources to the env tree in generated entries
+  (`_deps/dcpl-src/src/*.cc` persisted). Reason not yet pinned.
+* Candidate fix shape (to be designed, not yet approved): generated
+  DB entries must never reference ephemeral build-scratch paths —
+  rewrite glued and separated scratch prefixes generically, and map
+  `_deps/<name>-src` prefixes to the real env trees when the
+  configure-env lever is active (the lever already knows the
+  mapping). A discovered (not generated) DB with the same dangling
+  shape needs the same treatment (the dcpl env-tree
+  `compile_commands.json` exhibits it).
+* Related, same park-it decision — AST replay-walk segfault: some
+  cached session ASTs (11 of 114 sampled) load cleanly but segfault
+  `clang_visitChildren` on replay-walk, deterministically, content-
+  dependent (large TUs; dcpl's 11 MB batch crashes across three
+  independently written generations). The cache writer is atomic
+  and sound; this is libclang deserialization fragility, not
+  corruption. Pre-existing at HEAD (baseline code crashes
+  identically): a warm replay kills the parse child and fails that
+  package's indexing. A quarantine-and-retry mitigation was
+  implemented, live-proven (phase3e self-healed), then **cut by
+  operator decision**: without a tombstone for crash-prone plans it
+  loops forever (crash → cold retry → re-store crasher → crash
+  next warm run). Proper fix candidates, unscoped: root-cause the
+  crashing cursor kinds under gdb, or tombstone quarantined plans
+  so they are never replayed/re-stored. The AST cache key also does
+  not version extractor changes (clang version + plan + flags
+  only), so warm replay can retain pre-fix baked-in spellings —
+  candidate: a walk-schema component in the cache key.
+
 ---
 
 ## Sequencing
@@ -669,3 +739,7 @@ A safety bound does not need a flag chain.
    indexer change required for these two repos).
 3. Part B phase 1 → review → commit; phases 2–3 each gated on real-run
    evidence that phase 1 was insufficient.
+4. Fidelity fixes (locals filter + partition-local coverage) → review
+   → commit. C.2 (generated-DB scratch paths / `PyInit_*` absent +
+   AST replay-walk segfault) deferred by operator decision — solve
+   later, after its own design note; not a phase-3 prerequisite.

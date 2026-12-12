@@ -222,6 +222,33 @@ def test_umbrella_candidates_include_graph_dedupes_repeats(tmp_path):
   assert plan == ["repeater.h", "shared.h"]
 
 
+def test_parse_package_skips_function_locals_but_keeps_globals(clang, tmp_path):
+  # Function locals have no cross-file identity and repeat per parse
+  # context; the session walk must not index them, while namespace
+  # globals and class statics (real linkage) survive.
+  _write(
+      tmp_path, "locals.h", "#pragma once\n"
+      "inline int namespace_global = 1;\n"
+      "struct Holder {\n"
+      "  static inline int class_static = 2;\n"
+      "  inline int method() { int method_local = 3; return method_local; }\n"
+      "};\n"
+      "inline int plain_fn() { int plain_local = 4; return plain_local; }\n"
+      "inline int lambda_host() {\n"
+      "  auto fn = [] { int lambda_local = 5; return lambda_local; };\n"
+      "  return fn();\n"
+      "}\n")
+  outcome = clang.parse_package(str(tmp_path))
+  names = {s.qualified_name for s in outcome.symbols}
+  assert "plain_local" not in names
+  assert "Holder::method_local" not in names
+  assert "lambda_local" not in names
+  assert "namespace_global" in names
+  assert "Holder::class_static" in names
+  assert "Holder::method" in names
+  assert "plain_fn" in names
+
+
 def test_parse_package_flag_groups_cover_whole_package(clang, tmp_path):
   # Two flag groups over three unrelated headers: every file is still
   # covered, and a symbol behind a DB-provided define surfaces (the
@@ -236,6 +263,32 @@ def test_parse_package_flag_groups_cover_whole_package(clang, tmp_path):
   names = {s.qualified_name for s in outcome.symbols}
   assert "defined_fn" in names
   assert "other_fn" in names
+
+
+def test_parse_package_reparses_cross_partition_includer(clang, tmp_path):
+  # A fallback-flag TU that #includes a DB-group TU preprocesses the
+  # latter with the wrong flags (here: no include path, so the macro
+  # generating the definition stays unexpanded). Symbol coverage is
+  # partition-local, so the owning partition still parses the file
+  # itself and the expanded name surfaces alongside the fallback one.
+  include_root = _env_only_include_root(tmp_path)
+  _write(
+      tmp_path, "python/module.cc", "#include <envonly/envonly.h>\n"
+      "#define MAKE_FN(name) int name() { return 1; }\n"
+      "MAKE_FN(generated_entry);\n")
+  _write(tmp_path, "consumer.cc",
+         '#include "python/module.cc"\nint consumer_fn() { return 2; }\n')
+  outcome = clang.parse_package(
+      str(tmp_path),
+      files=["consumer.cc", "python/module.cc"],
+      flag_groups=(
+          ((f"-isystem{include_root}",), ("python/module.cc",)),
+          ((), ()),
+      ),
+  )
+  names = {s.qualified_name for s in outcome.symbols}
+  assert "generated_entry" in names
+  assert "consumer_fn" in names
 
 
 def test_parse_package_flag_groups_none_matches_heuristic(clang, tmp_path):

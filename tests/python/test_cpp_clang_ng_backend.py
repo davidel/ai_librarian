@@ -282,6 +282,33 @@ def test_libclang_system_include_leakage_guard(clang, tmp_path):
   assert all(not s.qualified_name.startswith("std::") for s in result.symbols)
 
 
+def test_backend_skips_function_locals_but_keeps_globals(clang, tmp_path):
+  # The per-file backend shares the walk contract: callable-scoped
+  # VAR_DECLs never become symbols, in any context; namespace globals
+  # and class statics do.
+  root = str(tmp_path)
+  source = ("int namespace_global = 1;\n"
+            "struct Holder {\n"
+            "  static inline int class_static = 2;\n"
+            "  inline int method() { int method_local = 3; return method_local; }\n"
+            "};\n"
+            "int plain_fn() { int plain_local = 4; return plain_local; }\n"
+            "int lambda_host() {\n"
+            "  auto fn = [] { int lambda_local = 5; return lambda_local; };\n"
+            "  return fn();\n"
+            "}\n")
+  path = _write_header(root, "locals.h", source)
+  result = clang.backend.parse_file(path, source, package_root=root)
+  names = {s.qualified_name for s in result.symbols}
+  assert "plain_local" not in names
+  assert "Holder::method_local" not in names
+  assert "lambda_local" not in names
+  assert "namespace_global" in names
+  assert "Holder::class_static" in names
+  assert "Holder::method" in names
+  assert "plain_fn" in names
+
+
 def test_parse_result_backend_tag_default(tmp_path):
   """Structural results keep the default tag; interface default holds."""
   from ai_librarian.parsing.base import LanguageAdapter
