@@ -10,8 +10,11 @@ Latest live validation (`profile_lib-ng22.db`, configs
 `github:davidel/fast_tree` 155 symbols (117 cpp + 37 python + 1
 `::PyInit_fast_tree_pylib` counted in cpp; `languages=['python','cpp']`),
 warm fast_tree 155 symbols with 145 fresh skips, exit 0, no parse-child
-crash. Part B Phase 3 (websearch/LLM naming oracle + build methods)
-is not started and remains evidence-gated. `tools/superproxy` was
+crash. The web provider finder (websearch + LLM extraction to the
+closed `{method, name, url}` schema, gated solely by the existing
+`install_policy: auto` — no new config knob) is implemented in this
+commit; build methods (vcpkg/conan/CMake install) remain deferred.
+`tools/superproxy` was
 extracted to the standalone PyPI package `superproxy` 0.3.0 and the
 vendored tree dropped (`ea144ff`); ai_librarian couples to it only via
 HTTP (`:9400`, handler names, `/healthz`), bound as the opt-in extra
@@ -19,8 +22,10 @@ HTTP (`:9400`, handler names, `/healthz`), bound as the opt-in extra
 not in the `dev`/`all` umbrellas. The ng22 re-validation also found
 and fixed an environment fault that had shadowed the correct libclang
 (see C.2); several C.2 symptoms recorded under the fault engine no
-longer reproduce, and the generation-layer path question is reopened
-for re-probe rather than assumed root-caused.
+longer reproduce. The C.2 re-probe is complete (see C.2):
+generation-layer dangling paths are live but no longer degrade
+parses for fast_tree under ng22; the fix candidate is re-scoped as
+optional hardening.
 
 The preceding status paragraph continues the historical record:
 environment folder for missing dependencies — config surface,
@@ -544,8 +549,8 @@ existence (`apt-cache show` / `dnf repoquery` / pip index / git host
 in the existing clone allowlist); resolved version recorded in
 `.env-manifest.json`.
 
-**Stage 3 — websearch + LLM naming oracle (`auto` policy only).**
-Only when stages 1–2 fail. The query asks how to install, but its
+**Stage 3 — websearch + LLM naming oracle (`auto` policy only) —
+IMPLEMENTED in this commit.** Only when stages 1–2 fail. The query asks how to install, but its
 results are consumed as *naming evidence*, never as instructions:
 
 * **Search:** `how to install {language} {pkg}?` (`{root} C++ library
@@ -580,6 +585,20 @@ results are consumed as *naming evidence*, never as instructions:
 against `max_searches_per_package`, installs against
 `auto_index_max_packages`. A stage-3 "not found" outcome is cached
 with TTL like websearch findings, so re-runs don't re-probe.
+
+Implemented shape (this commit): `PROVIDER_SPEC_SYSTEM` /
+`PROVIDER_SPEC_PROMPT` in `llm/prompts.py`; `validate_provider_spec`
+plus `make_web_finder(gateway, web_searcher, fetch_url_fn)` and the
+injectable `web_finder_fn(root, language)` seam in
+`indexer/env_discovery.py`; `_acquire_env_providers` forwards the
+finder only under `auto`, built in `_run_auto_index` / `_run_wave`
+only when a gateway and searcher exist. The finder searches, fetches
+the top hits through the guarded fetcher, extracts with
+`chat_json(validate=validate_provider_spec)`, and re-validates;
+non-git specs must still pass the existence probe in `propose()`.
+No new config knob: `install_policy: auto` is the sole gate, reusing
+the existing websearch policy/backends/budgets. Every failure
+degrades to no proposal; empty search results spend no LLM call.
 
 **Why not execute the extracted command?** Install pages are the
 worst source class for verbatim execution (`curl | sh`, `sudo`,
@@ -635,8 +654,9 @@ scripts and stay phase-2 opt-in regardless of stage.
    (`fast_tree` → `dcpl`-style discovery, no websearch involved).
 2. **B.4.2** header env for libclang (argv + `ParseRequest` field +
    `flags_schema` + gate system dirs).
-3. **B.5 stage 3 + build methods** websearch+LLM naming oracle +
-   vcpkg/conan/CMake — only after 1–2 prove out in real indexing runs.
+3. **B.5 stage 3** websearch+LLM naming oracle — implemented in this
+   commit (gated by `install_policy: auto` only). **Build methods**
+   (vcpkg/conan/CMake install) remain deferred as a separate opt-in.
 
 Part C tasks are independent and can land at any point (before, between,
 or after Parts A/B) as their own small commits.
@@ -662,15 +682,18 @@ A safety bound does not need a flag chain.
   malformed env fails at import. Public behavior only; the global
   itself is never asserted on.
 
-### C.2 Shadowed libclang engine + generated-DB scratch paths — REOPENED FOR RE-PROBE
+### C.2 Shadowed libclang engine + generated-DB scratch paths — RE-PROBED: dangling live, parses unaffected
 
 Status: the symptoms below were recorded under a faulted environment
-and do not reproduce under libclang-ng 22.1.4.2. The generation-layer
-scratch-path question is reopened for re-probe; no fix is designed
-or approved. Operator decision stands: record here, solve later if
-the re-probe shows a real defect; the originally feared blast radius
-(entry-point symbol, junk macro symbol, severed python↔cpp bridge,
-phantom verdict) is re-scoped by the re-probe, not assumed.
+and do not reproduce under libclang-ng 22.1.4.2. The re-probe is
+complete (below): generated-DB scratch-path dangling is real and
+still live, but it no longer degrades parses for fast_tree under
+ng22. No fix is designed or approved; the generation-layer fix
+candidate is re-scoped as optional hardening, to be taken up only
+with its own design note. The originally feared blast radius
+(entry-point symbol, junk macro symbol, phantom verdict) did not
+materialize under ng22; the severed python↔cpp bridge (zero
+cross-language edges) remains open on its own terms.
 
 #### Environment root cause (found and fixed, no code change)
 
@@ -736,6 +759,34 @@ logs `auto-index-ng22-{cold,warm}.log`, both runs under `ulimit -c 0`:
   yet pinned); `nlohmann::detail` summarization warnings (empty LLM
   reply at `max_tokens=16384`) are non-fatal; the warm log still
   shows `Environment installer: pip download fast_tree_pylib failed`.
+
+#### Re-probe verdict (token-free; `.chatty/scratch/probe_c2_reprobe.py`, artifacts in `.chatty/scratch/c2-reprobe/`)
+
+No LLM calls: path inspection on a generated DB plus direct
+`ClangSession` parses in isolated subprocesses.
+
+* **Part 1 — dangling is live.** Fresh `generate_compile_db` on a
+  fast_tree copy with the configure-env lever: 27 entries; 26 carry
+  glued `-I<scratch>/.compile-db-scratch/_deps/dcpl-src/include`
+  (plus googletest variants); none rewritten; the scratch dir is
+  deleted afterwards, so every such path is nonexistent.
+  `FETCHCONTENT_SOURCE_DIR_DCPL` was set in the env, yet CMake still
+  fetched into `_deps/dcpl-src` — the env dcpl tree was not used.
+  That non-redirection is confirmed still open; root cause not yet
+  pinned.
+* **Part 2 — parses do not degrade** (12 CPP files):
+
+  | Mode | Symbols | Covered | PyInit | Junk |
+  |---|---|---|---|---|
+  | DB flags | 116 | 12/12 | `::PyInit_fast_tree_pylib` present | none |
+  | Heuristic | 107 | 12/12 | absent | `PYBIND11_MODULE` present |
+
+  DB-mode is strictly better here: the dangling dcpl include is
+  masked because dcpl headers also arrive via env provisioning,
+  while heuristic mode is what produced the junk macro names.
+  Interpretation: the 18.1.1 engine was the dominant cause of the
+  phase3e/3f symptoms; the scratch-path defect is real but
+  currently benign for this repo. No new core dumps.
 
 #### What remains open (re-scoped)
 
@@ -833,8 +884,9 @@ design it implies.
 
 ## Next steps
 
-Done: items 1–2, step 1b, Part B phases 1–2, the configure-env lever,
-and the fidelity fixes — all committed (see Status). Step 1b's record,
+Done: items 1–2, step 1b, Part B phases 1–2, the web finder (B.5
+stage 3), the configure-env lever, and the fidelity fixes — all
+committed (see Status). Step 1b's record,
 kept for reference: `_session_parse` / hard-fail guard key off adapter
 attributes `REQUIRES_SESSION_PARSE` (default False) and
 `SESSION_BACKEND`; session-result import grouping goes through the
@@ -851,29 +903,21 @@ property, not a language property; `declared_edges` /
 
 Open, in suggested order:
 
-1. **C.2 re-probe under libclang-ng 22.1.4.2** (see C.2): check
-   generated DBs for ephemeral `.compile-db-scratch/_deps/...`
-   references and glued `-I<scratch>` misses in
-   `_rewrite_scratch_paths`, and re-measure session DB-flag parse
-   quality vs heuristic flags. Decide: close C.2 as an
-   environment-fault artifact, or design the generation-layer fix
-   (its own design note + review before code).
-2. **Python↔cpp bridge probe**: with `::PyInit_fast_tree_pylib` now
+1. **Python↔cpp bridge probe**: with `::PyInit_fast_tree_pylib` now
    indexed, find why there are still zero cross-language edges and
    0 deps involving it, and whether the
    `pip download fast_tree_pylib failed` installer attempt should be
    suppressed once the symbol resolves locally.
-3. **Pin the 2 deferred dcpl symbols** behind cold exit 2 (identity
+2. **Pin the 2 deferred dcpl symbols** behind cold exit 2 (identity
    not yet recorded) and confirm whether they are the known
    `mlmisc/dataset_base.py`-style cycle shape or something new.
-4. **Warm CLI re-parse of dcpl** to close the replay coverage gap
+3. **Warm CLI re-parse of dcpl** to close the replay coverage gap
    (fast_tree warm replay is live-confirmed; dcpl warm replay is
    probe-confirmed only). Include the still-unexplained
    `FETCHCONTENT_SOURCE_DIR_DCPL` non-redirection check while
    there.
-5. **Choose the fork**: design C.2's generation-layer fix if step 1
-   shows live dangling; resume Part B Phase 3 (stage-3
-   websearch/LLM naming oracle with the closed
-   `{method,name,url}` schema — never an executed command — plus
-   build methods vcpkg/conan/CMake install), evidence-gated as
-   before; or use the current index as-is for Q&A.
+4. **Choose the fork**: design C.2's generation-layer fix as
+   optional hardening (its own design note + review before code —
+   the re-probe shows live dangling but no parse degradation for
+   fast_tree); implement build methods (vcpkg/conan/CMake install)
+   as a separate opt-in; or use the current index as-is for Q&A.

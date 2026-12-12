@@ -327,13 +327,14 @@ def _env_include_dirs(config):
   return env_include_dirs(root)
 
 
-def _acquire_env_providers(config, store, package_id, manifests):
+def _acquire_env_providers(config, store, package_id, manifests, web_finder_fn=None):
   """Install env providers for one consumer's unresolvable externals.
 
   Runs only when an environment root is configured and the policy
   allows installs ("manual" = operator-named only, "auto" =
-  deterministic stage 1-2 discovery). Returns installed entries.
-  Any failure degrades to [] — acquisition never aborts the run.
+  deterministic discovery plus the web finder when configured).
+  Returns installed entries. Any failure degrades to [] —
+  acquisition never aborts the run.
   """
   root = getattr(config, "environment_root", "") or ""
   policy = getattr(config, "environment_policy", "never")
@@ -350,7 +351,8 @@ def _acquire_env_providers(config, store, package_id, manifests):
         manifests or (),
         installer,
         policy,
-        operator_providers=getattr(config, "environment_providers", ()) or ())
+        operator_providers=getattr(config, "environment_providers", ()) or (),
+        web_finder_fn=web_finder_fn if policy == "auto" else None)
   except Exception as error:  # acquisition must never abort a run
     _LOG.warning("Environment acquisition for %s failed (continuing): %s", package_id,
                  error)
@@ -461,6 +463,12 @@ def _run_auto_index(args,
   visited = set()
   indexed_ids = set()
   cap = max(1, config.auto_index_max_packages)
+  web_finder_fn = None
+  if (getattr(config, "environment_policy", "never") == "auto" and
+      gateway is not None and web_searcher is not None):
+    from ai_librarian.indexer.env_discovery import make_web_finder
+
+    web_finder_fn = make_web_finder(gateway, web_searcher, fetch_url_fn)
   pool_size = int(config.indexer["parse_pool_size"])
   # The pool is ALWAYS on: even at size 1 it amortizes the spawned
   # child's interpreter + libclang boot across packages AND across
@@ -548,15 +556,22 @@ def _run_auto_index(args,
           # persisted the failed run's import verdicts, so the providers
           # are discovered now and land before the retry pass.
           package_id = _package_id_for(target, config)
-          _acquire_env_providers(config, store, package_id, collected.get("manifests"))
+          _acquire_env_providers(config,
+                                 store,
+                                 package_id,
+                                 collected.get("manifests"),
+                                 web_finder_fn=web_finder_fn)
           for _raw, dep_target in _discover_externals(config, store, package_id):
             if dep_target not in visited:
               queue.append(dep_target)
           deferred.add(target)
           continue
         indexed_ids.add(package.package_id)
-        _acquire_env_providers(config, store, package.package_id,
-                               collected.get("manifests"))
+        _acquire_env_providers(config,
+                               store,
+                               package.package_id,
+                               collected.get("manifests"),
+                               web_finder_fn=web_finder_fn)
         for _raw, dep_target in _discover_externals(config, store, package.package_id):
           if dep_target not in visited:
             queue.append(dep_target)
@@ -605,6 +620,12 @@ def _run_wave(wave,
   wave joins, in wave order, so the deferral dance and the discovery
   queue stay deterministic regardless of thread completion order.
   """
+  web_finder_fn = None
+  if (getattr(config, "environment_policy", "never") == "auto" and
+      gateway is not None and web_searcher is not None):
+    from ai_librarian.indexer.env_discovery import make_web_finder
+
+    web_finder_fn = make_web_finder(gateway, web_searcher, fetch_url_fn)
   wave_results = {}
   collected_by_target = {}
   with concurrent.futures.ThreadPoolExecutor(max_workers=size) as executor:
@@ -638,14 +659,22 @@ def _run_wave(wave,
       # A deferred target still reveals its externals (see the
       # sequential branch).
       package_id = _package_id_for(target, config)
-      _acquire_env_providers(config, store, package_id, manifests)
+      _acquire_env_providers(config,
+                             store,
+                             package_id,
+                             manifests,
+                             web_finder_fn=web_finder_fn)
       for _raw, dep_target in _discover_externals(config, store, package_id):
         if dep_target not in visited:
           queue.append(dep_target)
       deferred.add(target)
       continue
     indexed_ids.add(package.package_id)
-    _acquire_env_providers(config, store, package.package_id, manifests)
+    _acquire_env_providers(config,
+                           store,
+                           package.package_id,
+                           manifests,
+                           web_finder_fn=web_finder_fn)
     for _raw, dep_target in _discover_externals(config, store, package.package_id):
       if dep_target not in visited:
         queue.append(dep_target)

