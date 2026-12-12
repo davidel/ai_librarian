@@ -59,19 +59,19 @@ vector embeddings). No services to run, no infrastructure to manage.
 ## Install
 
 ```Shell
-pip install git+https://github.com/davidel/ai_librarian.git
+pip install ai-librarian
 ```
 
 If you want the MCP server (to connect to an AI coding agent):
 
 ```Shell
-pip install 'ai-librarian[mcp] @ git+https://github.com/davidel/ai_librarian.git'
+pip install 'ai-librarian[mcp]'
 ```
 
 If you want to build indexes (includes C/C++ parsing tooling):
 
 ```Shell
-pip install 'ai-librarian[index] @ git+https://github.com/davidel/ai_librarian.git'
+pip install 'ai-librarian[index]'
 sudo apt-get install -y gcc clang make cmake meson ninja-build
 ```
 
@@ -93,6 +93,13 @@ sudo ln -sf /usr/local/bin/bazelisk /usr/local/bin/bazel
 wget https://github.com/kiron1/bazel-compile-commands/releases/download/bazel-compile-commands-v0.22.4/bazel-compile-commands_0.22.4-noble_amd64.deb
 sudo apt-get install -y ./bazel-compile-commands_0.22.4-noble_amd64.deb
 ```
+
+For a development version straight from GitHub, replace the package
+name with the git URL, e.g. `pip install 'ai-librarian @
+git+https://github.com/davidel/ai_librarian.git'` (extras work the
+same way: `'ai-librarian[mcp] @ git+https://…'`). Cloning the repo
+and installing editable as below also gives you a development
+install:
 
 For a development install (everything plus test tooling):
 
