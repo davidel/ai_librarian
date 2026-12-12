@@ -12,8 +12,12 @@ Latest live validation (`profile_lib-ng22.db`, configs
 warm fast_tree 155 symbols with 145 fresh skips, exit 0, no parse-child
 crash. The web provider finder (websearch + LLM extraction to the
 closed `{method, name, url}` schema, gated solely by the existing
-`install_policy: auto` — no new config knob) is implemented in this
-commit; build methods (vcpkg/conan/CMake install) remain deferred.
+`install_policy: auto` — no new config knob) is implemented. The
+CMake build method (git clone → templated cmake configure/build to
+`cmake/<name>` under the env root) closes the `find_package` gap and
+is gated by a separate `build_policy: never|manual|auto` opt-in
+(default `never`), since it executes upstream build code; vcpkg/
+conan build methods remain deferred.
 `tools/superproxy` was
 extracted to the standalone PyPI package `superproxy` 0.3.0 and the
 vendored tree dropped (`ea144ff`); ai_librarian couples to it only via
@@ -96,7 +100,9 @@ store, where `::PyInit_fast_tree_pylib` is present and no
 resolution") was wrong; whether generation-layer path dangling was
 the cause, a contributing factor, or incidental under the fault
 engine is exactly what the C.2 re-probe must settle. Phase 3
-(stage-3 oracle + build methods) remains evidence-gated.
+(stage-3 naming oracle implemented; the CMake build method closed
+the `find_package` gap behind its own `build_policy` opt-in, while
+vcpkg/conan build methods remain evidence-gated).
 
 Goal: make mixed-language packages (e.g. a Python package whose native
 extension is C++, like `fast_tree`) index **all** of their languages, and
@@ -654,9 +660,11 @@ scripts and stay phase-2 opt-in regardless of stage.
    (`fast_tree` → `dcpl`-style discovery, no websearch involved).
 2. **B.4.2** header env for libclang (argv + `ParseRequest` field +
    `flags_schema` + gate system dirs).
-3. **B.5 stage 3** websearch+LLM naming oracle — implemented in this
-   commit (gated by `install_policy: auto` only). **Build methods**
-   (vcpkg/conan/CMake install) remain deferred as a separate opt-in.
+3. **B.5 stage 3** websearch+LLM naming oracle — implemented (gated by
+   `install_policy: auto` only). The **CMake build method** (git clone →
+   templated cmake configure/build into `cmake/<name>`) is implemented
+   behind the separate `build_policy` opt-in; **vcpkg/conan build
+   methods** remain deferred.
 
 Part C tasks are independent and can land at any point (before, between,
 or after Parts A/B) as their own small commits.
@@ -919,5 +927,6 @@ Open, in suggested order:
 4. **Choose the fork**: design C.2's generation-layer fix as
    optional hardening (its own design note + review before code —
    the re-probe shows live dangling but no parse degradation for
-   fast_tree); implement build methods (vcpkg/conan/CMake install)
-   as a separate opt-in; or use the current index as-is for Q&A.
+   fast_tree); the CMake build method is implemented (separate
+   `build_policy` opt-in); vcpkg/conan build methods remain a
+   separate opt-in; or use the current index as-is for Q&A.

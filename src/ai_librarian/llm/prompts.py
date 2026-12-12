@@ -122,15 +122,18 @@ Evidence:
 
 Return STRICT raw JSON with exactly these fields:
 {{
-  "method": one of ["git", "deb", "rpm", "wheel"],
+  "method": one of ["git", "deb", "rpm", "wheel", "cmake"],
   "name": "the bare provider identifier (package or repository name)",
-  "url": "the clone URL when method is git, otherwise null"
+  "url": "the clone URL when method is git or cmake, otherwise null"
 }}
 
 Rules:
 - `name` is a bare identifier only: letters, digits, dot, underscore,
   plus or hyphen. No paths, no spaces, no shell characters.
-- `url` is set only for `git`; use null for every other method.
+- `url` is set only for `git` and `cmake`; use null for every other
+  method. `cmake` means: clone the repository at `url` and build +
+  install it with CMake; use it only when the evidence names a
+  CMake-based project to build from source.
 - Never emit commands, flags, or any field beyond these three.
 - If the evidence does not identify a provider, return
   {{"method": "unknown", "name": "", "url": null}}.

@@ -95,10 +95,21 @@ def compute_cmake_env(root, declared_repositories=None, stub_prefix=None):
   for name in declared_repositories or ():
     if name in children:
       env["FETCHCONTENT_SOURCE_DIR_" + name.upper()] = children[name]
+  prefixes = []
   if stub_prefix is not None:
     written = materialize_stub_prefix(root, stub_prefix)
     if written:
-      env["CMAKE_PREFIX_PATH"] = stub_prefix
+      prefixes.append(stub_prefix)
+  # Build-method installs land under `cmake/<name>`; each is a real
+  # CMake package prefix `find_package(<name>)` can resolve.
+  built_root = os.path.join(root, "cmake")
+  if os.path.isdir(built_root):
+    for entry in sorted(os.listdir(built_root)):
+      child = os.path.join(built_root, entry)
+      if os.path.isdir(child):
+        prefixes.append(child)
+  if prefixes:
+    env["CMAKE_PREFIX_PATH"] = os.pathsep.join(prefixes)
   return env
 
 

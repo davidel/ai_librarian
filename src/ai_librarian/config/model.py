@@ -200,6 +200,7 @@ class Config:
     # disabled. Populated by `_materialize_environment`.
     self.environment_root = ""
     self.environment_policy = DEFAULTS["environment"]["install_policy"]
+    self.environment_build_policy = DEFAULTS["environment"]["build_policy"]
     self.environment_providers = []
 
   def llm_profile(self, name):

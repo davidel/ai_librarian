@@ -25,6 +25,7 @@ import shutil
 import subprocess
 
 from ai_librarian.indexer.env_install import (
+    BUILD_METHODS,
     ENV_METHODS,
     _url_allowed,
     is_valid_provider_name,
@@ -68,9 +69,9 @@ def validate_provider_spec(raw):
 
   Closed schema only: exactly ``method``/``name``/``url``, a method
   from the installer's closed enum, a bare provider identifier, and
-  (for git) an allowed clone URL. Anything else — extra keys such as
-  commands, unknown methods, shell-shaped names, disallowed hosts —
-  is rejected so the gateway retries, then the finder degrades.
+  (for git/cmake) an allowed clone URL. Anything else — extra keys
+  such as commands, unknown methods, shell-shaped names, disallowed
+  hosts — is rejected so the gateway retries, then the finder degrades.
   """
   if not isinstance(raw, dict):
     return "response must be a JSON object"
@@ -84,11 +85,11 @@ def validate_provider_spec(raw):
   if not is_valid_provider_name(name):
     return f"name must be a bare provider identifier; got {name!r}"
   url = raw.get("url")
-  if method == "git":
+  if method in ("git", "cmake"):
     if not _url_allowed(url):
       return f"url must be an allowed clone URL; got {url!r}"
   elif url is not None:
-    return "url must be null unless method is git"
+    return "url must be null unless method is git or cmake"
   return None
 
 
@@ -228,9 +229,9 @@ def propose(root,
       _LOG.debug("Provider web finder for %r raised", root)
       spec = None
     if spec is not None and validate_provider_spec(spec) is None:
-      if spec["method"] == "git":
+      if spec["method"] in ("git", "cmake"):
         return {
-            "method": "git",
+            "method": spec["method"],
             "name": spec["name"],
             "url": spec["url"],
             "declared": False,
@@ -293,7 +294,8 @@ def acquire_unresolvable(verdicts,
                          policy,
                          operator_providers=(),
                          exists_fn=None,
-                         web_finder_fn=None):
+                         web_finder_fn=None,
+                         build_policy="never"):
   """Propose + (policy permitting) install providers for one package.
 
   Args:
@@ -310,6 +312,10 @@ def acquire_unresolvable(verdicts,
     exists_fn: index-existence probe override (tests).
     web_finder_fn: web-backed finder ``(root, language) -> spec|None``;
       consulted only under "auto" policy.
+    build_policy: "never" | "manual" | "auto" for build-based
+      methods (see `env_install.BUILD_METHODS`); build proposals are
+      skipped unless permitted here. The installer enforces the same
+      gate; this check keeps the skip (and its log line) local.
 
   Returns the list of installed manifest entries (possibly empty).
   """
@@ -344,6 +350,11 @@ def acquire_unresolvable(verdicts,
       _LOG.info(
           "Environment discovery: %s proposed for %r (manual: not named, "
           "skipping install)", proposal, root)
+      continue
+    if proposal["method"] in BUILD_METHODS and build_policy != "auto":
+      _LOG.info(
+          "Environment discovery: %s proposed for %r (build method "
+          "requires build_policy=auto, skipping install)", proposal, root)
       continue
     entry = installer.ensure({
         "method": proposal["method"],

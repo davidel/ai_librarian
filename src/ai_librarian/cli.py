@@ -345,14 +345,18 @@ def _acquire_env_providers(config, store, package_id, manifests, web_finder_fn=N
     from ai_librarian.indexer.env_install import EnvInstaller
 
     verdicts = store.get("symbol", f"pkg:{package_id}:imports") or {}
-    installer = EnvInstaller(root, policy)
+    installer = EnvInstaller(root,
+                             policy,
+                             build_policy=getattr(config, "environment_build_policy",
+                                                  "never"))
     return acquire_unresolvable(
         verdicts,
         manifests or (),
         installer,
         policy,
         operator_providers=getattr(config, "environment_providers", ()) or (),
-        web_finder_fn=web_finder_fn if policy == "auto" else None)
+        web_finder_fn=web_finder_fn if policy == "auto" else None,
+        build_policy=getattr(config, "environment_build_policy", "never"))
   except Exception as error:  # acquisition must never abort a run
     _LOG.warning("Environment acquisition for %s failed (continuing): %s", package_id,
                  error)
@@ -821,6 +825,11 @@ def _build_parsers():
                      default=None,
                      help="Installer policy for this run "
                      "(overrides environment.install_policy)")
+    sub.add_argument("--env-build-policy",
+                     choices=("never", "manual", "auto"),
+                     default=None,
+                     help="Build-method policy for this run "
+                     "(overrides environment.build_policy)")
     _add_config_override_args(sub)
   search = subparsers.add_parser("search",
                                  help="Search_library: hybrid recall + LLM stages")
@@ -886,6 +895,8 @@ def main(argv=None):
     config.environment_root = os.path.abspath(os.path.expanduser(known.env_root))
   if getattr(known, "env_policy", None):
     config.environment_policy = known.env_policy
+  if getattr(known, "env_build_policy", None):
+    config.environment_build_policy = known.env_build_policy
   store = service.open_store(config)
   if known.command == "mcp":
     # The MCP server opens and closes its own store; serve blocks until

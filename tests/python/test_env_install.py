@@ -44,6 +44,8 @@ class _FakeRunner:
     if program == "git" and argv[1] == "clone":
       dest = argv[-1]
       os.makedirs(dest, exist_ok=True)
+      with open(os.path.join(dest, "CMakeLists.txt"), "w", encoding="utf-8") as handle:
+        handle.write("cmake_minimum_required(VERSION 3.20)\n")
       with open(os.path.join(dest, "README.md"), "w") as handle:
         handle.write("cloned\n")
       return 0, "", ""
@@ -87,6 +89,20 @@ class _FakeRunner:
       with zipfile.ZipFile(wheel, "w") as archive:
         archive.writestr(f"{name}/__init__.py", "# fake wheel\n")
       return 0, "", ""
+    if program == "cmake" and "--build" in argv:
+      build_dir = argv[argv.index("--build") + 1]
+      # The build step installs into the prefix fixed at configure
+      # time; the fake derives it from the sibling configure cache
+      # the configure branch below wrote (prefix is the parent of
+      # cmake-build/<name>).
+      prefix = os.path.join(os.path.dirname(os.path.dirname(build_dir)), "cmake",
+                            os.path.basename(build_dir))
+      os.makedirs(os.path.join(prefix, "include"), exist_ok=True)
+      return 0, "", ""
+    if program == "cmake":
+      build_dir = argv[argv.index("-B") + 1]
+      os.makedirs(build_dir, exist_ok=True)
+      return 0, "", ""
     return 0, "", ""
 
 
@@ -100,13 +116,15 @@ def _which_factory(present):
 
 def _installer(tmp_path,
                policy="auto",
+               build_policy="never",
                fail=(),
                present=("git", "apt-cache", "apt-get", "dpkg-deb", "dnf", "rpm2cpio",
-                        "cpio", "pip3", "python3")):
+                        "cpio", "pip3", "python3", "cmake")):
   runner = _FakeRunner(fail=fail)
   root = str(tmp_path / "env")
   installer = EnvInstaller(root,
                            policy,
+                           build_policy=build_policy,
                            runner=runner,
                            which=_which_factory(set(present)))
   return installer, runner, root
@@ -705,3 +723,130 @@ def test_env_include_dirs_deduplicates_symlinked_paths(tmp_path):
   found = env_include_dirs(str(root))
 
   assert found == (str(root / "src" / "realpkg"), str(real))
+
+
+def test_cmake_method_builds_and_installs_into_env_prefix(tmp_path):
+  installer, runner, root = _installer(tmp_path, build_policy="auto")
+  entry = installer.ensure({
+      "method": "cmake",
+      "name": "demo",
+      "url": "https://example.com/demo.git"
+  })
+  assert entry is not None
+  assert entry["method"] == "cmake"
+  assert entry["path"] == os.path.join(root, "cmake", "demo")
+  programs = [os.path.basename(call[0][0]) for call in runner.calls]
+  assert programs == ["git", "cmake", "cmake"]
+  configure_argv = runner.calls[1][0]
+  assert "-S" in configure_argv and "-B" in configure_argv
+  assert f"-DCMAKE_INSTALL_PREFIX={os.path.join(root, 'cmake', 'demo')}" in configure_argv
+  assert "--build" in runner.calls[2][0]
+  assert "--target" in runner.calls[2][0]
+  # The installed prefix feeds back into the header-env consumption.
+  assert os.path.join(root, "cmake", "demo", "include") in env_include_dirs(root)
+  # Idempotent: a second ensure returns the recorded manifest entry.
+  again = installer.ensure({
+      "method": "cmake",
+      "name": "demo",
+      "url": "https://example.com/demo.git"
+  })
+  assert again == entry
+  assert [os.path.basename(call[0][0]) for call in runner.calls] == programs
+
+
+def test_cmake_method_requires_build_policy(tmp_path):
+  for build_policy in ("never", "manual"):
+    installer, runner, _root = _installer(tmp_path, build_policy=build_policy)
+    assert installer.ensure({
+        "method": "cmake",
+        "name": "demo",
+        "url": "https://example.com/demo.git"
+    }) is None
+    assert runner.calls == []
+
+
+def test_cmake_method_manual_build_policy_allows_named_provider(tmp_path):
+  # Operator-named providers are recorded in the manifest by the
+  # manual install path; a build for a recorded name is permitted.
+  installer, runner, root = _installer(tmp_path, build_policy="manual")
+  git_entry = installer.ensure({
+      "method": "git",
+      "name": "demo",
+      "url": "https://example.com/demo.git"
+  })
+  assert git_entry is not None
+  entry = installer.ensure({
+      "method": "cmake",
+      "name": "demo",
+      "url": "https://example.com/demo.git"
+  })
+  assert entry is not None
+  assert entry["method"] == "cmake"
+
+
+def test_cmake_method_degrades_without_cmake_or_cmakelists(tmp_path):
+  installer, runner, _root = _installer(tmp_path, build_policy="auto", present=("git",))
+  assert installer.ensure({
+      "method": "cmake",
+      "name": "demo",
+      "url": "https://example.com/demo.git"
+  }) is None
+  assert runner.calls == []
+
+  installer, runner, root = _installer(tmp_path, build_policy="auto")
+  src_dir = os.path.join(root, "src", "demo")
+  os.makedirs(src_dir)
+  # No CMakeLists.txt in the checkout: the build must not run.
+  assert installer.ensure({
+      "method": "cmake",
+      "name": "demo",
+      "url": "https://example.com/demo.git"
+  }) is None
+  assert runner.calls == []
+
+
+def test_cmake_method_rejects_bad_url_before_build(tmp_path):
+  installer, runner, _root = _installer(tmp_path, build_policy="auto")
+  assert installer.ensure({
+      "method": "cmake",
+      "name": "demo",
+      "url": "file:///etc/passwd"
+  }) is None
+  assert runner.calls == []
+
+
+def test_validate_provider_spec_accepts_cmake_with_url(tmp_path):
+  valid = {"method": "cmake", "name": "demo", "url": "https://example.com/demo.git"}
+  assert validate_provider_spec(valid) is None
+  rejected = {"method": "cmake", "name": "demo", "url": None}
+  assert validate_provider_spec(rejected) is not None
+  rejected = {"method": "wheel", "name": "demo", "url": "https://example.com/x.whl"}
+  assert validate_provider_spec(rejected) is not None
+
+
+def test_acquire_skips_cmake_proposal_without_build_policy(tmp_path):
+  installer, runner, _root = _installer(tmp_path, build_policy="never")
+  verdicts = {"cpp:demo/demo.h": ("EXTERNAL_UNRESOLVABLE", None)}
+
+  def finder(root_name, language=""):
+    return {"method": "cmake", "name": "demo", "url": "https://example.com/demo.git"}
+
+  installed = acquire_unresolvable(verdicts,
+                                   [],
+                                   installer,
+                                   "auto",
+                                   exists_fn=lambda root_name, language: False,
+                                   web_finder_fn=finder,
+                                   build_policy="never")
+  assert installed == []
+  assert runner.calls == []
+
+  installer, runner, _root = _installer(tmp_path, build_policy="auto")
+  installed = acquire_unresolvable(verdicts,
+                                   [],
+                                   installer,
+                                   "auto",
+                                   exists_fn=lambda root_name, language: False,
+                                   web_finder_fn=finder,
+                                   build_policy="auto")
+  assert [entry["method"] for entry in installed] == ["cmake"]

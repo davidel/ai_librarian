@@ -99,7 +99,9 @@ def _materialize_environment(raw_environment, config):
   strictness. `install_policy` gates whether discovered providers may
   be installed during a run: "never" (default) never installs,
   "manual" installs only operator-named providers, "auto" allows
-  deterministic discovery (stages 1-2) to install.
+  deterministic discovery (stages 1-2) to install. `build_policy`
+  gates the build-based methods (currently cmake install) on top:
+  same enum, default "never", because those run upstream build code.
   """
   allowed = frozenset(DEFAULTS["environment"])
   unknown = set(raw_environment) - allowed
@@ -114,6 +116,12 @@ def _materialize_environment(raw_environment, config):
     raise ConfigError(f"The environment.install_policy must be one of "
                       f"{sorted(_ENVIRONMENT_POLICIES)!r}, got {policy!r}")
   config.environment_policy = policy
+  build_policy = _as_str(raw_environment.get("build_policy", "never"),
+                         "environment.build_policy")
+  if build_policy not in _ENVIRONMENT_POLICIES:
+    raise ConfigError(f"The environment.build_policy must be one of "
+                      f"{sorted(_ENVIRONMENT_POLICIES)!r}, got {build_policy!r}")
+  config.environment_build_policy = build_policy
   providers = raw_environment.get("providers", [])
   if not isinstance(providers, list):
     raise ConfigError("The environment.providers must be a list of "
@@ -122,9 +130,10 @@ def _materialize_environment(raw_environment, config):
     if not isinstance(entry, dict) or "method" not in entry or "name" not in entry:
       raise ConfigError("Each environment.providers entry must be a dict "
                         "with method and name keys")
-    if entry["method"] not in ("git", "deb", "rpm", "wheel"):
+    if entry["method"] not in ("git", "deb", "rpm", "wheel", "cmake"):
       raise ConfigError(f"The environment.providers method must be one of "
-                        f"['deb', 'git', 'rpm', 'wheel'], got {entry['method']!r}")
+                        f"['cmake', 'deb', 'git', 'rpm', 'wheel'], "
+                        f"got {entry['method']!r}")
   config.environment_providers = [dict(entry) for entry in providers]
 
 

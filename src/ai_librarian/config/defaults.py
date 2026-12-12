@@ -178,9 +178,12 @@ DEFAULTS = {
     # by default: an empty root means no env is consulted and no
     # installer ever runs, so existing behavior is unchanged.
     # `install_policy`: "never" | "manual" | "auto".
+    # `build_policy`: same enum; a second opt-in for build-based
+    # methods (cmake install) that execute upstream build code.
     "environment": {
         "root": "",
         "install_policy": "never",
+        "build_policy": "never",
         # Operator-named providers for install_policy=manual: a list of
         # {method, name, url?} dicts. Only these install under manual;
         # "auto" installs discovered proposals regardless.

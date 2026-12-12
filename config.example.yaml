@@ -181,3 +181,27 @@ websearch:
   fetch_max_chars: 24000
   timeout_s: 10.0
   max_unknown_apis: 8
+
+# Environment folder for missing dependencies: when indexing hits an
+# EXTERNAL import whose source cannot be located, providers can be
+# fetched into this folder instead of failing. Disabled by default
+# (empty root: no env is consulted and nothing is installed).
+environment:
+  # Operator-chosen folder; relative paths resolve against the cwd.
+  root: ""
+  # "never" (default) never installs; "manual" installs only the
+  # operator-named providers below; "auto" also installs discovered
+  # proposals (declared manifests, then index probes, then the web
+  # finder when a gateway + websearch are configured).
+  install_policy: "never"
+  # Second opt-in for build-based methods (currently "cmake": clone a
+  # git provider and build + install it with CMake). These execute
+  # upstream build code, so they never run under install_policy
+  # alone.
+  build_policy: "never"
+  # Operator-named providers for install_policy=manual (method, name,
+  # and url for git/cmake):
+  # providers:
+  #   - method: "git"
+  #     name: "dcpl"
+  #     url: "https://github.com/davidel/dcpl.git"
