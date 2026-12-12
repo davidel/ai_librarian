@@ -1,108 +1,12 @@
 # MORE_FIXES — Multi-language packages, then environment installs
 
-Status: Parts A and 1b, C.1, Part B phases 1–2, the configure-env lever,
-and the fidelity fixes are implemented and committed (`3fa40d6`,
-`530b34d`, `9863f9f`, `f83c227`, `f5d9170`, `3b0ec87`, `f392745`;
-chaining/discovery fixes `da3d74d`, `e2e2`, `e2b9946`, `658aafd`).
-Latest live validation (`profile_lib-ng22.db`, configs
-`config-ng22.yaml`, logs `auto-index-ng22-{cold,warm}.log`): cold
-`local:dcpl` 2276 cpp symbols (2 deferred, exit 2) and cold
-`github:davidel/fast_tree` 155 symbols (117 cpp + 37 python + 1
-`::PyInit_fast_tree_pylib` counted in cpp; `languages=['python','cpp']`),
-warm fast_tree 155 symbols with 145 fresh skips, exit 0, no parse-child
-crash. The web provider finder (websearch + LLM extraction to the
-closed `{method, name, url}` schema, gated solely by the existing
-`install_policy: auto` — no new config knob) is implemented. The
-CMake build method (git clone → templated cmake configure/build to
-`cmake/<name>` under the env root) closes the `find_package` gap and
-is gated by a separate `build_policy: never|manual|auto` opt-in
-(default `never`), since it executes upstream build code; vcpkg/
-conan build methods remain deferred.
-`tools/superproxy` was
-extracted to the standalone PyPI package `superproxy` 0.3.0 and the
-vendored tree dropped (`ea144ff`); ai_librarian couples to it only via
-HTTP (`:9400`, handler names, `/healthz`), bound as the opt-in extra
-`superproxy = ["superproxy>=0.3"]` — deliberately not in main deps and
-not in the `dev`/`all` umbrellas. The ng22 re-validation also found
-and fixed an environment fault that had shadowed the correct libclang
-(see C.2); several C.2 symptoms recorded under the fault engine no
-longer reproduce. The C.2 re-probe is complete (see C.2):
-generation-layer dangling paths are live but no longer degrade
-parses for fast_tree under ng22; the fix candidate is re-scoped as
-optional hardening.
-
-The preceding status paragraph continues the historical record:
-environment folder for missing dependencies — config surface,
-installer (git/deb/rpm/wheel templated `shell=False` argv), source-env
-consumption (B.4.1) and discovery stages 1–2. Found by code reading
-before the first real run: the CMake reader captured
-`FetchContent_Declare` names but never their `GIT_REPOSITORY` URLs,
-so `auto` could propose only nameless providers and a git download
-of e.g. `dcpl` was impossible; the reader now records
-also records `declared_repositories` (name → stated URL) and discovery proposes
-git with that exact URL (`658aafd`). Real-world validation
-completed live (fresh store, `install_policy: auto`, `fast_tree`
-over its GitHub URL): the program cloned `dcpl` into the env
-folder from the address read out of `fast_tree`'s CMake and
-indexed both packages in one `auto-index` run — after two
-boundary fixes the live run forced (`e2b9946`: exported verdict
-keys are language-tagged, `lanes.py` owns the conversion, adapters
-own root extraction; `da3d74d`: discovery re-resolves
-unresolvable roots post-acquisition and queues hits; wheel
-staging no longer leaks empty package roots). Remaining fidelity
-Phase 2 (B.4.2 header-env) implemented and committed (`f5d9170`):
-environment-folder header dirs feed libclang parses as `-isystem`
-(discovered across the apt/rpm extracted trees and provider
-checkouts), cross the spawn boundary on `ParseRequest.include_dirs`,
-fold the dir set into the `flags_schema` cache tag, and publish
-into the gate's `system_include_dirs`. Live validation (fresh
-store, pybind11 + Eigen pre-provisioned under `env/src`, same
-auto-index` flow): `fast_tree` cpp symbols 278 → 294 — in that
-probe context (DB flags with a resolvable `Python.h`)
-`PYBIND11_MODULE` expanded through the real headers
-(`PyInit_fast_tree_pylib`, `pybind11_init_*`) — while verdicts and
-dependency edges hold (pybind11 was already KNOWN by compiler
-fallback; env headers feed parsing, not indexing). (Later live runs
-under the shadowed libclang-18.1.1 environment showed this does not
-hold in general — see the rewritten C.2; the ng22 re-validation does
-not reproduce the degradation, so the scratch-path question is open
-for re-probe, not settled either way.) Remaining
-fidelity gap at that point: heuristic flags persist and provider
-*fetching* for KNOWN-classified roots (e.g. pybind11) still needs
-operator pre-provisioning, since acquisition fires only on
-unresolvable roots. The configure-env lever then implemented and
-committed (`3b0ec87`): env-folder providers feed the CMake configure
-subprocess — `FETCHCONTENT_SOURCE_DIR_<NAME>` per declared repository
-present under `src/`, plus a generated stub-config prefix (one
-`<name>Config.cmake` per `src/` child `add_subdirectory`-ing the
-source tree; raw checkouts ship `*.cmake.in` templates, never usable
-configs) on `CMAKE_PREFIX_PATH`. A Step-0 probe against the real
-trees showed FetchContent-only, `-D<name>_DIR` and bare-prefix levers
-all fail while the stub prefix succeeds; the lever is manifest/env-
-driven for any package, inert with no env root, and degrades softly
-to heuristic flags on any configure failure. Live validation (fresh
-store `profile_lib-phase3b.db`, same `auto-index` flow): configure
-succeeds (27-entry compile DB), `fast_tree` dep-edges 29 → 40,
-`dcpl` unchanged (1208 symbols / 478 edges), symbol names clean
-under real TU context. Two pre-existing extractor traits DB-mode
-flags expose — NOT lever defects — surfaced on the phase3b
-comparison: (1) local variables emit as symbols per parse context,
-so heuristic header-TU parses multiplied them (220 normalized-name
-losses, mostly locals — index pollution that DB mode trims) — FIXED
-by the locals filter (`is_function_local` semantic-parent check in
-both walks; committed `f392745`); (2) macro-generated definitions
-recorded the macro spelling under the shadowed engine
-(`::PYBIND11_MODULE` instead of `PyInit_fast_tree_pylib`; likewise
-`TEST` ×6 in phase3e/phase3f stores) — not reproduced in the ng22
-store, where `::PyInit_fast_tree_pylib` is present and no
-`::PYBIND11_MODULE` junk symbol exists (see C.2). The earlier guess
-("the walk trusts `cursor.spelling` with no macro-expansion name
-resolution") was wrong; whether generation-layer path dangling was
-the cause, a contributing factor, or incidental under the fault
-engine is exactly what the C.2 re-probe must settle. Phase 3
-(stage-3 naming oracle implemented; the CMake build method closed
-the `find_package` gap behind its own `build_policy` opt-in, while
-vcpkg/conan build methods remain evidence-gated).
+Status: open items only. Parts A and 1b, C.1, Part B phases 1–2, the
+configure-env lever, the fidelity fixes, and the CMake build method are
+implemented and committed (see git history); their records have been
+removed from this document. What remains is the environment-install
+design record (Part B, kept as the reference
+for the remaining vcpkg/conan build methods), the re-scoped C.2 concern, and the next
+steps below.
 
 Goal: make mixed-language packages (e.g. a Python package whose native
 extension is C++, like `fast_tree`) index **all** of their languages, and
@@ -121,226 +25,6 @@ Conventions inherited from the project:
 * Tests exercise public behavior only — never `_`-prefixed internals.
 * Diff is shown hunk-by-hunk with rationale before any commit; never
   amend/squash; no `Co-Authored-By:`.
-
----
-
-## Part A — Multi-language packages (priority 1)
-
-### A.0 Current state (verified)
-
-* `PackageRecord.language` is a single scalar string
-  (`src/ai_librarian/models.py`, `PackageRecord`; validated by
-  `validate_language`). Symbols already carry their **own** `language`
-  (`SymbolMetadata.language`), which is what search filters on
-  (`sqlite_store.py` `symbols.language` column).
-* `indexer/source_loader.py:_detect_language(package_root, manifests)`
-  returns exactly one language: decisive manifest first (via
-  `_MANIFEST_KINDS_BY_LANGUAGE`, built from each adapter's
-  `MANIFEST_KINDS` — Python `pyproject`/`setup_py` before Cpp
-  `cmake`/`conanfile`/`vcpkg`), else extension-census winner.
-* `_derive_package_facts(package_root, manifests, language)` branches on
-  that single language to compute `import_roots`, `cmake_targets`,
-  `script_names`.
-* Consumers of `package.language`:
-  * `indexer/parse_stage.py`: `_session_parse` early-returns unless
-    `package.language == "cpp"`; the hard-fail guard is
-    `package.language == "cpp" and clang_session is None`.
-  * `indexer/gate_stage.py`: `adapter_for_language(package.language)` and
-    its `IMPORT_GROUPS` drive classification; `lane_root(raw,
-    package.language)` keys websearch lanes.
-  * `indexer/summarize.py`: `_web_context_for` filters lanes by
-    `lane_language(root) != package.language`; `_build_member_metadata`
-    stamps every symbol with `language=package.language`.
-* Per-file parsing is **already** extension-based
-  (`parsing/base.py:get_adapter(rel)`), so mixed trees already parse
-  file-by-file; only the package-level decisions above are single-lane.
-* `ExtractedSymbol` carries **no** language field; per-file language is
-  re-derived from the extension downstream (`indexer/graph.py`).
-* SQLite: `packages.language TEXT NOT NULL`; `upsert_package` writes the
-  column plus a `kv_package` JSON blob (`extra`). No schema migration
-  mechanism exists beyond the `meta` key/value singleton.
-* Existing test `test_python_manifest_outranks_cmake_presence`
-  (`tests/python/test_source_loader.py:541`) pins the current
-  Python-beats-CMake ranking — semantics change deliberately here.
-
-### A.1 Detection: `_detect_languages()` returns all languages
-
-In `indexer/source_loader.py`:
-
-1. Rename/extend `_detect_language` → `_detect_languages` returning a
-   **tuple of canonical tags in registration order** (PythonAdapter
-   first, then CppAdapter — same iteration order as
-   `_MANIFEST_KINDS_BY_LANGUAGE` today):
-   * **Manifest rule:** every language whose `MANIFEST_KINDS` intersect
-     the scanned manifest kinds is included. (`fast_tree`: pyproject +
-     setup_py + cmake → `("python", "cpp")`.)
-   * **Census rule (only when no manifest matched any language):**
-     every language whose extension census is **non-zero**. Today the
-     census takes the max; instead return all languages with count > 0.
-     Rationale: per-file parsing is extension-dispatched anyway, so a
-     stray `.py` in a C++ tree or `.cc` in a Python tree is already
-     being parsed — detection should describe reality, not crown a
-     winner. (Noise guard: census already walks the same ignored dirs
-     as the rest of the loader.)
-   * If nothing matched: same `SourceLoadError` as today.
-2. Keep a thin `_detect_language`-compatible shim only if call sites
-   need it during the transition; final state: no single-language
-   helper remains (Ruff will flag dead code anyway).
-3. Update both call sites in `source_loader.py` (local + remote load
-   paths) to pass the tuple through.
-
-### A.2 Model: `PackageRecord.languages` (primary kept for compat)
-
-In `models.py`:
-
-1. Add field `languages`: tuple of canonical tags, validated element-wise
-   with `validate_language`, non-empty, no duplicates; add `"languages"`
-   to `_TUPLE_LISTS` so `_Record` serialization round-trips it
-   (same mechanism as `import_roots`/`cmake_targets`).
-2. Keep `language` as the **primary** tag = `languages[0]`, same
-   validation as today. `language` remains the value written to the
-   `packages.language` column (see A.6), so existing stores and readers
-   keep working untouched; `languages` rides in the KV blob (`extra`)
-   and in `to_dict`/`from_dict`.
-3. Constructor stays backward-compatible for existing callers/tests:
-   accept `languages=None` → defaults to `(language,)`; when both are
-   given, require `languages[0] == language` (raise `ValueError`
-   otherwise). `_check_language` gains the tuple check.
-4. `_replace_install_spec` (`cli.py`) rebuilds records via
-   `type(package)(**{**vars(package), ...})` — verify the new field
-   flows through `vars()` automatically; add coverage in
-   `test_package_record_validations` / `test_wire_models_survive_pickle_roundtrip`.
-
-### A.3 Facts derivation is per-language, merged
-
-`_derive_package_facts(package_root, manifests, language)` →
-`_derive_package_facts(package_root, manifests, languages)`:
-
-* `import_roots`: merge the Python derivation **iff** `"python" in
-  languages` (today's code path unchanged otherwise).
-* `cmake_targets` / `cmake_origin`: merge **iff** `"cpp" in languages`
-  (today's CMake scan unchanged).
-* `script_names`: merged from all manifests regardless of language
-  (today's behavior; scripts are language-agnostic metadata).
-* `<x>_origin` fields only claimed when their language participates.
-
-### A.4 Parse stage: clang session when C++ participates
-
-In `indexer/parse_stage.py`:
-
-* `_session_parse`: run the whole-package libclang session when
-  `"cpp" in package.languages` (instead of `package.language == "cpp"`).
-  Non-C++ files in the tree keep going through the per-file
-  extension-dispatched loop as today.
-* Hard-fail guard: if `"cpp" in package.languages` and no clang session
-  is available, raise (same message/behavior as today) — a package that
-  declares C++ and cannot get libclang must not silently degrade to
-  structural parsing. Python-only packages are unaffected.
-* Compile-DB flag resolution already keys off the package root/files;
-  no change needed beyond the two guards above.
-
-### A.5 Gate stage: classify every participating language
-
-In `indexer/gate_stage.py` (and `indexer/import_gate.py` only if a seam
-requires it):
-
-* Iterate over `package.languages`; for each, use
-  `adapter_for_language(language)` and its `IMPORT_GROUPS`
-  (`("python",)` / `("cpp_local", "cpp_system")`) to classify that
-  language's imports. The verdict ladder
-  (`ImportGate.classify(raw_import, language)` — local → indexed →
-  known → external) is already language-parameterized; lanes are
-  already language-tagged (`indexer/lanes.py:lane_root`), and
-  `websearch_stage.py` already handles mixed lane keys.
-* Websearch lane keys: `lane_root(raw, language)` per origin language
-  (today: `package.language`).
-* The `package.language == "cpp"` special cases in the gate (system-dir
-  handling) become `"cpp" in package.languages` checks scoped to the
-  C++ import groups.
-
-### A.6 Summarize: per-symbol language from its file's adapter
-
-In `indexer/summarize.py`:
-
-* `_build_member_metadata`: `language=` comes from the symbol's own
-  file — `get_adapter(symbol.relative_path)` → its `LANGUAGE_NAME` —
-  falling back to `package.language` when the extension is unregistered
-  (should not happen for parsed files, but keeps the record valid).
-* `_web_context_for`: lane filter compares `lane_language(root)` against
-  per-symbol/per-file language instead of the package scalar, so a C++
-  symbol in a mixed package still receives its `cpp:` websearch digests
-  and a Python symbol does not.
-* `SymbolMetadata.language` validation unchanged (still one canonical
-  tag per symbol — correct by construction once stamped per-file).
-
-Note: `ExtractedSymbol` deliberately does **not** gain a language field;
-extension dispatch already answers "which language is this file" at every
-stage that needs it, and re-deriving avoids a second source of truth
-across the parse-child wire (`parsing/proto.py` stays untouched).
-
-### A.7 Persistence: no migration needed
-
-* `packages.language` column keeps storing the primary tag (A.2);
-  existing rows read back with `languages == (language,)`.
-* `languages` persists inside the `kv_package` blob (`extra`) via
-  `_Record.to_dict`; `get_package` reconstructs it. Older blobs without
-  the key default to `(language,)` on load.
-* `symbols.language` is already per-symbol — search/SQL filters need no
-  change. `upsert_package`/`delete_package` otherwise untouched.
-
-### A.8 Tests (public behavior only, no `_` poking)
-
-New/updated in `tests/python/test_source_loader.py`:
-
-* Mixed tree (pyproject + setup.py + CMakeLists.txt + `.py` + `.cc`
-  files) loads as `languages == ("python", "cpp")`,
-  `language == "python"`, `cmake_targets` and `import_roots` both
-  populated. (Replaces the ranking pin in
-  `test_python_manifest_outranks_cmake_presence` — update that test's
-  expectation and docstring to the new multi-language contract.)
-* Manifest-less mixed tree (only sources): census returns both
-  languages present.
-* Single-language trees unchanged (Python-only → `("python",)`;
-  CMake-only → `("cpp",)`).
-* Unknown tree still raises `SourceLoadError`.
-
-`tests/python/test_models.py`:
-
-* `PackageRecord` with `languages=("python", "cpp")` validates and
-  round-trips through `to_dict`/`from_dict` and pickle; mismatched
-  `language` vs `languages[0]` raises; duplicate/empty/unknown tags
-  raise; legacy dict without `languages` loads as `(language,)`.
-* `_replace_install_spec` preserves `languages`.
-
-`tests/python/test_storage_sqlite.py`:
-
-* Package round-trip preserves `languages`; legacy row (primary only)
-  reads back as a 1-tuple.
-
-`tests/python/test_indexer_pipeline.py` (or the stage test module):
-
-* Mixed package: gate classifies both the Python imports and the C++
-  `cpp_local`/`cpp_system` includes (verdict map contains both
-  language-tagged keys); an unresolvable C++-only include lands in a
-  `cpp:` websearch lane while Python imports resolve normally.
-* Mixed package with clang session available: C++ files go through the
-  session path (libclang-accurate symbols present with
-  `language == "cpp"` on the persisted `SymbolMetadata`), Python files
-  persist with `language == "python"`; a targeted search filtered by
-  `--lang cpp` returns only the C++ symbols.
-* Mixed package with C++ present but clang unavailable: hard failure
-  (existing guard semantics), Python-only package unaffected.
-
-Regression: full suite green; the previously-failing census/ranking
-expectations updated as above. Run yapf + Ruff on every touched file.
-
-### A.9 Out of scope for Part A
-
-* No change to adapters, wire protocol (`parsing/proto.py`), query
-  engine, MCP server, or search CLI (`--lang` already takes one tag and
-  that's correct per-symbol).
-* No language *override* CLI/config knob (detection becomes honest
-  instead of overridable). Revisit only if a real tree misdetects.
 
 ---
 
@@ -469,7 +153,7 @@ Public surface (hand-written classes, no dataclasses):
    (`ImportGate` indexed rung). Summarize prompts then carry real API
    summaries instead of websearch digests.
 2. **Header env for libclang (phase 1, C++ only):** when a C++ project
-   participates (Part A), header dirs under `apt-root`/`rpm-root`
+   participates, header dirs under `apt-root`/`rpm-root`
    (`usr/include`, `usr/include/<triple>`, `usr/lib/gcc/.../include` —
    discovered by walking the extracted tree for `include/` dirs) are:
    * appended to the heuristic wrapper argv in
@@ -653,42 +337,19 @@ scripts and stay phase-2 opt-in regardless of stage.
 * Regression: with `environment` unset (default), full suite behavior is
   byte-identical to today.
 
-### B.8 Phasing
+### B.8 Remaining
 
-1. **B.1–B.4.1 + B.5 stages 1–2** config + installer (git/deb/rpm/wheel)
-   + source env + declared-dep/deterministic discovery — the 80% case
-   (`fast_tree` → `dcpl`-style discovery, no websearch involved).
-2. **B.4.2** header env for libclang (argv + `ParseRequest` field +
-   `flags_schema` + gate system dirs).
-3. **B.5 stage 3** websearch+LLM naming oracle — implemented (gated by
-   `install_policy: auto` only). The **CMake build method** (git clone →
-   templated cmake configure/build into `cmake/<name>`) is implemented
-   behind the separate `build_policy` opt-in; **vcpkg/conan build
-   methods** remain deferred.
-
-Part C tasks are independent and can land at any point (before, between,
-or after Parts A/B) as their own small commits.
+Implemented (removed from this record): B.1–B.4.1 + B.5 stages 1–2, B.4.2
+header env, B.5 stage 3 (websearch+LLM naming oracle, gated by
+`install_policy: auto` only), and the CMake build method (git clone →
+templated cmake configure/build into `cmake/<name>`, separate
+`build_policy` opt-in). **Remaining:** vcpkg/conan build methods,
+evidence-gated — take up only with a design note if a real tree needs
+them.
 
 ---
 
 ## Part C — Small fixes (independent, any time)
-
-### C.1 `_MAX_RESPONSE_BYTES` env-overridable (DONE, env only)
-
-Implemented env-only, per operator decision: the global is overridable
-from the environment **only** — deliberately no config-file key, no
-`Config.websearch` field, no constructor knob, no service threading.
-A safety bound does not need a flag chain.
-
-* `websearch/http.py`: `_MAX_RESPONSE_BYTES` is now
-  `env_value("WS_MAX_RESPONSE_BYTES", int, 2_000_000)` (import-time,
-  leaf `config/env.py` helper; malformed values fail loudly with
-  `ConfigError`). `RequestsHttp.request` enforcement unchanged.
-* Tests (`test_websearch.py`): subprocess probe driving the real
-  `RequestsHttp` against a stub `requests` module — default cap
-  rejects oversized bodies, raised cap accepts, lowered cap rejects,
-  malformed env fails at import. Public behavior only; the global
-  itself is never asserted on.
 
 ### C.2 Shadowed libclang engine + generated-DB scratch paths — RE-PROBED: dangling live, parses unaffected
 
@@ -702,71 +363,6 @@ with its own design note. The originally feared blast radius
 (entry-point symbol, junk macro symbol, phantom verdict) did not
 materialize under ng22; the severed python↔cpp bridge (zero
 cross-language edges) remains open on its own terms.
-
-#### Environment root cause (found and fixed, no code change)
-
-All phase3e/phase3f-era evidence was produced under a stale
-`libclang 18.1.1` (sighingnow lineage) whose files shadowed
-`libclang-ng 22.1.4.2` in the same site-packages `clang/` tree:
-hash-verified `RECORD` ownership attributed the shadowing files to
-18.1.1, so `clang.__version__` and the loaded native library were
-18.1.1 despite the ng22 wheel being installed (`pyproject.toml`
-requires `libclang-ng>=22.1`; the backend pins the library via
-`Config.set_library_file(_library_path())` in
-`clang_ng_backend.py`, and the bindings check symbol presence only,
-never version numbers — nothing failed loudly). The clang cache key
-(`clang_cache.py:_cache_key`) fingerprints `clang.__version__`,
-which read as `None` → `"unknown"` under 18.1.1, so caches written
-by the two engines were indistinguishable until the fix.
-
-Fix (environment only, verified): `pip uninstall -y libclang`
-(18.1.1; `Required-by:` empty) + `pip install
---force-reinstall libclang-ng==22.1.4.2`. Afterwards
-`clang.__version__ == "22.1.4.2"`, packaged files hash-match the
-ng22 `RECORD`, `clang_getClangVersion()` reports `22.1.4`, and
-caches written by 18.1.1 fail load cleanly
-(`TranslationUnitLoadError`) and fall through to cold re-parse —
-safe to leave in place. Decisive probe (subprocess-isolated,
-`ulimit -c 0`): fresh save→load→walk of
-`dcpl/include/dcpl/threadpool.h` under 22.1.4.2 OK (33 symbols;
-deterministic segfault under 18.1.1), and a full session cold parse
-(1978 symbols, 3 TUs) followed by warm replay (0 TUs re-parsed, no
-crash) — the exact operation that killed children under 18.1.1.
-The AST replay-walk segfaults were therefore an 18.1.1 engine bug
-(a known libclang deserialization fragility class), not a defect in
-the walk or the cache code. The quarantine/tombstone mitigation
-implemented earlier and then cut by operator decision stays cut;
-its rationale (a tombstone-less loop) is now moot for this symptom.
-
-#### ng22 live re-validation (cold + warm)
-
-`config-ng22.yaml` (based on `config-phase3f.yaml`, pre-provisioned
-`env/src/{dcpl,pybind11,Eigen}`), store `profile_lib-ng22.db`,
-logs `auto-index-ng22-{cold,warm}.log`, both runs under `ulimit -c 0`:
-
-* Cold (`EXIT_COLD=2`): `local:dcpl` 2276 cpp symbols, 2257 LLM
-  calls, 25 fresh skips, 2 deferred; `github:davidel/fast_tree`
-  155 symbols (cpp 117 + python 37, plus `::PyInit_fast_tree_pylib`
-  counted among cpp), 154 LLM calls, 1 fresh skip, 0 deferred,
-  2 websearch calls. Compile DB generated (27 entries); dcpl parsed
-  via its discovered env-tree `compile_commands.json` (80 files,
-  4 session TUs); fast_tree 18 files / 3 session TUs.
-* Warm (`EXIT_WARM=0`): fast_tree only — 155 symbols, 10 LLM calls,
-  145 fresh skips, 0 deferred, 0 websearch calls; 18 files /
-  3 session TUs parsed again, no parse-child crash. (A warm CLI
-  re-parse of dcpl itself was not exercised this run; dcpl warm
-  replay is covered by the subprocess probe above.)
-* Store comparison vs `profile_lib-phase3f.db`: ng22 2430 symbols
-  (dcpl 2276; fast_tree cpp 117 + python 37) / 1050 deps vs
-  phase3f 1327 symbols (dcpl 1205; fast_tree cpp 85 + python 37) /
-  518 deps. `::PyInit_fast_tree_pylib` present in ng22 (absent in
-  phase3f); junk `::PYBIND11_MODULE` gone; the `TEST` macro family
-  (60 in phase3f) gone (remaining `::test` matches are legitimate
-  `nlohmann::detail` functions). No new core dumps.
-* Caveats: cold exit 2 is dcpl's 2 deferred symbols (identity not
-  yet pinned); `nlohmann::detail` summarization warnings (empty LLM
-  reply at `max_tokens=16384`) are non-fatal; the warm log still
-  shows `Environment installer: pip download fast_tree_pylib failed`.
 
 #### Re-probe verdict (token-free; probe script and artifacts were scratch-local and are gone with scratch — the live-validation recipe now lives in `scripts/e2e2/README.md`)
 
@@ -826,88 +422,7 @@ No LLM calls: path inspection on a generated DB plus direct
   `_deps/<name>-src` → real env trees when the lever is active;
   discovered DBs with the same shape need the same treatment.
 
-#### Original (18.1.1-era) record — superseded above
-
-Status at the time (root-caused under the fault engine, fix
-deliberately not yet designed): the blast radius is one entry-point
-symbol, one junk macro symbol, a severed python↔cpp bridge, and one
-phantom verdict — not worth chasing ahead of the generation-layer
-design it implies.
-
-* Symptom (phase3e/phase3f live stores, `github:davidel/fast_tree`):
-  `PyInit_fast_tree_pylib` absent, `::PYBIND11_MODULE` present as a
-  junk function symbol; the binding implementations
-  (`fast_tree::pymod::*`) are present; zero python→cpp dependency
-  edges (18 python-origin edges stay inside Python, 22 cpp-origin
-  edges inside C++); phantom `EXTERNAL_UNRESOLVABLE`
-  `python:fast_tree_pylib` verdict (the package's own extension
-  module treated as an external to fetch). `TEST` ×6 macro-name
-  symbols are the same family.
-* Root cause (generation layer, NOT the walk): generated compile-DB
-  entries reference the ephemeral build scratch —
-  `-I…/.compile-db-scratch/_deps/dcpl-src/include` (glued form) and
-  separated `-isystem <scratch>/…` — which `generate_compile_db`
-  deletes after configure. `_rewrite_scratch_paths` rewrites the
-  separated form to `<root>/_deps/…` (still nonexistent) and does
-  not rewrite glued `-I<scratch>/…` at all. Session DB-flag parses
-  therefore degrade near-empty (probe: dcpl DB-mode 80 symbols /
-  51 covered vs heuristic 1959 / 68); the per-file rescue does the
-  real work with heuristic flags, under which `Python.h` is
-  unresolved, preprocessing of pybind11 headers aborts early, the
-  `PYBIND11_MODULE` macro definition never becomes available, and
-  the invocation is recorded by its macro token. Under faithful
-  flags (resolvable `Python.h`) libclang expands the paste macro
-  correctly — the walk is innocent.
-* Secondary unexplained fact: `FETCHCONTENT_SOURCE_DIR_DCPL` did
-  not redirect dcpl sources to the env tree in generated entries
-  (`_deps/dcpl-src/src/*.cc` persisted). Reason not yet pinned.
-* Candidate fix shape (to be designed, not yet approved): generated
-  DB entries must never reference ephemeral build-scratch paths —
-  rewrite glued and separated scratch prefixes generically, and map
-  `_deps/<name>-src` prefixes to the real env trees when the
-  configure-env lever is active (the lever already knows the
-  mapping). A discovered (not generated) DB with the same dangling
-  shape needs the same treatment (the dcpl env-tree
-  `compile_commands.json` exhibits it).
-* Related, same park-it decision — AST replay-walk segfault: some
-  cached session ASTs (11 of 114 sampled) load cleanly but segfault
-  `clang_visitChildren` on replay-walk, deterministically, content-
-  dependent (large TUs; dcpl's 11 MB batch crashes across three
-  independently written generations). The cache writer is atomic
-  and sound; this is libclang deserialization fragility, not
-  corruption. Pre-existing at HEAD (baseline code crashes
-  identically): a warm replay kills the parse child and fails that
-  package's indexing. A quarantine-and-retry mitigation was
-  implemented, live-proven (phase3e self-healed), then **cut by
-  operator decision**: without a tombstone for crash-prone plans it
-  loops forever (crash → cold retry → re-store crasher → crash
-  next warm run). Proper fix candidates, unscoped: root-cause the
-  crashing cursor kinds under gdb, or tombstone quarantined plans
-  so they are never replayed/re-stored. The AST cache key also does
-  not version extractor changes (clang version + plan + flags
-  only), so warm replay can retain pre-fix baked-in spellings —
-  candidate: a walk-schema component in the cache key.
-
----
-
 ## Next steps
-
-Done: items 1–2, step 1b, Part B phases 1–2, the web finder (B.5
-stage 3), the configure-env lever, and the fidelity fixes — all
-committed (see Status). Step 1b's record,
-kept for reference: `_session_parse` / hard-fail guard key off adapter
-attributes `REQUIRES_SESSION_PARSE` (default False) and
-`SESSION_BACKEND`; session-result import grouping goes through the
-`session_import_groups` adapter hook (registration rejects a
-session-backed adapter that does not override it; `rescue_fn` is
-injected unconditionally); gate spelling_roots / declared attribution
-key off the `DECLARED_FILE_ATTRIBUTION` capability flag (a backend
-property, not a language property; `declared_edges` /
-`attributed_calls` in `run_state.py` and the stats dict);
-`query/fetcher._interpretation` dispatches per symbol via the adapter
-`interpretation` hook. Identity-shaped checks stay explicit:
-`classify_cpp`, gate bracket-include handling, stats-key *values*,
-`LANGUAGE_TAGS`.
 
 Open, in suggested order:
 
