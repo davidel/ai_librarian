@@ -49,6 +49,22 @@ FIXTURES = {
         "sha": "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03",
         "workspace": "include",
     },
+    # Operator's paired C++ repos: fast_tree FetchContent-declares
+    # dcpl (its URL is captured automatically under
+    # install_policy=auto). Pins match the scratch-validated
+    # clones used for the live environment-folder validation
+    # (see scripts/e2e2/README.md). Whole-repo workspaces: both
+    # repos are mixed-layout (fast_tree adds a python/ tree).
+    "dcpl": {
+        "url": "https://github.com/davidel/dcpl.git",
+        "sha": "3f10a43e5a98fa77a28ed2febb8e50a6b5f65d62",
+        "workspace": ".",
+    },
+    "fast_tree": {
+        "url": "https://github.com/davidel/fast_tree.git",
+        "sha": "94c1a2c8073862e45bb11df3501ade21ce20e998",
+        "workspace": ".",
+    },
     # Headers-only C++ fixture: same include-root shape as fmt (the
     # workspace "include/pybind11" resolves its include root one level
     # up, so <pybind11/pybind11.h> self-includes map to workspace

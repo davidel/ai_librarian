@@ -768,7 +768,7 @@ logs `auto-index-ng22-{cold,warm}.log`, both runs under `ulimit -c 0`:
   reply at `max_tokens=16384`) are non-fatal; the warm log still
   shows `Environment installer: pip download fast_tree_pylib failed`.
 
-#### Re-probe verdict (token-free; `.chatty/scratch/probe_c2_reprobe.py`, artifacts in `.chatty/scratch/c2-reprobe/`)
+#### Re-probe verdict (token-free; probe script and artifacts were scratch-local and are gone with scratch — the live-validation recipe now lives in `scripts/e2e2/README.md`)
 
 No LLM calls: path inspection on a generated DB plus direct
 `ClangSession` parses in isolated subprocesses.

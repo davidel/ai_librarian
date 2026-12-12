@@ -87,6 +87,41 @@ root-relative). The rig lives in `scripts/e2e2/`.
     # 4) optional: eyeball the store
     python3 scripts/e2e2/inspect_store.py --db scripts/e2e2/build/index.db
 
+## Environment-folder live validation
+
+The `[environment]` block in `config.example.yaml` turns this rig
+into the live-validation recipe for the environment-folder layer
+(download-to-provision, source-env, header-env and the CMake
+configure-env lever; see `docs/MORE_FIXES.md` Part B). The recipe
+was validated against the operator's paired repos — `dcpl` and
+`fast_tree` — pinned in `scripts/e2e3/fetch_fixtures.py`
+(dcpl `3f10a43e5a98fa77a28ed2febb8e50a6b5f65d62`,
+fast_tree `94c1a2c8073862e45bb11df3501ade21ce20e998`).
+
+- **Empty env is the interesting case.** With an empty
+  `build/env/` and `install_policy: "auto"`, indexing fast_tree
+  captures the dcpl URL from its CMake `FetchContent` declaration
+  and clones dcpl into `build/env/src/dcpl` itself. After a run,
+  `build/env/.env-manifest.json` records each provisioned
+  provider (`method`, `url`, `path`, `installed_at`) — inspect it
+  to confirm what was fetched vs pre-provisioned.
+- **KNOWN roots are not fetched.** Operator providers fire only
+  on unresolvable external roots; pybind11/Eigen-class roots
+  classify as known via compiler fallback, so pre-provision them
+  by hand under `build/env/src/` (clone or copy) before indexing
+  — the validated run did exactly this.
+- **Deps-first ordering.** Index dcpl first (from the env tree
+  once provisioned), then fast_tree, into the same store — the
+  deps-first invariant the pipeline requires.
+- **`build_policy: "auto"` enables the cmake build method**
+  (clone + templated configure/build into `build/env/cmake/`),
+  which executes upstream build code and is therefore opt-in
+  separately from `install_policy`. It is covered by unit tests
+  but had no live validation at the time of writing.
+- Flip `install_policy` to `"auto"` in your copy of the config to
+  reproduce the validated cold/warm runs; leave it `"never"` for
+  the demo-repo rig above (no network, no installs).
+
 ## Recorded baselines
 
 | run | chat model | index | score | notes |

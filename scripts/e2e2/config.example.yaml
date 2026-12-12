@@ -70,6 +70,22 @@ index_store_uri: "sqlite:scripts/e2e2/build/index.db"
 source_lookup_paths:
   - "scripts/e2e2"
 
+environment:
+  # Provider folder for externally provisioned dependencies:
+  # src/ (git clones), cmake/ (built prefixes), wheels/ and
+  # .env-manifest.json. Under build/ => gitignored via
+  # .gitignore in this folder. See "Environment-folder live
+  # validation" in README.md.
+  root: "scripts/e2e2/build/env"
+  # never|manual|auto. "auto" is the sole gate for discovery
+  # installs (stage-1/2 probes) and the websearch+LLM finder.
+  install_policy: "never"
+  # never|manual|auto. Separate opt-in for the cmake build
+  # method, which executes upstream build code; the download
+  # methods never enable it implicitly.
+  build_policy: "never"
+  # providers: {}   # optional operator-declared overrides
+
 websearch:
   backends: ["brightdata", "tavily", "serper", "duckduckgo"]
   backend_urls:
