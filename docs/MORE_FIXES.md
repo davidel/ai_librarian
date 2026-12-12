@@ -36,11 +36,32 @@ store, pybind11 + Eigen pre-provisioned under `env/src`, same
 (`PyInit_fast_tree_pylib`, `pybind11_init_*`) — while verdicts and
 dependency edges hold (pybind11 was already KNOWN by compiler
 fallback; env headers feed parsing, not indexing). Remaining
-fidelity gap: heuristic flags persist (CMake configure-env —
-`CMAKE_PREFIX_PATH` / `FETCHCONTENT_SOURCE_DIR_*` — not wired, by
-scope), and provider *fetching* for KNOWN-classified roots (e.g.
-pybind11) still needs operator pre-provisioning, since
-acquisition fires only on unresolvable roots. Phase 3 (stage-3
+fidelity gap at that point: heuristic flags persist and provider
+*fetching* for KNOWN-classified roots (e.g. pybind11) still needs
+operator pre-provisioning, since acquisition fires only on
+unresolvable roots. The configure-env lever then implemented and
+committed (`3b0ec87`): env-folder providers feed the CMake configure
+subprocess — `FETCHCONTENT_SOURCE_DIR_<NAME>` per declared repository
+present under `src/`, plus a generated stub-config prefix (one
+`<name>Config.cmake` per `src/` child `add_subdirectory`-ing the
+source tree; raw checkouts ship `*.cmake.in` templates, never usable
+configs) on `CMAKE_PREFIX_PATH`. A Step-0 probe against the real
+trees showed FetchContent-only, `-D<name>_DIR` and bare-prefix levers
+all fail while the stub prefix succeeds; the lever is manifest/env-
+driven for any package, inert with no env root, and degrades softly
+to heuristic flags on any configure failure. Live validation (fresh
+store `profile_lib-phase3b.db`, same `auto-index` flow): configure
+succeeds (27-entry compile DB), `fast_tree` dep-edges 29 → 40,
+`dcpl` unchanged (1208 symbols / 478 edges), symbol names clean
+under real TU context. Two pre-existing extractor traits DB-mode
+flags expose — NOT lever defects — remain as fidelity gaps: (1) local
+variables emit as symbols per parse context, so heuristic header-TU
+parses multiplied them (220 normalized-name losses, mostly locals,
+on the phase3b comparison — index pollution that DB mode trims);
+(2) macro-generated definitions record the macro spelling
+(`::PYBIND11_MODULE` instead of `PyInit_fast_tree_pylib`; likewise
+`TEST` ×6) — the walk trusts `cursor.spelling` with no macro-
+expansion name resolution. Each wants its own fix. Phase 3 (stage-3
 oracle + build methods) remains evidence-gated.
 
 Goal: make mixed-language packages (e.g. a Python package whose native
