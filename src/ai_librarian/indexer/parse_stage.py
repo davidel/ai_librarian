@@ -46,6 +46,10 @@ class ParseStage:
     env_include_dirs: environment-folder header directories
       (layer B.4.2); appended as ``-isystem`` to every session argv
       and published into the gate's system-include set.
+    env_cmake_env: environment mapping for the CMake configure
+      subprocess (the configure-env lever: FetchContent source dirs
+      + stub-config prefix from `parsing.cmake_env`); empty/None
+      leaves generation env-neutral.
   """
 
   def __init__(self,
@@ -59,7 +63,8 @@ class ParseStage:
                compile_db_timeout_s=None,
                compile_db_max_groups=None,
                parse_idle_timeout_s=120,
-               env_include_dirs=()):
+               env_include_dirs=(),
+               env_cmake_env=None):
     self._package = package
     self._workspace = workspace
     self._store = store
@@ -71,6 +76,7 @@ class ParseStage:
     self._compile_db_max_groups = compile_db_max_groups
     self._parse_idle_timeout_s = float(parse_idle_timeout_s)
     self._env_include_dirs = tuple(env_include_dirs or ())
+    self._env_cmake_env = dict(env_cmake_env or {})
     #: Flag resolution scratch: resolved once per run, then published
     #: into RunState for the run stats.
     self._flag_groups = None
@@ -100,17 +106,20 @@ class ParseStage:
   def _flags_schema_for(self, flag_groups):
     """Cache-schema tag for one session parse (Part B layer B.4.2).
 
-    Legacy values stay byte-identical when no environment headers are
-    active (``None`` heuristic, ``"cdb-v1"`` DB); with env headers the
-    tag gains ``+env-<digest>`` — a short hash of the sorted resolved
-    paths — so a warm degraded cache built without them is never
-    reused with them, and a changed env set re-partitions.
+    Legacy values stay byte-identical when no environment contribution
+    is active (``None`` heuristic, ``"cdb-v1"`` DB); with env headers
+    or a configure env the tag gains ``+env-<digest>`` — a short hash
+    of the sorted resolved paths plus the sorted ``name=value``
+    configure-env pairs — so a warm degraded cache built without them
+    is never reused with them, and a changed env set re-partitions.
     """
     base = "cdb-v1" if flag_groups is not None else None
-    if not self._env_include_dirs:
+    if not self._env_include_dirs and not self._env_cmake_env:
       return base
-    digest = hashlib.sha1("\n".join(sorted(
-        self._env_include_dirs)).encode("utf-8")).hexdigest()[:8]
+    parts = list(self._env_include_dirs)
+    parts.extend(
+        f"{name}={value}" for name, value in sorted(self._env_cmake_env.items()))
+    digest = hashlib.sha1("\n".join(sorted(parts)).encode("utf-8")).hexdigest()[:8]
     return f"{base or 'heuristic'}+env-{digest}"
 
   def _record_flag_degradation(self, reason, detail):
@@ -147,7 +156,8 @@ class ParseStage:
                    else DEFAULT_GENERATE_TIMEOUT_S),
         max_groups=(self._compile_db_max_groups
                     if self._compile_db_max_groups is not None else DEFAULT_MAX_GROUPS),
-        generate=None)
+        generate=None,
+        env=self._env_cmake_env or None)
     if entries is None:
       self._flag_source = "heuristic"
       _LOG.info("Compile-db unavailable for %s: heuristic flags", package_root)

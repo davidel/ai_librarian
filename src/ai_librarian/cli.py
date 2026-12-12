@@ -216,7 +216,8 @@ def _index_one(target,
         compile_db_timeout_s=config.indexer["compile_db_timeout_s"],
         compile_db_max_groups=config.indexer["compile_db_max_groups"],
         parse_pool=parse_pool,
-        env_include_dirs=_env_include_dirs(config))
+        env_include_dirs=_env_include_dirs(config),
+        env_cmake_env=_env_cmake_env(config, loaded.manifests))
     stats = pipeline.run()
     # compile-db → heuristic degradations: warned at point of occurrence
     # by the pipeline; here they are
@@ -264,6 +265,49 @@ def _effective_lookup_paths(config):
     if src not in paths:
       paths.append(src)
   return paths
+
+
+def _cmake_stub_prefix(config):
+  """Dir holding generated stub `<name>Config.cmake` files.
+
+  Sibling of the index-store DB (``<db dir>/cmake-stub-prefix``):
+  derivable state with the store's lifecycle, outside both the
+  workspace and the operator's env root. Returns ``""`` when the
+  store URI is not a sqlite path (the stub lever then stays off).
+  """
+  uri = getattr(config, "index_store_uri", "") or ""
+  for scheme in ("sqlite://", "sqlite:", "sqlite:/"):
+    if uri.startswith(scheme):
+      path = os.path.expanduser(uri[len(scheme):])
+      break
+  else:
+    return ""
+  # Absolute: the configure subprocess runs with cwd=<workspace>, so a
+  # relative prefix would silently miss (probe-caught live).
+  return os.path.abspath(os.path.join(os.path.dirname(path), "cmake-stub-prefix"))
+
+
+def _env_cmake_env(config, manifests):
+  """CMake configure env from the env root (configure-env lever).
+
+  ``FETCHCONTENT_SOURCE_DIR_<NAME>`` for declared repositories with a
+  provisioned checkout, plus a stub-config prefix for `find_package`
+  consumers (see `parsing.cmake_env`). Computed per package run, like
+  ``_env_include_dirs``, so providers acquired mid-run already count.
+  Empty mapping = generation stays env-neutral.
+  """
+  root = getattr(config, "environment_root", "") or ""
+  if not root:
+    return {}
+  from ai_librarian.indexer.env_discovery import declared_repositories
+  from ai_librarian.parsing.cmake_env import compute_cmake_env
+  try:
+    return compute_cmake_env(root,
+                             declared_repositories(manifests),
+                             stub_prefix=_cmake_stub_prefix(config) or None)
+  except OSError as error:
+    _LOG.warning("CMake configure env unavailable for %s: %s", root, error)
+    return {}
 
 
 def _env_include_dirs(config):

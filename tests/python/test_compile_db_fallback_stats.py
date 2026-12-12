@@ -224,5 +224,65 @@ def test_run_heuristic_request_has_no_schema(store, clang, tmp_path, monkeypatch
   assert request.flags_schema is None
 
 
+def _captured_schema(store, clang, tmp_path, monkeypatch, package_id, **extra):
+  """Run one cpp package and return the captured ParseRequest schema."""
+  import ai_librarian.indexer.parse_stage as parse_stage_module
+  root = os.path.join(str(tmp_path), "ws")
+  _write(root, "a.cpp", "int a_fn() { return 1; }\n")
+  package = _package(package_id, package_id)
+  transport = FakeLLM(model="m1")
+  gateway = _gateway(transport)
+  _queue_summaries(transport, 4)
+  captured = {}
+
+  class _CaptureExecutor(ParseExecutor):
+
+    def run(self, request):
+      captured["request"] = request
+      return super().run(request)
+
+  monkeypatch.setattr(parse_stage_module, "ParseExecutor", _CaptureExecutor)
+  IndexPipeline(store,
+                gateway,
+                package,
+                str(tmp_path),
+                compile_commands="auto",
+                clang_session=clang,
+                **extra).run()
+  return captured["request"]
+
+
+def test_cmake_env_tags_heuristic_schema_with_env_digest(store, clang, tmp_path,
+                                                         monkeypatch):
+  """Configure-env lever: a non-empty env_cmake_env tags the heuristic
+  schema with +env-<digest> so caches partition away from no-env runs."""
+  env = {"CMAKE_PREFIX_PATH": "/stubs", "FETCHCONTENT_SOURCE_DIR_DCPL": "/env/src/dcpl"}
+  request = _captured_schema(store,
+                             clang,
+                             tmp_path,
+                             monkeypatch,
+                             "local:envschema",
+                             env_cmake_env=env)
+  assert request.flag_groups is None
+  assert request.flags_schema is not None
+  assert request.flags_schema.startswith("heuristic+env-")
+  # Different env content → different digest (re-partition, no reuse).
+  changed = _captured_schema(store,
+                             clang,
+                             tmp_path,
+                             monkeypatch,
+                             "local:envschema2",
+                             env_cmake_env={"CMAKE_PREFIX_PATH": "/other"})
+  assert changed.flags_schema != request.flags_schema
+  # Empty env keeps the legacy None tag.
+  plain = _captured_schema(store,
+                           clang,
+                           tmp_path,
+                           monkeypatch,
+                           "local:envschema3",
+                           env_cmake_env={})
+  assert plain.flags_schema is None
+
+
 if __name__ == "__main__":  # pragma: no cover
   raise SystemExit(pytest.main([__file__]))

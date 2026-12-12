@@ -256,15 +256,20 @@ def _generator_command(package_root):
   return None
 
 
-def _default_runner(argv, cwd, timeout_s):
+def _default_runner(argv, cwd, timeout_s, env=None):
   """Real subprocess runner: (returncode, captured stderr).
 
   A missing generator binary (`FileNotFoundError` — the
   "missing tool on PATH" case) and any other spawn `OSError` degrade
   to ``returncode=None``: the caller treats it like a nonzero exit and
   falls back to heuristic flags. Indexing never hard-fails because the
-  tool is absent.
+  tool is absent. ``env`` (when given) is merged over the parent
+  environment — the configure-env lever (`cmake_env.compute_cmake_env`).
   """
+  merged = None
+  if env:
+    merged = dict(os.environ)
+    merged.update(env)
   try:
     completed = subprocess.run(  # noqa: S603 — fixed argv, no shell
         argv,
@@ -272,6 +277,7 @@ def _default_runner(argv, cwd, timeout_s):
         timeout=timeout_s,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
+        env=merged,
     )
   except subprocess.TimeoutExpired as exc:
     return None, _cap(exc.stderr)
@@ -291,7 +297,8 @@ def _cap(stderr):
 def generate_compile_db(package_root,
                         timeout_s=DEFAULT_GENERATE_TIMEOUT_S,
                         runner=None,
-                        make_runner=None):
+                        make_runner=None,
+                        env=None):
   """Produce `<package_root>/compile_commands.json`; path or ``None``.
 
   Runs the project's own configure (cmake, meson, or the make dry-run
@@ -315,6 +322,11 @@ def generate_compile_db(package_root,
       timeout_s) -> (stdout bytes|None, stderr bytes|None, reason|None)`;
       ``None`` uses the real subprocess. The make generator is
       stdout-driven, hence the distinct seam.
+    env: extra environment for the configure subprocess (the
+      configure-env lever); ``None``/empty inherits the parent
+      environment unchanged. Passed to the runner as an ``env=``
+      keyword only when non-empty, so injected 3-arg fakes keep
+      working untouched.
   """
   root = os.path.realpath(package_root)
   argv = _generator_command(root)
@@ -337,7 +349,10 @@ def generate_compile_db(package_root,
   try:
     run = runner or _default_runner
     try:
-      returncode, stderr = run(argv, root, timeout_s)
+      if env:
+        returncode, stderr = run(argv, root, timeout_s, env=env)
+      else:
+        returncode, stderr = run(argv, root, timeout_s)
     except OSError as exc:
       # Missing generator binary on PATH (or any spawn failure): the
       # soft-fail contract — degrade to heuristic flags.
@@ -685,7 +700,8 @@ def resolve_flag_source(package_root,
                         timeout_s=DEFAULT_GENERATE_TIMEOUT_S,
                         max_groups=DEFAULT_MAX_GROUPS,
                         generate=None,
-                        on_degradation=None):
+                        on_degradation=None,
+                        env=None):
   """Precedence resolver: `(entries, source_name)` or `(None, None)`.
 
   Order: explicit configured path → discovered
@@ -737,7 +753,10 @@ def resolve_flag_source(package_root,
   generation_miss = ("generate-failed", root)
   if mode == "auto":
     produce = generate or generate_compile_db
-    produced = produce(root, timeout_s=timeout_s)
+    if env:
+      produced = produce(root, timeout_s=timeout_s, env=env)
+    else:
+      produced = produce(root, timeout_s=timeout_s)
     if produced:
       entries, miss = _stage(load_compile_db(produced), produced)
       if entries is not None:

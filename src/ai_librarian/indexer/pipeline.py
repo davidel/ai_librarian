@@ -109,7 +109,8 @@ class IndexPipeline:
                max_context_lines=15,
                parse_idle_timeout_s=120,
                parse_pool=None,
-               env_include_dirs=()):
+               env_include_dirs=(),
+               env_cmake_env=None):
     self._package = package
     #: Item-level deferral ledger (repair-pass bookkeeping). Key is the
     #: tuple of the item's member ids, value carries reason ("llm",
@@ -140,7 +141,8 @@ class IndexPipeline:
         max_context_lines=max(1, int(max_context_lines)),
         parse_idle_timeout_s=float(parse_idle_timeout_s),
         parse_pool=parse_pool,
-        env_include_dirs=list(env_include_dirs or ()))
+        env_include_dirs=list(env_include_dirs or ()),
+        env_cmake_env=dict(env_cmake_env or {}))
 
   def _build_stages(self,
                     store,
@@ -161,7 +163,8 @@ class IndexPipeline:
                     max_context_lines,
                     parse_idle_timeout_s,
                     parse_pool,
-                    env_include_dirs=()):
+                    env_include_dirs=(),
+                    env_cmake_env=None):
     # Stages are constructed once, with their collaborators named
     # explicitly: each constructor is the stage's whole contract, so a
     # wiring mistake is a TypeError here instead of an AttributeError
@@ -181,7 +184,8 @@ class IndexPipeline:
         compile_db_timeout_s=compile_db_timeout_s,
         compile_db_max_groups=compile_db_max_groups,
         parse_idle_timeout_s=parse_idle_timeout_s,
-        env_include_dirs=env_include_dirs)
+        env_include_dirs=env_include_dirs,
+        env_cmake_env=env_cmake_env)
     self._gate_stage = GateStage(store,
                                  package,
                                  source_lookup_paths=source_lookup_paths,
