@@ -1,11 +1,28 @@
 # MORE_FIXES — Multi-language packages, then environment installs
 
-Status: Part A and step 1b implemented and committed (`3fa40d6`,
-`530b34d`); `dcpl` + `fast_tree` CLI-indexed into the scratch store
-(`fast_tree`: 278 cpp + 37 python symbols, `languages=['python','cpp']`;
-compile DB generation failed without pybind11, so heuristic-flag
-libclang session via AST cache — see Part B evidence). Part C.1 done
-(env-only). Part B Phase 1 implemented and committed (`f83c227`):
+Status: Parts A and 1b, C.1, Part B phases 1–2, the configure-env lever,
+and the fidelity fixes are implemented and committed (`3fa40d6`,
+`530b34d`, `9863f9f`, `f83c227`, `f5d9170`, `3b0ec87`, `f392745`;
+chaining/discovery fixes `da3d74d`, `e2e2`, `e2b9946`, `658aafd`).
+Latest live validation (`profile_lib-ng22.db`, configs
+`config-ng22.yaml`, logs `auto-index-ng22-{cold,warm}.log`): cold
+`local:dcpl` 2276 cpp symbols (2 deferred, exit 2) and cold
+`github:davidel/fast_tree` 155 symbols (117 cpp + 37 python + 1
+`::PyInit_fast_tree_pylib` counted in cpp; `languages=['python','cpp']`),
+warm fast_tree 155 symbols with 145 fresh skips, exit 0, no parse-child
+crash. Part B Phase 3 (websearch/LLM naming oracle + build methods)
+is not started and remains evidence-gated. `tools/superproxy` was
+extracted to the standalone PyPI package `superproxy` 0.3.0 and the
+vendored tree dropped (`ea144ff`); ai_librarian couples to it only via
+HTTP (`:9400`, handler names, `/healthz`), bound as the opt-in extra
+`superproxy = ["superproxy>=0.3"]` — deliberately not in main deps and
+not in the `dev`/`all` umbrellas. The ng22 re-validation also found
+and fixed an environment fault that had shadowed the correct libclang
+(see C.2); several C.2 symptoms recorded under the fault engine no
+longer reproduce, and the generation-layer path question is reopened
+for re-probe rather than assumed root-caused.
+
+The preceding status paragraph continues the historical record:
 environment folder for missing dependencies — config surface,
 installer (git/deb/rpm/wheel templated `shell=False` argv), source-env
 consumption (B.4.1) and discovery stages 1–2. Found by code reading
@@ -37,9 +54,10 @@ probe context (DB flags with a resolvable `Python.h`)
 (`PyInit_fast_tree_pylib`, `pybind11_init_*`) — while verdicts and
 dependency edges hold (pybind11 was already KNOWN by compiler
 fallback; env headers feed parsing, not indexing). (Later live runs
-showed this does not hold in general: the session's DB-flag parses
-degrade on dangling generated-DB scratch paths and the per-file
-rescue leaves the macro unexpanded — see C.2.) Remaining
+under the shadowed libclang-18.1.1 environment showed this does not
+hold in general — see the rewritten C.2; the ng22 re-validation does
+not reproduce the degradation, so the scratch-path question is open
+for re-probe, not settled either way.) Remaining
 fidelity gap at that point: heuristic flags persist and provider
 *fetching* for KNOWN-classified roots (e.g. pybind11) still needs
 operator pre-provisioning, since acquisition fires only on
@@ -63,14 +81,17 @@ comparison: (1) local variables emit as symbols per parse context,
 so heuristic header-TU parses multiplied them (220 normalized-name
 losses, mostly locals — index pollution that DB mode trims) — FIXED
 by the locals filter (`is_function_local` semantic-parent check in
-both walks; pending commit review with this doc); (2) macro-generated
-definitions record the macro spelling (`::PYBIND11_MODULE` instead
-of `PyInit_fast_tree_pylib`; likewise `TEST` ×6). The earlier guess
+both walks; committed `f392745`); (2) macro-generated definitions
+recorded the macro spelling under the shadowed engine
+(`::PYBIND11_MODULE` instead of `PyInit_fast_tree_pylib`; likewise
+`TEST` ×6 in phase3e/phase3f stores) — not reproduced in the ng22
+store, where `::PyInit_fast_tree_pylib` is present and no
+`::PYBIND11_MODULE` junk symbol exists (see C.2). The earlier guess
 ("the walk trusts `cursor.spelling` with no macro-expansion name
-resolution") was wrong — the root cause is generation-layer path
-dangling (C.2); the walk records expansions faithfully whenever
-preprocessing succeeds. Phase 3 (stage-3 oracle + build methods)
-remains evidence-gated.
+resolution") was wrong; whether generation-layer path dangling was
+the cause, a contributing factor, or incidental under the fault
+engine is exactly what the C.2 re-probe must settle. Phase 3
+(stage-3 oracle + build methods) remains evidence-gated.
 
 Goal: make mixed-language packages (e.g. a Python package whose native
 extension is C++, like `fast_tree`) index **all** of their languages, and
@@ -641,13 +662,118 @@ A safety bound does not need a flag chain.
   malformed env fails at import. Public behavior only; the global
   itself is never asserted on.
 
-### C.2 Generated-DB scratch paths dangle (`PyInit_fast_tree_pylib` absent) — DEFERRED
+### C.2 Shadowed libclang engine + generated-DB scratch paths — REOPENED FOR RE-PROBE
 
-Status: root-caused (probe-verified), fix deliberately not yet
-designed. Operator decision: record here, solve later; the blast
-radius is one entry-point symbol, one junk macro symbol, a severed
-python↔cpp bridge, and one phantom verdict — not worth more
-chasing ahead of the generation-layer design it implies.
+Status: the symptoms below were recorded under a faulted environment
+and do not reproduce under libclang-ng 22.1.4.2. The generation-layer
+scratch-path question is reopened for re-probe; no fix is designed
+or approved. Operator decision stands: record here, solve later if
+the re-probe shows a real defect; the originally feared blast radius
+(entry-point symbol, junk macro symbol, severed python↔cpp bridge,
+phantom verdict) is re-scoped by the re-probe, not assumed.
+
+#### Environment root cause (found and fixed, no code change)
+
+All phase3e/phase3f-era evidence was produced under a stale
+`libclang 18.1.1` (sighingnow lineage) whose files shadowed
+`libclang-ng 22.1.4.2` in the same site-packages `clang/` tree:
+hash-verified `RECORD` ownership attributed the shadowing files to
+18.1.1, so `clang.__version__` and the loaded native library were
+18.1.1 despite the ng22 wheel being installed (`pyproject.toml`
+requires `libclang-ng>=22.1`; the backend pins the library via
+`Config.set_library_file(_library_path())` in
+`clang_ng_backend.py`, and the bindings check symbol presence only,
+never version numbers — nothing failed loudly). The clang cache key
+(`clang_cache.py:_cache_key`) fingerprints `clang.__version__`,
+which read as `None` → `"unknown"` under 18.1.1, so caches written
+by the two engines were indistinguishable until the fix.
+
+Fix (environment only, verified): `pip uninstall -y libclang`
+(18.1.1; `Required-by:` empty) + `pip install
+--force-reinstall libclang-ng==22.1.4.2`. Afterwards
+`clang.__version__ == "22.1.4.2"`, packaged files hash-match the
+ng22 `RECORD`, `clang_getClangVersion()` reports `22.1.4`, and
+caches written by 18.1.1 fail load cleanly
+(`TranslationUnitLoadError`) and fall through to cold re-parse —
+safe to leave in place. Decisive probe (subprocess-isolated,
+`ulimit -c 0`): fresh save→load→walk of
+`dcpl/include/dcpl/threadpool.h` under 22.1.4.2 OK (33 symbols;
+deterministic segfault under 18.1.1), and a full session cold parse
+(1978 symbols, 3 TUs) followed by warm replay (0 TUs re-parsed, no
+crash) — the exact operation that killed children under 18.1.1.
+The AST replay-walk segfaults were therefore an 18.1.1 engine bug
+(a known libclang deserialization fragility class), not a defect in
+the walk or the cache code. The quarantine/tombstone mitigation
+implemented earlier and then cut by operator decision stays cut;
+its rationale (a tombstone-less loop) is now moot for this symptom.
+
+#### ng22 live re-validation (cold + warm)
+
+`config-ng22.yaml` (based on `config-phase3f.yaml`, pre-provisioned
+`env/src/{dcpl,pybind11,Eigen}`), store `profile_lib-ng22.db`,
+logs `auto-index-ng22-{cold,warm}.log`, both runs under `ulimit -c 0`:
+
+* Cold (`EXIT_COLD=2`): `local:dcpl` 2276 cpp symbols, 2257 LLM
+  calls, 25 fresh skips, 2 deferred; `github:davidel/fast_tree`
+  155 symbols (cpp 117 + python 37, plus `::PyInit_fast_tree_pylib`
+  counted among cpp), 154 LLM calls, 1 fresh skip, 0 deferred,
+  2 websearch calls. Compile DB generated (27 entries); dcpl parsed
+  via its discovered env-tree `compile_commands.json` (80 files,
+  4 session TUs); fast_tree 18 files / 3 session TUs.
+* Warm (`EXIT_WARM=0`): fast_tree only — 155 symbols, 10 LLM calls,
+  145 fresh skips, 0 deferred, 0 websearch calls; 18 files /
+  3 session TUs parsed again, no parse-child crash. (A warm CLI
+  re-parse of dcpl itself was not exercised this run; dcpl warm
+  replay is covered by the subprocess probe above.)
+* Store comparison vs `profile_lib-phase3f.db`: ng22 2430 symbols
+  (dcpl 2276; fast_tree cpp 117 + python 37) / 1050 deps vs
+  phase3f 1327 symbols (dcpl 1205; fast_tree cpp 85 + python 37) /
+  518 deps. `::PyInit_fast_tree_pylib` present in ng22 (absent in
+  phase3f); junk `::PYBIND11_MODULE` gone; the `TEST` macro family
+  (60 in phase3f) gone (remaining `::test` matches are legitimate
+  `nlohmann::detail` functions). No new core dumps.
+* Caveats: cold exit 2 is dcpl's 2 deferred symbols (identity not
+  yet pinned); `nlohmann::detail` summarization warnings (empty LLM
+  reply at `max_tokens=16384`) are non-fatal; the warm log still
+  shows `Environment installer: pip download fast_tree_pylib failed`.
+
+#### What remains open (re-scoped)
+
+* Zero python→cpp and zero cpp→python dependency edges in **both**
+  stores, and 0 deps involving `PyInit_fast_tree_pylib`, even though
+  the symbol now exists. The bridge question is therefore *not*
+  explained by the macro-expansion symptom and needs its own probe:
+  does anything emit an edge from the Python import side to the
+  extension entry point, and should the `fast_tree_pylib` installer
+  attempt (phantom-fetch shape) be suppressed once the symbol
+  resolves locally?
+* The generated-DB scratch-path code question is *not* proven fixed:
+  no code changed in `compile_db.py` between phase3f and ng22, yet
+  the symptoms vanished. Re-probe under ng22 whether generated DBs
+  still reference ephemeral `.compile-db-scratch/_deps/...` paths,
+  whether `_rewrite_scratch_paths` still misses glued `-I<scratch>`
+  prefixes, and whether session DB-flag parses still degrade
+  (earlier probe under 18.1.1: 80 symbols/51 covered vs heuristic
+  1959/68). Only if the re-probe shows live dangling does the
+  candidate fix shape below apply.
+* Secondary unexplained fact, still open:
+  `FETCHCONTENT_SOURCE_DIR_DCPL` did not redirect dcpl sources to
+  the env tree (`_deps/dcpl-src/src/*.cc` persisted in generated
+  DBs). Masked in the ng22 run because dcpl was indexed from its
+  env-tree discovered DB.
+* Candidate fix shape (only if re-probe shows live dangling; to be
+  designed, not yet approved): generated DBs never reference
+  ephemeral scratch — rewrite glued + separated prefixes, map
+  `_deps/<name>-src` → real env trees when the lever is active;
+  discovered DBs with the same shape need the same treatment.
+
+#### Original (18.1.1-era) record — superseded above
+
+Status at the time (root-caused under the fault engine, fix
+deliberately not yet designed): the blast radius is one entry-point
+symbol, one junk macro symbol, a severed python↔cpp bridge, and one
+phantom verdict — not worth chasing ahead of the generation-layer
+design it implies.
 
 * Symptom (phase3e/phase3f live stores, `github:davidel/fast_tree`):
   `PyInit_fast_tree_pylib` absent, `::PYBIND11_MODULE` present as a
@@ -705,41 +831,49 @@ chasing ahead of the generation-layer design it implies.
 
 ---
 
-## Sequencing
+## Next steps
 
-1. Part A (multi-language) → tests → diff review → commit (separate).
-1b. Language generalization: replace capability-shaped `"cpp"` checks
-    in generic stages with adapter seams, behavior-preserving, its own
-    diff review + commit before any second session-backed language.
-    Implemented (pending commit review):
-    * `parse_stage._session_parse` / hard-fail guard — adapter class
-      attributes `REQUIRES_SESSION_PARSE` (default False) and
-      `SESSION_BACKEND` instead of `"cpp" in package.languages`;
-      session file filter keys off the same flag.
-    * Session-result import grouping — `session_import_groups` adapter
-      hook replaces the hand-built `cpp_system`/`cpp_local` splits in
-      the parse stage; registration rejects a session-backed adapter
-      that does not override it. (The earlier `adapter_cls is
-      CppAdapter` rescue wiring was already gone: `rescue_fn` is
-      injected unconditionally.)
-    * `gate_stage` spelling_roots / declared attribution —
-      `DECLARED_FILE_ATTRIBUTION` capability flag (a backend
-      property, not a language property); `cpp_declared_edges` /
-      `cpp_attributed_calls` renamed to `declared_edges` /
-      `attributed_calls` in `run_state.py` and the stats dict.
-    * `query/fetcher._interpretation` — per-symbol dispatch via the
-      adapter `interpretation` hook (symbol language tag, falling
-      back to the package primary), fixing mixed packages whose
-      non-primary symbols previously returned `unknown`.
-    Identity-shaped checks stay explicit: `classify_cpp`, gate
-    bracket-include handling, stats-key *values*, `LANGUAGE_TAGS`.
-2. ~~Index `dcpl` via CLI; read run stats — first valid measurement of
-   missing-header impact. Then `fast_tree` under Part A.~~ **Done**
-   (see Status; the evidence narrowed Part B — env folder optional, no
-   indexer change required for these two repos).
-3. Part B phase 1 → review → commit; phases 2–3 each gated on real-run
-   evidence that phase 1 was insufficient.
-4. Fidelity fixes (locals filter + partition-local coverage) → review
-   → commit. C.2 (generated-DB scratch paths / `PyInit_*` absent +
-   AST replay-walk segfault) deferred by operator decision — solve
-   later, after its own design note; not a phase-3 prerequisite.
+Done: items 1–2, step 1b, Part B phases 1–2, the configure-env lever,
+and the fidelity fixes — all committed (see Status). Step 1b's record,
+kept for reference: `_session_parse` / hard-fail guard key off adapter
+attributes `REQUIRES_SESSION_PARSE` (default False) and
+`SESSION_BACKEND`; session-result import grouping goes through the
+`session_import_groups` adapter hook (registration rejects a
+session-backed adapter that does not override it; `rescue_fn` is
+injected unconditionally); gate spelling_roots / declared attribution
+key off the `DECLARED_FILE_ATTRIBUTION` capability flag (a backend
+property, not a language property; `declared_edges` /
+`attributed_calls` in `run_state.py` and the stats dict);
+`query/fetcher._interpretation` dispatches per symbol via the adapter
+`interpretation` hook. Identity-shaped checks stay explicit:
+`classify_cpp`, gate bracket-include handling, stats-key *values*,
+`LANGUAGE_TAGS`.
+
+Open, in suggested order:
+
+1. **C.2 re-probe under libclang-ng 22.1.4.2** (see C.2): check
+   generated DBs for ephemeral `.compile-db-scratch/_deps/...`
+   references and glued `-I<scratch>` misses in
+   `_rewrite_scratch_paths`, and re-measure session DB-flag parse
+   quality vs heuristic flags. Decide: close C.2 as an
+   environment-fault artifact, or design the generation-layer fix
+   (its own design note + review before code).
+2. **Python↔cpp bridge probe**: with `::PyInit_fast_tree_pylib` now
+   indexed, find why there are still zero cross-language edges and
+   0 deps involving it, and whether the
+   `pip download fast_tree_pylib failed` installer attempt should be
+   suppressed once the symbol resolves locally.
+3. **Pin the 2 deferred dcpl symbols** behind cold exit 2 (identity
+   not yet recorded) and confirm whether they are the known
+   `mlmisc/dataset_base.py`-style cycle shape or something new.
+4. **Warm CLI re-parse of dcpl** to close the replay coverage gap
+   (fast_tree warm replay is live-confirmed; dcpl warm replay is
+   probe-confirmed only). Include the still-unexplained
+   `FETCHCONTENT_SOURCE_DIR_DCPL` non-redirection check while
+   there.
+5. **Choose the fork**: design C.2's generation-layer fix if step 1
+   shows live dangling; resume Part B Phase 3 (stage-3
+   websearch/LLM naming oracle with the closed
+   `{method,name,url}` schema — never an executed command — plus
+   build methods vcpkg/conan/CMake install), evidence-gated as
+   before; or use the current index as-is for Q&A.
