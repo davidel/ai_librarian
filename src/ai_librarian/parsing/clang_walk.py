@@ -14,13 +14,19 @@ from ai_librarian.parsing.clang_ng_backend import (
     SKIP_KINDS,
     collect_calls,
     is_function_local,
+    leading_comments_for,
     qualified_name,
     usr_hash,
 )
 from ai_librarian.parsing.clang_plan import _WRAPPER_PREFIX
 
 
-def walk_symbols(cursor, out, seen_ids, package_root, def_keys=None):
+def walk_symbols(cursor,
+                 out,
+                 seen_ids,
+                 package_root,
+                 def_keys=None,
+                 comments_by_file=()):
   """Pre-order extraction with multi-file attribution.
 
   Backend-walk semantics: the same ``_KIND_MAP`` / ``_SKIP_KINDS`` /
@@ -35,6 +41,9 @@ def walk_symbols(cursor, out, seen_ids, package_root, def_keys=None):
   ``_dedup`` attribute a shared symbol to its defining file instead of
   the lexically-first declaration.
   """
+  # ``comments_by_file`` is the caller's per-TU COMMENT-token index
+  # (see ``clang_ng_backend.comment_index``), keyed by realpath so
+  # in-package files resolve exactly as cursors do.
   # Explicit stack, not ``walk_preorder``: package closures nest
   # template instantiations deep enough to overflow Python's recursion
   # limit through fresh closures — the failed ctypes visitor callback
@@ -42,11 +51,11 @@ def walk_symbols(cursor, out, seen_ids, package_root, def_keys=None):
   stack = [cursor]
   while stack:
     c = stack.pop()
-    _walk_one(c, out, seen_ids, package_root, def_keys)
+    _walk_one(c, out, seen_ids, package_root, def_keys, comments_by_file)
     stack.extend(reversed(list(c.get_children())))
 
 
-def _walk_one(c, out, seen_ids, package_root, def_keys=None):
+def _walk_one(c, out, seen_ids, package_root, def_keys=None, comments_by_file=()):
   """Map one cursor into ExtractedSymbol (backend-walk semantics)."""
   from ai_librarian.models import ExtractedSymbol
 
@@ -123,6 +132,8 @@ def _walk_one(c, out, seen_ids, package_root, def_keys=None):
           # USR is the semantic identity (rename-in = new symbol).
           ast_hash=usr_hash(c),
           docstring="",
+          leading_comments=leading_comments_for(comments_by_file, real,
+                                                c.extent.start.line),
           keywords=(),
           calls=body_calls,
           parent_symbol_id=parent_id,

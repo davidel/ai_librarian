@@ -269,3 +269,70 @@ def test_parse_error_on_grammar_failure():
   # The rest of the file still parses normally.
   mixed = _extract("def good():\n    return 1\n\ndef f(:\n")
   assert [s.qualified_name for s in mixed.symbols] == ["pkg.mod.good", "pkg.mod.f"]
+
+
+def test_leading_comments_attach_only_when_adjacent():
+  """The comment block directly above a definition becomes its
+  `leading_comments`; a blank-line gap breaks attachment, and the
+  in-body docstring is unaffected (it already reaches the summarizer
+  via the raw source slice)."""
+  result = _extract("""
+# File banner.
+
+
+# Detached docs (blank line below).
+
+
+# Adjacent docs for add.
+# Second line.
+def add(a, b):
+    \"\"\"Add numbers.\"\"\"
+    return a + b
+
+
+def plain():
+    return 1
+
+
+@deco
+def decorated():
+    return 2
+
+
+# Class docs.
+class Greeter:
+    \"\"\"Greets people.\"\"\"
+
+    # Method lead.
+    def greet(self):
+        return "hi"
+
+
+# Global docs.
+VERSION = "1.0"
+
+# Trailing comment attaches to nothing.
+""")
+  by_name = {s.qualified_name: s for s in result.symbols}
+  assert by_name["pkg.mod.add"].leading_comments == (
+      "Adjacent docs for add.\nSecond line.")
+  assert by_name["pkg.mod.add"].docstring == "Add numbers."
+  assert by_name["pkg.mod.plain"].leading_comments == ""
+  assert by_name["pkg.mod.decorated"].leading_comments == ""
+  assert by_name["pkg.mod.Greeter"].leading_comments == "Class docs."
+  assert by_name["pkg.mod.Greeter"].docstring == "Greets people."
+  assert by_name["pkg.mod.Greeter.greet"].leading_comments == "Method lead."
+  assert by_name["pkg.mod.VERSION"].leading_comments == "Global docs."
+
+
+def test_leading_comments_above_decorator_attach():
+  """A comment directly above a decorator line documents the decorated
+  definition (the anchor is the decorated_definition wrapper)."""
+  result = _extract("""
+# Cached computation.
+@functools.lru_cache
+def expensive(x):
+    return x
+""")
+  by_name = {s.qualified_name: s for s in result.symbols}
+  assert by_name["pkg.mod.expensive"].leading_comments == "Cached computation."

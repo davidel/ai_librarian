@@ -11,6 +11,7 @@ no structural walking here (see cpp_walk).
 
 from ai_librarian.models import ExtractedSymbol, ModuleImports
 from ai_librarian.parsing.base import _node_text
+from ai_librarian.parsing.comments import preceding_block
 
 
 def _parse_enum_value(text, previous):
@@ -40,7 +41,7 @@ class _CppHeaderData:
 
 class _CppScanMixin:
 
-  def _collect_header(self, module_node, source, file_path, namespace=""):
+  def _collect_header(self, module_node, source, file_path, comments, namespace=""):
     """Module-scope context + namespace-scope C++ constant symbols.
 
     `using namespace std;` is recorded verbatim as context — never
@@ -58,7 +59,7 @@ class _CppScanMixin:
       if node.type == "preproc_include":
         import_lines.append(_node_text(node, source).strip())
       elif node.type == "preproc_def":
-        symbol, pair = self._extract_define(node, source, file_path)
+        symbol, pair = self._extract_define(node, source, file_path, comments)
         if symbol is not None:
           constant_symbols.append(symbol)
           constant_pairs.append(pair)
@@ -74,7 +75,11 @@ class _CppScanMixin:
           nested_ns = namespace
           if name_node is not None:
             nested_ns = f"{namespace}{_node_text(name_node, source).strip()}::"
-          nested = self._collect_header(body, source, file_path, namespace=nested_ns)
+          nested = self._collect_header(body,
+                                        source,
+                                        file_path,
+                                        comments,
+                                        namespace=nested_ns)
           constant_symbols.extend(nested.symbols)
           constant_pairs.extend(nested.constants)
       elif node.type in ("declaration", "type_definition"):
@@ -82,6 +87,7 @@ class _CppScanMixin:
         for symbol, pair in self._declaration_constants(node,
                                                         source,
                                                         file_path,
+                                                        comments,
                                                         namespace=namespace):
           constant_symbols.append(symbol)
           constant_pairs.append(pair)
@@ -91,6 +97,7 @@ class _CppScanMixin:
         enum_symbols, enum_pairs = self._enum_constants(node,
                                                         source,
                                                         file_path,
+                                                        comments,
                                                         namespace=namespace)
         constant_symbols.extend(enum_symbols)
         constant_pairs.extend(enum_pairs)
@@ -101,7 +108,7 @@ class _CppScanMixin:
         symbols=constant_symbols,
     )
 
-  def _declaration_constants(self, node, source, file_path, namespace=""):
+  def _declaration_constants(self, node, source, file_path, comments, namespace=""):
     """Constant symbols from one namespace-scope declaration.
 
     Handles const/constexpr variable bindings (requires an init
@@ -112,7 +119,11 @@ class _CppScanMixin:
     enum_node = next((c for c in node.named_children if c.type == "enum_specifier"),
                      None)
     if enum_node is not None:
-      return self._enum_constants(enum_node, source, file_path, namespace)
+      return self._enum_constants(enum_node,
+                                  source,
+                                  file_path,
+                                  comments,
+                                  namespace=namespace)
     declarator = node.child_by_field_name("declarator")
     type_node = node.child_by_field_name("type")
     if declarator is None or type_node is None:
@@ -148,6 +159,7 @@ class _CppScanMixin:
         end_line=node.end_point[0] + 1,
         ast_hash=self.normalized_hash(node, source),
         docstring="",
+        leading_comments=preceding_block(comments, node.start_point[0]),
         # The binding is the content; has_body=False is for
         # declaration-only functions/methods.
         has_body=True,
@@ -157,7 +169,7 @@ class _CppScanMixin:
       preview = preview[:77] + "..."
     return [(symbol, (name, preview))]
 
-  def _enum_constants(self, node, source, file_path, namespace=""):
+  def _enum_constants(self, node, source, file_path, comments, namespace=""):
     """Enumerators of one enum declaration -> constant symbols.
 
     Values fall back to C++ semantics (sequential from 0) when no
@@ -204,12 +216,13 @@ class _CppScanMixin:
               end_line=child.end_point[0] + 1,
               ast_hash=self.normalized_hash(child, source),
               docstring="",
+              leading_comments=preceding_block(comments, child.start_point[0]),
               has_body=True,
           ))
       pairs.append((name, value_text))
     return constants, pairs
 
-  def _extract_define(self, node, source, file_path):
+  def _extract_define(self, node, source, file_path, comments):
     """A value `#define` -> one constant symbol.
 
     Function-like macros (they carry a parameter list) are skipped:
@@ -235,6 +248,7 @@ class _CppScanMixin:
         end_line=node.end_point[0] + 1,
         ast_hash=self.normalized_hash(node, source),
         docstring="",
+        leading_comments=preceding_block(comments, node.start_point[0]),
         has_body=True,
     )
     preview = " ".join(_node_text(value_node, source).split())

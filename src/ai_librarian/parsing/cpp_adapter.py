@@ -424,8 +424,19 @@ def merge_header_and_impl(parse_results):
 
   * ``coordinates`` → the definition (the body fetch_symbol_source shows),
   * ``decl_coordinates`` → the header declaration,
+  * ``leading_comments`` → the definition's own comments when present,
+    else the header declaration's (documentation conventionally sits on
+    the declaration, so the header comment usually wins by absence),
   * the class's own symbol keeps the header span (its declaration *is*
     its definition for discovery purposes).
+
+  Pairing covers methods and free functions (both are declaration/
+  definition-split callables). A definition pairs with a declaration
+  only when exactly one declaration carries its qualified name —
+  overloads share qualified names, and pairing the wrong overload's
+  decl span/comments onto a definition would be worse than none.
+  Unpaired body-less declarations (no definition in the package,
+  ambiguous overload sets) survive as their own symbols.
 
   Args:
     parse_results: List of ParseResult, one per file, from CppAdapter.
@@ -434,33 +445,41 @@ def merge_header_and_impl(parse_results):
     list[ExtractedSymbol]: Merged symbol list (order: input order,
     definition files first at package level; callers sort by symbol_id).
   """
-  method_decls = {}  # qualified_name -> ExtractedSymbol (header decl)
-  method_defs = {}  # qualified_name -> ExtractedSymbol (definition)
+  decl_candidates = {}  # qualified_name -> [declaration symbols]
+  def_names = set()
   for result in parse_results:
     for symbol in result.symbols:
-      if symbol.kind != "method":
+      if symbol.kind not in ("method", "function"):
         continue
       if symbol.has_body:
-        method_defs.setdefault(symbol.qualified_name, symbol)
+        def_names.add(symbol.qualified_name)
       else:
-        method_decls.setdefault(symbol.qualified_name, symbol)
+        decl_candidates.setdefault(symbol.qualified_name, []).append(symbol)
+  # Unambiguous pairings only: qualified_name -> the single declaration.
+  paired_decls = {}
+  for name, candidates in decl_candidates.items():
+    if len(candidates) == 1 and name in def_names:
+      paired_decls[name] = candidates[0]
+  paired_decl_ids = {id(decl) for decl in paired_decls.values()}
   merged_symbols = []
   for result in parse_results:
     kept = []
     for symbol in result.symbols:
-      if symbol.kind == "method" and not symbol.has_body:
-        if symbol.qualified_name in method_defs:
-          continue  # the definition's record carries the merged form
+      if id(symbol) in paired_decl_ids:
+        continue  # the definition's record carries the merged form
       kept.append(symbol)
     merged_symbols.extend(kept)
-  # Second pass: attach decl spans to surviving definitions.
+  # Second pass: attach decl spans (and inherited comments) to the
+  # surviving definitions.
   final = []
   for symbol in merged_symbols:
-    if symbol.kind == "method" and symbol.has_body:
-      decl = method_decls.get(symbol.qualified_name)
+    if symbol.kind in ("method", "function") and symbol.has_body:
+      decl = paired_decls.get(symbol.qualified_name)
       if decl is not None:
-        symbol = symbol._replace_cooked(decl_coordinates=(decl.relative_path,
-                                                          decl.start_line,
-                                                          decl.end_line))
+        comments = symbol.leading_comments or decl.leading_comments
+        symbol = symbol._replace_cooked(
+            decl_coordinates=(decl.relative_path, decl.start_line, decl.end_line),
+            leading_comments=comments,
+        )
     final.append(symbol)
   return final

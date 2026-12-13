@@ -57,7 +57,11 @@ from ai_librarian.parsing.clang_cache import (
     _write_def_keys,
     _write_events,
 )
-from ai_librarian.parsing.clang_ng_backend import ClangBackend, ClangUnavailable
+from ai_librarian.parsing.clang_ng_backend import (
+    ClangBackend,
+    ClangUnavailable,
+    comment_index,
+)
 from ai_librarian.parsing.clang_plan import (
     _BATCH_SIZE,
     _SOURCE_SUFFIXES,
@@ -107,17 +111,23 @@ class ClangSession:
         options=cindex.TranslationUnit.PARSE_DETAILED_PROCESSING_RECORD,
     )
 
-  def _reload_cached(self, ast_dir, symbols, events, package_root):
+  def _reload_cached(self, ast_dir, symbols, events, package_root, rel_files):
     """Reload a full prior session: per-batch ASTs + events side file.
 
     Symbols and resolve events reload from the ASTs / events file;
     definition-preference keys do NOT: they are replayed from the
     ``def_keys`` side file by the caller, because is_definition() on a
     lazily deserialized AST can disagree with the original parse.
+    Leading comments are re-derived from the reloaded TUs (the same
+    token index the parse path builds), so a warm reload produces the
+    same symbols — and the same summary freshness hashes — as a cold
+    parse; without them every documented symbol would re-summarize on
+    each cache hit.
 
     Returns False when any batch AST is missing — the events side file
-    is only trusted when the whole plan's ASTs are present (a crash
-    between the two writes falls through to a fresh parse).
+    is only trusted when every batch AST replays, mirroring the whole
+    plan's ASTs being present (a crash between the two writes falls
+    through to a fresh parse).
     """
     try:
       ast_paths = sorted(name for name in os.listdir(ast_dir) if name.endswith(".ast"))
@@ -129,7 +139,15 @@ class ClangSession:
       for name in ast_paths:
         ast_path = os.path.join(ast_dir, name)
         tu = self.backend.index().read(ast_path)
-        walk_symbols(tu.cursor, symbols, {}, package_root)
+        comments_by_file = comment_index(
+            tu, [(os.path.realpath(os.path.join(
+                package_root, rel)), os.path.getsize(os.path.join(package_root, rel)))
+                 for rel in rel_files
+                 if os.path.exists(os.path.join(package_root, rel))])
+        walk_symbols(tu.cursor,
+                     symbols, {},
+                     package_root,
+                     comments_by_file=comments_by_file)
       for line in _read_events(os.path.join(ast_dir, "events")):
         spelling, includer, resolved = line
         events.append(
@@ -274,7 +292,7 @@ class ClangSession:
         # (a crash between event and AST writes), fall through to the
         # full parse. Written spellings are re-derived above, so the
         # reload outcome is complete without touching the ASTs.
-        if self._reload_cached(ast_dir, symbols, events, root):
+        if self._reload_cached(ast_dir, symbols, events, root, rel_files):
           # def_keys are replayed from the side file, NOT re-derived
           # from the saved ASTs: libclang deserializes function bodies
           # lazily, so is_definition() on a re-opened AST can differ
@@ -336,7 +354,16 @@ class ClangSession:
             continue  # wrapper TU never loaded: try the next batch
           seen_ids = {}
           before = len(symbols)
-          walk_symbols(tu.cursor, symbols, seen_ids, root, def_keys)
+          # Leading-comment index for this TU (see
+          # ``clang_ng_backend.comment_index``): every package file is
+          # offered, files outside this batch's closure are skipped by
+          # the helper's ``get_file`` probe.
+          comments_by_file = comment_index(tu,
+                                           [(os.path.realpath(os.path.join(root, rel)),
+                                             os.path.getsize(os.path.join(root, rel)))
+                                            for rel in rel_files
+                                            if os.path.exists(os.path.join(root, rel))])
+          walk_symbols(tu.cursor, symbols, seen_ids, root, def_keys, comments_by_file)
           for symbol in symbols[before:]:
             covered.add(symbol.relative_path)
             if symbol.relative_path in partition_files:

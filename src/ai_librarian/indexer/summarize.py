@@ -547,6 +547,13 @@ class SummarizeStage:
       parts.append(
           ["module_context",
            self._module_context_block(symbol.relative_path, state)])
+    # Leading comments are prompt input too, and neither hash above
+    # covers them (normalized-AST and C++ USR hashes both ignore
+    # comments): a comment-only edit must invalidate exactly like a
+    # body edit. Full text, uncapped — the prompt carries it in full.
+    for member in members:
+      symbol = graph.symbols[member]
+      parts.append(["leading_comments", member, symbol.leading_comments])
     parts.append(["context", [text for _id, text in dep_context]])
     return {
         "member_hashes": member_hashes,
@@ -688,9 +695,17 @@ class SummarizeStage:
                                                   1, 0):parent.start_line + 2]) + "\n"
     if module_context:
       module_context += "\n"
+    # The author's documentation above the definition: it lives
+    # outside the source slice, so without this it never reaches the
+    # LLM. Rendered marker-free under a label (it reads as prose);
+    # empty → the block is byte-identical to the pre-feature prompt.
+    comments = ""
+    if symbol.leading_comments:
+      comments = f"Comments:\n{symbol.leading_comments}\n"
     return (f"{module_context}"
             f"### {symbol_id} ({symbol.kind})\n"
             f"signature: {symbol.signature or '(none)'}\n"
+            f"{comments}"
             f"{header}{chunk}")
 
   def _upsert_member(self, member, entry, inputs, graph, state):

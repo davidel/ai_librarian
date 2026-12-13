@@ -265,6 +265,66 @@ def test_module_context_edit_invalidates_summaries(store, tmp_path):
   assert store.get("symbol", "::pkg.mod_a.helper") is not None
 
 
+def _spy_prompts(monkeypatch):
+  """Capture every summarizer prompt via the gateway spy pattern."""
+  prompts_seen = []
+  original = LLMGateway.chat_json
+
+  def spy(self, prompt, **kwargs):
+    prompts_seen.append(prompt)
+    return original(self, prompt, **kwargs)
+
+  monkeypatch.setattr(LLMGateway, "chat_json", spy)
+  return prompts_seen
+
+
+def test_leading_comments_reach_summary_prompt(store, tmp_path, monkeypatch):
+  """A `#` block above a Python def appears in its summary prompt
+  under a `Comments:` label; the body docstring appears exactly once
+  (via the source slice, never duplicated)."""
+  transport = FakeLLM(model="m1")
+  _queue_summaries(transport, 4)
+  workspace = tmp_path / "ws"
+  (workspace / "pkg").mkdir(parents=True)
+  (workspace / "pkg" / "__init__.py").write_text("")
+  (workspace / "pkg" / "mod.py").write_text(
+      "# Retries three times, then raises.\n"
+      "def fetch(url):\n"
+      "  \"\"\"Fetch a URL with the retry policy.\"\"\"\n"
+      "  return url\n")
+  prompts_seen = _spy_prompts(monkeypatch)
+  IndexPipeline(store, _gateway(transport), _package(), workspace).run()
+  assert any("Comments:\nRetries three times, then raises." in p for p in prompts_seen)
+  assert sum("Fetch a URL with the retry policy." in p for p in prompts_seen) == 1
+
+
+def test_leading_comment_edit_invalidates_summary(store, tmp_path, monkeypatch):
+  """A comment-only edit (no code change) must re-summarize the
+  documented symbol — the comment text rides the freshness hash —
+  while an unchanged rerun stays fresh."""
+  transport = FakeLLM(model="m1")
+  _queue_summaries(transport, 4)
+  workspace = tmp_path / "ws"
+  (workspace / "pkg").mkdir(parents=True)
+  (workspace / "pkg" / "__init__.py").write_text("")
+  (workspace / "pkg" /
+   "mod.py").write_text("# Original docs.\ndef helper(x):\n  return x\n")
+  IndexPipeline(store, _gateway(transport), _package(), workspace).run()
+  # Unchanged rerun: zero LLM calls.
+  healthy = FakeLLM(model="m1")
+  _queue_summaries(healthy, 2)
+  stats = IndexPipeline(store, _gateway(healthy), _package(), workspace).run()
+  assert stats["llm_calls"] == 0, stats
+  # Comment-only edit: the symbol re-summarizes, seeing the new text.
+  (workspace / "pkg" /
+   "mod.py").write_text("# Revised docs.\ndef helper(x):\n  return x\n")
+  prompts_seen = _spy_prompts(monkeypatch)
+  stats = IndexPipeline(store, _gateway(healthy), _package(), workspace).run()
+  assert stats["llm_calls"] >= 1, stats
+  assert stats["deferred_symbols"] == 0
+  assert any("Revised docs." in p for p in prompts_seen)
+
+
 def test_repair_round_heals_oversized_summary(store, tmp_path):
   """Run 1 defers on the oversized blurb; a compliant retry heals the
   symbol without re-summarizing the fresh neighbors."""

@@ -49,9 +49,13 @@ void run(int x);
   assert pairs["kPi"] == "3.14159"
   assert pairs["MAX_LEVEL"] == "8"
   assert pairs["kFast"] == "2"
-  # Non-constant bindings and prototypes are not symbols.
+  # Non-constant bindings are not symbols. Prototypes ARE now symbols
+  # (body-less `function` rows): merge_header_and_impl pairs them with
+  # out-of-line definitions, and unpaired ones survive as API surface.
   assert "npkt::total" not in by_name
-  assert "npkt::run" not in {s.qualified_name for s in result.symbols}
+  run = next(s for s in result.symbols if s.qualified_name == "npkt::run")
+  assert run.kind == "function"
+  assert run.has_body is False
   # C++ constants keep kind "global" -- scope, not constness.
   # Enumerators are qualified by namespace (the enum type name shows
   # up in the signature label, e.g. `const Mode::kFast = 2`).
@@ -227,6 +231,139 @@ def test_merge_is_order_independent():
   } == {
       s.qualified_name: s.decl_coordinates for s in backward
   }
+
+
+def test_structural_leading_comments_attach_only_when_adjacent():
+  result = _extract("""
+namespace npkt {
+
+// Detached docs (blank line below).
+
+
+/// Computes the tax.
+/// Second line.
+double tax(double net);
+
+/** Block docs. */
+double block(double y);
+
+// Plain lead.
+int plain(int x);
+
+/// Shape docs.
+class Shape {
+ public:
+  /// Area docs.
+  virtual double area() const = 0;
+  // Equals docs.
+  bool equals(const Shape& other) const;
+};
+
+// Const docs.
+constexpr int kMax = 42;
+
+enum Color {
+  // Red docs.
+  kRed = 1,
+  kBlue = 2,
+};
+
+// Macro docs.
+#define ANSWER 42
+
+/// Template docs.
+template <typename T>
+T twice(T v) { return v * 2; }
+
+}
+""")
+  by_name = {s.qualified_name: s for s in result.symbols}
+  tax = by_name["npkt::tax"]
+  assert tax.kind == "function"
+  assert tax.has_body is False
+  assert tax.leading_comments == "Computes the tax.\nSecond line."
+  assert by_name["npkt::block"].leading_comments == "Block docs."
+  assert by_name["npkt::plain"].leading_comments == "Plain lead."
+  assert by_name["npkt::Shape"].leading_comments == "Shape docs."
+  assert by_name["npkt::Shape.area"].leading_comments == "Area docs."
+  assert by_name["npkt::Shape.equals"].leading_comments == "Equals docs."
+  assert by_name["npkt::kMax"].leading_comments == "Const docs."
+  assert by_name["npkt::kRed"].leading_comments == "Red docs."
+  assert by_name["npkt::kBlue"].leading_comments == ""
+  assert by_name["ANSWER"].leading_comments == "Macro docs."
+  assert by_name["npkt::twice"].leading_comments == "Template docs."
+
+
+def test_merge_pairs_free_function_and_folds_header_comments():
+  header = CppAdapter().extract_file(
+      "geo/shape.hpp",
+      """
+#pragma once
+/// Computes the area from a radius.
+double area(double r);
+""",
+  )
+  impl = CppAdapter().extract_file(
+      "geo/shape.cpp",
+      """
+#include "geo/shape.hpp"
+double area(double r) { return 3.14 * r * r; }
+""",
+  )
+  merged = {s.qualified_name: s for s in merge_header_and_impl([header, impl])}
+  assert set(merged) == {"area"}
+  area = merged["area"]
+  assert area.has_body is True
+  assert area.leading_comments == "Computes the area from a radius."
+  assert area.decl_coordinates == ("geo/shape.hpp", 4, 4)
+
+
+def test_merge_definition_comments_beat_header_comments():
+  header = CppAdapter().extract_file(
+      "geo/shape.hpp",
+      """
+#pragma once
+/// Header docs.
+double area(double r);
+""",
+  )
+  impl = CppAdapter().extract_file(
+      "geo/shape.cpp",
+      """
+// Definition docs win.
+double area(double r) { return 3.14 * r * r; }
+""",
+  )
+  merged = {s.qualified_name: s for s in merge_header_and_impl([header, impl])}
+  assert merged["area"].leading_comments == "Definition docs win."
+
+
+def test_merge_never_pairs_ambiguous_overloads():
+  header = CppAdapter().extract_file(
+      "geo/shape.hpp",
+      """
+#pragma once
+/// Int overload docs.
+int convert(int x);
+/// Double overload docs.
+double convert(double x);
+""",
+  )
+  impl = CppAdapter().extract_file(
+      "geo/shape.cpp",
+      """
+#include "geo/shape.hpp"
+int convert(int x) { return x; }
+""",
+  )
+  merged = merge_header_and_impl([header, impl])
+  converts = [s for s in merged if s.qualified_name == "convert"]
+  # Two declarations + one definition: no pairing, nothing dropped,
+  # and no decl span or foreign comment lands on the definition.
+  assert len(converts) == 3
+  definition = next(s for s in converts if s.has_body)
+  assert definition.decl_coordinates is None
+  assert definition.leading_comments == ""
 
 
 def test_local_module_names_register_include_root_relative_chains():

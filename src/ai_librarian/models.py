@@ -564,6 +564,11 @@ class ExtractedSymbol(_Record):
     start_line/end_line: 1-based span of the definition.
     ast_hash: Content hash of the definition body (staleness checks).
     docstring: Raw docstring/comment text or "".
+    leading_comments: Normalized text of the comment block immediately
+      preceding the definition (comment markers stripped), or "" when
+      none. Fed to the summarizing LLM as author documentation; part
+      of the summary freshness inputs (both the normalized-AST hash
+      and the C++ USR hash ignore comments).
     parent_symbol_id: Containing symbol (class) for nested defs; None
       for module-level symbols.
     calls: tuple of CallEdge.
@@ -593,6 +598,7 @@ class ExtractedSymbol(_Record):
       end_line,
       ast_hash,
       docstring="",
+      leading_comments="",
       parent_symbol_id=None,
       calls=(),
       dynamic_calls=(),
@@ -612,6 +618,7 @@ class ExtractedSymbol(_Record):
     _require_type("relative_path", relative_path, str)
     _require_type("ast_hash", ast_hash, str)
     _require_type("docstring", docstring, str)
+    _require_type("leading_comments", leading_comments, str)
     for name in ("start_line", "end_line"):
       _require_type(name, locals()[name], int)
     if start_line < 1 or end_line < start_line:
@@ -636,6 +643,7 @@ class ExtractedSymbol(_Record):
     self.end_line = end_line
     self.ast_hash = ast_hash
     self.docstring = docstring
+    self.leading_comments = leading_comments
     self.parent_symbol_id = parent_symbol_id
     self.calls = tuple(calls)
     self.dynamic_calls = tuple(dynamic_calls)

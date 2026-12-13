@@ -62,6 +62,7 @@ from ai_librarian.parsing.base import (
     _node_text,
     register_adapter,
 )
+from ai_librarian.parsing.comments import normalize_python_comment, preceding_block
 
 __all__ = ["PythonAdapter"]
 
@@ -267,6 +268,7 @@ class PythonAdapter(LanguageAdapter):
       raise ParseError(f"The tree-sitter parser failed on {file_path}: {exc}") from exc
 
     root = tree.root_node
+    comments = self._comment_index(root, source_bytes)
     symbols = []
     # Grammar trivia: a decorated def/class is wrapped in a
     # decorated_definition node, whose decorator children must surface
@@ -291,6 +293,7 @@ class PythonAdapter(LanguageAdapter):
                 parent=None,
                 wrapper=wrapper,
                 module_prefix=module_prefix,
+                comments=comments,
             ))
       elif inner.type == "class_definition":
         symbols.extend(
@@ -300,8 +303,9 @@ class PythonAdapter(LanguageAdapter):
                 file_path,
                 wrapper=wrapper,
                 module_prefix=module_prefix,
+                comments=comments,
             ))
-    header = self._collect_header(root, source_bytes, file_path)
+    header = self._collect_header(root, source_bytes, file_path, comments)
     return ParseResult(
         symbols=symbols + header.symbols,
         module_imports=self._extract_imports(root, source_bytes),
@@ -312,7 +316,7 @@ class PythonAdapter(LanguageAdapter):
         ),
     )
 
-  def _collect_header(self, root, source, file_path):
+  def _collect_header(self, root, source, file_path, comments):
     """Module-scope context + top-level global symbols.
 
     Imports/includes are prompt provenance (bindings resolve aliases
@@ -330,7 +334,7 @@ class PythonAdapter(LanguageAdapter):
       elif node.type == "expression_statement":
         child = node.named_children[0] if node.named_children else None
         if child is not None and child.type == "assignment":
-          symbol, pair = self._extract_global(child, source, file_path)
+          symbol, pair = self._extract_global(child, source, file_path, comments)
           if symbol is not None:
             global_symbols.append(symbol)
             global_pairs.append(pair)
@@ -341,7 +345,7 @@ class PythonAdapter(LanguageAdapter):
         symbols=global_symbols,
     )
 
-  def _extract_global(self, node, source, file_path):
+  def _extract_global(self, node, source, file_path, comments):
     """Top-level single-target assignment -> (symbol, (name, preview)).
 
     Skips tuple targets, augmented assignments, and `__all__` (the
@@ -377,6 +381,7 @@ class PythonAdapter(LanguageAdapter):
         end_line=node.end_point[0] + 1,
         ast_hash=self.normalized_hash(node, source),
         docstring="",
+        leading_comments=preceding_block(comments, node.start_point[0]),
         # The value binding itself is present in source; `has_body`
         # False is reserved for declaration-only functions/methods.
         has_body=True,
@@ -479,7 +484,8 @@ class PythonAdapter(LanguageAdapter):
                         file_path,
                         parent,
                         wrapper=None,
-                        module_prefix=""):
+                        module_prefix="",
+                        comments=()):
     """Build one ExtractedSymbol for a function_definition node."""
     name = _node_text(node.child_by_field_name("name"), source)
     # Signature text is whitespace-normalized: the signature feeds
@@ -507,13 +513,20 @@ class PythonAdapter(LanguageAdapter):
         end_line=node.end_point[0] + 1,
         ast_hash=self.normalized_hash(node, source),
         docstring=_docstring_of(node, source),
+        leading_comments=preceding_block(comments, (wrapper or node).start_point[0]),
         parent_symbol_id=parent.symbol_id if parent else None,
         calls=tuple(self._collect_calls(node, source)),
         dynamic_calls=tuple(self._collect_dynamic_calls(node, source)),
         keywords=self._keywords(wrapper if wrapper else node, source),
     )
 
-  def _extract_class(self, node, source, file_path, wrapper=None, module_prefix=""):
+  def _extract_class(self,
+                     node,
+                     source,
+                     file_path,
+                     wrapper=None,
+                     module_prefix="",
+                     comments=()):
     """Build the class ExtractedSymbol followed by its methods.
 
     Args:
@@ -534,6 +547,7 @@ class PythonAdapter(LanguageAdapter):
         end_line=node.end_point[0] + 1,
         ast_hash=self.normalized_hash(node, source),
         docstring=_docstring_of(node, source),
+        leading_comments=preceding_block(comments, (wrapper or node).start_point[0]),
         calls=tuple(self._collect_calls(node, source)),
         keywords=self._keywords(node, source),
     )
@@ -555,6 +569,7 @@ class PythonAdapter(LanguageAdapter):
                     parent=class_symbol,
                     wrapper=child,
                     module_prefix=module_prefix,
+                    comments=comments,
                 ))
         elif child.type == "function_definition":
           methods.append(
@@ -564,6 +579,7 @@ class PythonAdapter(LanguageAdapter):
                   file_path,
                   parent=class_symbol,
                   module_prefix=module_prefix,
+                  comments=comments,
               ))
     return [class_symbol, *methods]
 
@@ -648,6 +664,29 @@ class PythonAdapter(LanguageAdapter):
                   ))
         stack.append(child)
     return dynamics
+
+  def _comment_index(self, root, source):
+    """Every comment node in the file as (start, end, lines), 0-based.
+
+    Built once per file by a recursive walk; ``preceding_block`` then
+    answers per-symbol queries by line adjacency. Comments inside a
+    definition are indexed too — they simply never end immediately
+    above another definition's start, so they attach to nothing.
+    """
+    comments = []
+    stack = [root]
+    while stack:
+      node = stack.pop()
+      if node.type == "comment":
+        comments.append((
+            node.start_point[0],
+            node.end_point[0],
+            normalize_python_comment(_node_text(node, source)),
+        ))
+        continue
+      stack.extend(node.named_children)
+    comments.sort(key=lambda item: item[0])
+    return comments
 
 
 def _docstring_of(node, source):

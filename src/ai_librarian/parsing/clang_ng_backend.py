@@ -29,6 +29,60 @@ Design notes:
 import os
 import re
 
+from ai_librarian.parsing.comments import normalize_cpp_comment, preceding_block
+
+
+def comment_index(tu, files):
+  """COMMENT tokens of the given files within ``tu``, grouped by file.
+
+  Args:
+    tu: libclang TranslationUnit the files were parsed in.
+    files: Iterable of ``(realpath, byte_size)`` pairs to tokenize.
+      Files the TU does not know (``tu.get_file`` returns None — e.g.
+      headers outside this batch's closure) are skipped, so callers
+      may pass the whole package snapshot.
+
+  Returns:
+    ``{realpath: [(start_line0, end_line0, lines), ...]}`` with
+    0-based lines, matching the index shape ``preceding_block``
+    consumes. Tokenizing the wrapper TU cursor directly would only
+    ever see the wrapper's own ``#include`` lines, hence the explicit
+    per-file extents. Any per-file failure degrades to "no comments
+    for that file" rather than failing extraction — comments are
+    documentation context, never load-bearing for symbol discovery.
+  """
+  from clang import cindex
+
+  index = {}
+  for real, size in files:
+    try:
+      tu_file = tu.get_file(real)
+      if tu_file is None:
+        continue
+      start = cindex.SourceLocation.from_offset(tu, tu_file, 0)
+      end = cindex.SourceLocation.from_offset(tu, tu_file, size)
+      extent = cindex.SourceRange.from_locations(start, end)
+      entries = []
+      for tok in tu.get_tokens(extent=extent):
+        if tok.kind.name != "COMMENT":
+          continue
+        start0 = tok.location.line - 1
+        end0 = start0 + tok.spelling.count("\\n")
+        entries.append((start0, end0, normalize_cpp_comment(tok.spelling)))
+    except Exception:  # best-effort documentation context
+      continue
+    if entries:
+      entries.sort(key=lambda item: item[0])
+      index[real] = entries
+  return index
+
+
+def leading_comments_for(index, realpath, extent_start_line):
+  """preceding_block lookup for one cursor extent (1-based start)."""
+  if not index:
+    return ""
+  return preceding_block(index.get(realpath, ()), extent_start_line - 1)
+
 
 class ClangBackend:
   """Owns the libclang index and per-process availability state.
@@ -176,11 +230,12 @@ class ClangBackend:
                        include_root=root,
                        extra_flags=extra_flags)
     symbols = []
-    self.walk_symbols(tu.cursor, symbols, real, root)
+    comments_by_file = comment_index(tu, [(real, len(content.encode("utf-8")))])
+    self.walk_symbols(tu.cursor, symbols, real, root, comments_by_file)
     imports = _scan_imports(content)
     return _make_result(symbols, imports)
 
-  def walk_symbols(self, cursor, out, file_path, package_root):
+  def walk_symbols(self, cursor, out, file_path, package_root, comments_by_file=()):
     """Pre-order extraction: map clang cursors into ExtractedSymbol.
 
     The pre-order walk carries a ``seen_ids`` map from class cursors to
@@ -188,6 +243,7 @@ class ClangBackend:
     ``method``) can set the store-mandated ``parent_symbol_id``.
     """
     seen_ids = {}
+    target_real = os.path.realpath(file_path)
     for c in cursor.walk_preorder():
       kind = c.kind.name
       if kind in SKIP_KINDS:
@@ -201,7 +257,7 @@ class ClangBackend:
       # Only symbols defined in the target file (wrapper chain re-includes
       # stdlib headers; those decls must not be re-extracted per file).
       loc = c.location.file
-      if loc is None or os.path.realpath(loc.name) != os.path.realpath(file_path):
+      if loc is None or os.path.realpath(loc.name) != target_real:
         continue
       # Store contract: paths are package-root-relative.
       rel = os.path.relpath(loc.name, package_root).replace(os.sep, "/")
@@ -247,6 +303,8 @@ class ClangBackend:
               # tree-sitter's AST serialization can't provide here.
               ast_hash=usr_hash(c),
               docstring="",
+              leading_comments=leading_comments_for(comments_by_file, target_real,
+                                                    c.extent.start.line),
               keywords=(),
               calls=body_calls,
               parent_symbol_id=parent_id,

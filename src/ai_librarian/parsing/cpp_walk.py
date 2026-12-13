@@ -15,6 +15,7 @@ from ai_librarian.parsing.base import (
     ParseResult,
     _node_text,
 )
+from ai_librarian.parsing.comments import normalize_cpp_comment, preceding_block
 
 
 class _CppWalkMixin:
@@ -41,9 +42,10 @@ class _CppWalkMixin:
       raise ParseError(f"The tree-sitter parser failed on {file_path}: {exc}") from exc
 
     root = tree.root_node
+    comments = self._comment_index(root, source_bytes)
     symbols = []
-    self._walk(root, source_bytes, file_path, "", symbols)
-    header = self._collect_header(root, source_bytes, file_path)
+    self._walk(root, source_bytes, file_path, "", symbols, comments)
+    header = self._collect_header(root, source_bytes, file_path, comments)
     result = ParseResult(
         symbols=symbols + header.symbols,
         module_imports=self._extract_includes(root, source_bytes),
@@ -96,7 +98,7 @@ class _CppWalkMixin:
         return True
     return False
 
-  def _walk(self, node, source, file_path, namespace, out):
+  def _walk(self, node, source, file_path, namespace, out, comments):
     """Depth-first walk emitting ExtractedSymbols into ``out``.
 
     Args:
@@ -107,6 +109,7 @@ class _CppWalkMixin:
       namespace: Qualified namespace prefix accumulated so far
         ("" for file scope, "geometry" inside ``namespace geometry``).
       out: List to append ExtractedSymbols to.
+      comments: Per-file comment index from :func:`_comment_index`.
     """
     for child in node.named_children:
       if child.type == "namespace_definition":
@@ -116,22 +119,47 @@ class _CppWalkMixin:
         name_node = child.child_by_field_name("name")
         if name_node is None:
           self._walk(child.child_by_field_name("body"), source, file_path, namespace,
-                     out)
+                     out, comments)
           continue
         name = _node_text(name_node, source)
         self._walk(child.child_by_field_name("body"), source, file_path,
-                   f"{namespace}{name}::", out)
+                   f"{namespace}{name}::", out, comments)
       elif child.type == "function_definition":
-        symbol = self._function_symbol(child, source, file_path, namespace)
+        symbol = self._function_symbol(child, source, file_path, namespace, comments)
+        if symbol is not None:
+          out.append(symbol)
+      elif child.type == "declaration":
+        # Free-function prototype (header declaration): emitted as a
+        # body-less function symbol so `merge_header_and_impl` can pair
+        # it with the out-of-line definition (decl span + leading
+        # comments). Non-function declarations return None inside
+        # `_function_symbol` and are ignored here.
+        symbol = self._function_symbol(child, source, file_path, namespace, comments)
         if symbol is not None:
           out.append(symbol)
       elif child.type == "template_declaration":
         # Primary template only: specializations are separate
         # declarations with the same name and would explode the symbol
-        # count for no discovery value.
+        # count for no discovery value. The comment anchor is the
+        # template wrapper itself — documentation sits above
+        # ``template <...>``, not above the inner definition.
         for inner in child.named_children:
           if inner.type == "function_definition":
-            symbol = self._function_symbol(inner, source, file_path, namespace)
+            symbol = self._function_symbol(inner,
+                                           source,
+                                           file_path,
+                                           namespace,
+                                           comments,
+                                           anchor=child)
+            if symbol is not None:
+              out.append(symbol)
+          elif inner.type == "declaration":
+            symbol = self._function_symbol(inner,
+                                           source,
+                                           file_path,
+                                           namespace,
+                                           comments,
+                                           anchor=child)
             if symbol is not None:
               out.append(symbol)
           elif inner.type in ("class_specifier", "struct_specifier"):
@@ -139,26 +167,41 @@ class _CppWalkMixin:
             # discovery target (fmt/nlohmann style headers are mostly
             # template classes). Specializations share the name and are
             # disambiguated downstream like overloads.
-            self._class_symbol(inner, source, file_path, namespace, out)
+            self._class_symbol(inner,
+                               source,
+                               file_path,
+                               namespace,
+                               out,
+                               comments,
+                               anchor=child)
       elif child.type in ("class_specifier", "struct_specifier"):
-        self._class_symbol(child, source, file_path, namespace, out)
+        self._class_symbol(child, source, file_path, namespace, out, comments)
       elif child.type in ("preproc_ifdef", "preproc_if", "preproc_else",
                           "preproc_elif"):
         # Include guards and conditional blocks wrap the real body of
         # virtually every real-world header; descend without changing
         # the namespace context (condition identifiers inside hit no
         # branch and are ignored).
-        self._walk(child, source, file_path, namespace, out)
-      # Free-function *declarations* (prototypes in headers) and pure
-      # field declarations are recorded by _class_symbol; nothing to do
-      # at this level.
+        self._walk(child, source, file_path, namespace, out, comments)
+      # Pure field/variable declarations are recorded by _class_symbol
+      # (members) or the header scan (namespace-scope constants);
+      # nothing more to do at this level.
       # (no else: other node kinds are not discovery targets)
 
   def _qualified_name(self, namespace, name):
     return f"{namespace}{name}" if namespace else name
 
-  def _function_symbol(self, node, source, file_path, namespace):
-    """Build one ExtractedSymbol for a function_definition node."""
+  def _function_symbol(self, node, source, file_path, namespace, comments, anchor=None):
+    """Build one ExtractedSymbol for a function node.
+
+    Handles both ``function_definition`` nodes (definitions, which
+    collect call edges) and namespace-scope ``declaration`` nodes
+    (prototypes: body-less symbols that `merge_header_and_impl` pairs
+    with out-of-line definitions). ``anchor`` is the outermost node the
+    definition sits under (template wrapper) — the leading-comment
+    block is searched above it; defaults to ``node`` itself.
+    """
+    is_definition = node.type == "function_definition"
     declarator = node.child_by_field_name("declarator")
     # Reference-returning functions (``tp& operator/=(...)``) wrap the
     # function_declarator in a reference/pointer declarator; unwrap so
@@ -227,16 +270,29 @@ class _CppWalkMixin:
         end_line=node.end_point[0] + 1,
         ast_hash=self.normalized_hash(node, source),
         docstring="",
+        leading_comments=preceding_block(comments, (anchor or node).start_point[0]),
         # Dangling parent ids are tolerated: Phase 3 resolves them
         # against the package symbol table (the class may live in the
         # header file, not this one).
         parent_symbol_id=parent_id,
-        calls=tuple(self._collect_calls(node, source)),
+        calls=tuple(self._collect_calls(node, source)) if is_definition else (),
         keywords=self._keywords(declarator, source),
+        has_body=is_definition,
     )
 
-  def _class_symbol(self, node, source, file_path, namespace, out):
-    """Build the class/struct ExtractedSymbol plus its in-class methods."""
+  def _class_symbol(self,
+                    node,
+                    source,
+                    file_path,
+                    namespace,
+                    out,
+                    comments,
+                    anchor=None):
+    """Build the class/struct ExtractedSymbol plus its in-class methods.
+
+    ``anchor`` is the outermost node (template wrapper) the class sits
+    under; the class's leading-comment block is searched above it.
+    """
     name_node = node.child_by_field_name("name")
     if name_node is None:
       return  # anonymous struct/union: nothing to discover by name
@@ -256,6 +312,7 @@ class _CppWalkMixin:
         end_line=node.end_point[0] + 1,
         ast_hash=self.normalized_hash(node, source),
         docstring="",
+        leading_comments=preceding_block(comments, (anchor or node).start_point[0]),
         keywords=(),
     )
     out.append(class_symbol)
@@ -277,9 +334,15 @@ class _CppWalkMixin:
             continue  # friend declaration without a definition
         # Member definitions carry no namespace prefix (the class name
         # supplies it); friend definitions are free functions of the
-        # enclosing namespace, so they get the real prefix.
-        method = self._function_symbol(fn, source, file_path,
-                                       namespace if is_friend else "")
+        # enclosing namespace, so they get the real prefix. The anchor
+        # is the outer child: a friend's documentation sits above
+        # ``friend``, not above the nested definition.
+        method = self._function_symbol(fn,
+                                       source,
+                                       file_path,
+                                       namespace if is_friend else "",
+                                       comments,
+                                       anchor=child)
         if is_friend:
           if method is not None:
             out.append(method)
@@ -322,11 +385,35 @@ class _CppWalkMixin:
                     end_line=child.end_point[0] + 1,
                     ast_hash=self.normalized_hash(child, source),
                     docstring="",
+                    leading_comments=preceding_block(comments, child.start_point[0]),
                     parent_symbol_id=class_symbol.symbol_id,
                     keywords=self._keywords(declarator, source),
                     # Body-less by construction: this is a declaration.
                     has_body=False,
                 ))
+
+  def _comment_index(self, root, source):
+    """Every comment node in the file as (start, end, lines), 0-based.
+
+    Built once per file by a recursive walk; ``preceding_block`` then
+    answers per-symbol queries by line adjacency. Comments inside a
+    definition are indexed too — they simply never end immediately
+    above another definition's start, so they attach to nothing.
+    """
+    comments = []
+    stack = [root]
+    while stack:
+      node = stack.pop()
+      if node.type == "comment":
+        comments.append((
+            node.start_point[0],
+            node.end_point[0],
+            normalize_cpp_comment(_node_text(node, source)),
+        ))
+        continue
+      stack.extend(node.named_children)
+    comments.sort(key=lambda item: item[0])
+    return comments
 
   def _keywords(self, declarator_node, source):
     """Specifiers worth surfacing (``const``, ``override``, ``static``...).

@@ -321,3 +321,49 @@ def test_parse_result_backend_tag_default(tmp_path):
   result = ParseResult(symbols=[], module_imports=None)
   assert result.backend == "tree_sitter"
   del tmp_path
+
+
+def test_libclang_leading_comments_attach_via_tokens(clang, tmp_path):
+  """Leading comments reach libclang symbols through COMMENT tokens.
+
+  ``cursor.raw_comment`` is unusable here (it sees only Doxygen-style
+  comments and attaches them across blank lines), so the backend
+  tokenizes per file and applies the shared adjacency rule: plain
+  ``//`` blocks attach, detached blocks do not.
+  """
+  root = str(tmp_path)
+  source = """\
+#pragma once
+
+// Detached docs (blank line below).
+
+
+/// Computes the area.
+/// Second line.
+double area(double r);
+
+// Plain lead one.
+// Plain lead two.
+int plain_lead(int x);
+
+/** Block docs. */
+double block_lead(double y);
+
+/// Shape docs.
+class Shape {
+ public:
+  /// Area docs.
+  virtual double area() const = 0;
+  // Equals docs.
+  bool equals(const Shape& other) const;
+};
+"""
+  path = _write_header(root, "shape.hpp", source)
+  result = clang.backend.parse_file(path, source, package_root=root)
+  by_name = {s.qualified_name: s for s in result.symbols}
+  assert by_name["area"].leading_comments == "Computes the area.\nSecond line."
+  assert by_name["plain_lead"].leading_comments == "Plain lead one.\nPlain lead two."
+  assert by_name["block_lead"].leading_comments == "Block docs."
+  assert by_name["Shape"].leading_comments == "Shape docs."
+  assert by_name["Shape::area"].leading_comments == "Area docs."
+  assert by_name["Shape::equals"].leading_comments == "Equals docs."
