@@ -67,7 +67,7 @@ headline_symbols:
   - local:httpx|_content.encode_content
   - local:httpx|_models.Request
   - local:httpx|_models.Response
-  - local:httpx|_models.URL
+  - local:httpcore|_models.URL
   - local:httpx|_status_codes.codes
 
 # httpx's only top-level provider import is idna (URL host encoding):
