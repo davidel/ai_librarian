@@ -6,10 +6,16 @@ import sqlite3
 
 def main():
   parser = argparse.ArgumentParser(description=__doc__)
-  parser.add_argument("--db", default="scripts/e2e2/build/index.db")
+  parser.add_argument("--db",
+                      default=".chatty/scratch/e2e2/build/index.db",
+                      help="index store to inspect (read-only; run "
+                      "artifacts live under .chatty/scratch/, never "
+                      "in-tree)")
   args = parser.parse_args()
 
-  conn = sqlite3.connect(args.db)
+  # Read-only URI open: a plain connect() would create an empty DB
+  # file (and its parent dir) when the path is missing or mistyped.
+  conn = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True)
   cur = conn.cursor()
   print("packages:")
   for row in cur.execute("SELECT package_id, version, language, origin_type,"

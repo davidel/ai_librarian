@@ -20,7 +20,10 @@ new-pipeline experiments run before anything graduates into unit tests.
   one-time `git init` dance applies.
 - `config.example.yaml` — two-lane rig config (chat + explicit
   embedding lane); copy to `config.yaml` and adjust upstreams/paths.
-  Local outputs go to `build/` (gitignored).
+  Local outputs go to `.chatty/scratch/e2e2/build/` (session scratch;
+  the root `.gitignore` ignores `.chatty/`). Never put run artifacts
+  in-tree under `scripts/e2e2/` — real DBs, env clones, and reports
+  are binaries/generated content and belong in scratch only.
 - `score_queries.py` — query-phase acceptance: fires the golden
   natural-language queries (15 Python, 14 C++) through the CLI's own
   wiring and gates at 80% recall of the expected symbol in top-5,
@@ -29,7 +32,10 @@ new-pipeline experiments run before anything graduates into unit tests.
   (default, demo_repo) or `cpp` (demo_repo_cpp).
 - `inspect_store.py` — read-only SQLite peeks (packages, symbols,
   deferred, kv records) for any index DB.
-- `build/` — local artifacts (index DB, query reports); not committed.
+- Run artifacts (index DB, query reports, env clones) live under
+  `.chatty/scratch/e2e2/build/` — session scratch, never committed
+  and never in-tree; there is deliberately no `build/` entry
+  under `scripts/e2e2/`.
 
 ## The embedding lane (F1)
 
@@ -52,8 +58,9 @@ could not name a different embedding model (F1). With native per-lane
 routing the shim had no reason to exist and is deleted.
 
 Embedding model changes change the vector width (`nomic-embed-text`
-768-dim -> `nemotron-3.5-embed-1b` 2048-dim): delete `build/index.db`
-and reindex. `indexer/pipeline.py` probes the live dimension at
+768-dim -> `nemotron-3.5-embed-1b` 2048-dim): delete
+`.chatty/scratch/e2e2/build/index.db` and reindex.
+`indexer/pipeline.py` probes the live dimension at
 startup and fails fast on mismatch.
 
 ## Runbook
@@ -69,23 +76,25 @@ root-relative). The rig lives in `scripts/e2e2/`.
     cp scripts/e2e2/config.example.yaml scripts/e2e2/config.yaml
 
     # 2) index the fixture (superproxy must be reachable). After an
-    #    embedding model/dimension change: rm build/index.db first.
+    #    embedding model/dimension change:
+    #    rm .chatty/scratch/e2e2/build/index.db first.
     python3 -m ai_librarian.cli --config-file scripts/e2e2/config.yaml \
         index scripts/e2e2/demo_repo
 
     # 2b) same for the C++ fixture; both fixtures may share one store
-    #     (searches are language-scoped), or rm build/index.db and
-    #     index one fixture at a time for isolated runs.
+    #     (searches are language-scoped), or rm
+    #     .chatty/scratch/e2e2/build/index.db and index one fixture
+    #     at a time for isolated runs.
     python3 -m ai_librarian.cli --config-file scripts/e2e2/config.yaml \
         index scripts/e2e2/demo_repo_cpp
 
     # 3) acceptance: >= 80% of golden queries must recall their symbol
     #    (--lang cpp scores the C++ golden set)
     python3 scripts/e2e2/score_queries.py --config scripts/e2e2/config.yaml \
-        --json-out scripts/e2e2/build/query_results.json
+        --json-out .chatty/scratch/e2e2/build/query_results.json
 
-    # 4) optional: eyeball the store
-    python3 scripts/e2e2/inspect_store.py --db scripts/e2e2/build/index.db
+    # 4) optional: eyeball the store (defaults to the scratch DB)
+    python3 scripts/e2e2/inspect_store.py
 
 ## Environment-folder live validation
 
@@ -99,25 +108,27 @@ was validated against the operator's paired repos — `dcpl` and
 fast_tree `94c1a2c8073862e45bb11df3501ade21ce20e998`).
 
 - **Empty env is the interesting case.** With an empty
-  `build/env/` and `install_policy: "auto"`, indexing fast_tree
-  captures the dcpl URL from its CMake `FetchContent` declaration
-  and clones dcpl into `build/env/src/dcpl` itself. After a run,
-  `build/env/.env-manifest.json` records each provisioned
-  provider (`method`, `url`, `path`, `installed_at`) — inspect it
-  to confirm what was fetched vs pre-provisioned.
+  `.chatty/scratch/e2e2/build/env/` and `install_policy: "auto"`,
+  indexing fast_tree captures the dcpl URL from its CMake
+  `FetchContent` declaration and clones dcpl into
+  `.chatty/scratch/e2e2/build/env/src/dcpl` itself. After a run,
+  `.chatty/scratch/e2e2/build/env/.env-manifest.json` records each
+  provisioned provider (`method`, `url`, `path`, `installed_at`)
+  — inspect it to confirm what was fetched vs pre-provisioned.
 - **KNOWN roots are not fetched.** Operator providers fire only
   on unresolvable external roots; pybind11/Eigen-class roots
   classify as known via compiler fallback, so pre-provision them
-  by hand under `build/env/src/` (clone or copy) before indexing
-  — the validated run did exactly this.
+  by hand under `.chatty/scratch/e2e2/build/env/src/` (clone or
+  copy) before indexing — the validated run did exactly this.
 - **Deps-first ordering.** Index dcpl first (from the env tree
   once provisioned), then fast_tree, into the same store — the
   deps-first invariant the pipeline requires.
 - **`build_policy: "auto"` enables the cmake build method**
-  (clone + templated configure/build into `build/env/cmake/`),
-  which executes upstream build code and is therefore opt-in
-  separately from `install_policy`. It is covered by unit tests
-  but had no live validation at the time of writing.
+  (clone + templated configure/build into
+  `.chatty/scratch/e2e2/build/env/cmake/`), which executes
+  upstream build code and is therefore opt-in separately from
+  `install_policy`. It is covered by unit tests but had no live
+  validation at the time of writing.
 - Flip `install_policy` to `"auto"` in your copy of the config to
   reproduce the validated cold/warm runs; leave it `"never"` for
   the demo-repo rig above (no network, no installs).

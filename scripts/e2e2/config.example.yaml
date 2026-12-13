@@ -41,16 +41,16 @@ llm:
     max_tokens: 4096
     # Free-tier discipline: stay under the :free per-model ceilings.
     # Chat and embed are different models, so each lane carries its own
-    # budget; the two lanes do not share one 40/min pool.
-    requests_per_minute: 40
+    # budget; the two lanes do not share one 200/min pool.
+    requests_per_minute: 200
     # Explicit embedding lane (F1): a different model than chat, same
     # superproxy route. dimension must match the store — changing the
     # embed model changes the width and requires deleting
-    # build/index.db and reindexing.
+    # .chatty/scratch/e2e2/build/index.db and reindexing.
     embedding:
       model: nvidia/nemotron-3.5-embed-1b:free
       base_url: "http://172.17.0.1:9400/openrouter"
-      requests_per_minute: 40
+      requests_per_minute: 200
       timeout_s: 120
       dimension: 2048
       # Matryoshka-style truncation, if the model supports it: `dimensions`
@@ -64,8 +64,8 @@ llm:
       #                          # /openai/v1/ works with plain openai
       # api_version: "2024-02-01"
 
-# Local build artifacts; gitignored via .gitignore in this folder.
-index_store_uri: "sqlite:scripts/e2e2/build/index.db"
+# Build artifacts live under the session scratch dir, never in-tree.
+index_store_uri: "sqlite:.chatty/scratch/e2e2/build/index.db"
 
 source_lookup_paths:
   - "scripts/e2e2"
@@ -73,10 +73,10 @@ source_lookup_paths:
 environment:
   # Provider folder for externally provisioned dependencies:
   # src/ (git clones), cmake/ (built prefixes), wheels/ and
-  # .env-manifest.json. Under build/ => gitignored via
-  # .gitignore in this folder. See "Environment-folder live
-  # validation" in README.md.
-  root: "scripts/e2e2/build/env"
+  # .env-manifest.json. Under .chatty/scratch/e2e2/build/env/ =>
+  # ignored via the root .gitignore (.chatty/). See
+  # "Environment-folder live validation" in README.md.
+  root: ".chatty/scratch/e2e2/build/env"
   # never|manual|auto. "auto" is the sole gate for discovery
   # installs (stage-1/2 probes) and the websearch+LLM finder.
   install_policy: "never"
