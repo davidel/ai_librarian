@@ -91,6 +91,13 @@ def _like_escaped(text):
 #: dimension so the store matches the embedding model exactly.
 _DEFAULT_DIM = 768
 
+#: Meta key holding the pinned config record (one JSON dict; see
+#: `IndexStore.get_pinned_config`). The record pins the embedding model
+#: and dimension so every run opening the store agrees on what built
+#: the vectors; `version` gates its interpretation as fields are added.
+_PINNED_CONFIG_KEY = "pinned_config"
+_PINNED_CONFIG_VERSION = 1
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
@@ -179,13 +186,25 @@ class SQLiteIndexStore(IndexStore):
       CAP_ATOMIC_MULTI_KEY,
   })
 
-  def __init__(self, uri="", embedding_dimension=None, **_ignored):
+  def __init__(self,
+               uri="",
+               embedding_dimension=None,
+               embedding_model=None,
+               **_ignored):
     """Open (creating if needed) a SQLite index store at `uri`.
 
     `uri` may be a bare path, or `sqlite:///path` / `sqlite://path` form
     where the leading `sqlite:` scheme is stripped. `embedding_dimension`
     is required for vector search and must match every embedding width
     written into `symbols_vec`.
+
+    The dimension and model are pinned in the store's config record on
+    first open; a later open supplying a different non-None value is
+    refused with `EmbeddingDimensionError` — silently mixing vectors
+    from incompatible models is worse than failing loudly. A value of
+    None at open time adopts the pinned one (or the default width for
+    a brand-new store), so store-only opens (tests, tooling) never
+    poison a store with placeholder values.
     """
     path = uri[2:] if uri.startswith("//") else uri
     self.path = _expand_user_path(path)
@@ -225,12 +244,79 @@ class SQLiteIndexStore(IndexStore):
     sqlite_vec.load(self._conn)
     # The vec0 table's width must match the embedding transport's
     # output; the pipeline probes that dimension and passes it here.
+    # The width is pinned in the config record below: a fresh store is
+    # created at the offered (or default) width, an existing store
+    # keeps its pinned width and a disagreeing offer is refused.
     self._embedding_dimension = int(embedding_dimension or _DEFAULT_DIM)
     # Depth of open explicit transactions (non-nestable).
     self._txn_depth = 0
     with self._conn:
       self._conn.executescript(
           _SCHEMA.format(dim=int(embedding_dimension or _DEFAULT_DIM)))
+    self._reconcile_pinned_config(embedding_dimension, embedding_model)
+
+  def _reconcile_pinned_config(self, embedding_dimension, embedding_model):
+    """Pin or verify the embedding facts against the config record.
+
+    Fresh store: write the record with the offered values (None stays
+    unpinned). Legacy store (vec0 exists, no record): backfill the
+    dimension from the vec0 DDL — the table's own width is recoverable
+    ground truth — then verify as usual. Existing record: a None
+    field adopts the pinned value; a pinned None field adopts and
+    rewrites the offered value (the one-way upgrade that keeps
+    store-only opens from poisoning the record); two different
+    non-None values refuse the open. The effective dimension is left
+    in `self._embedding_dimension` either way.
+    """
+    offered_dimension = (None
+                         if embedding_dimension is None else int(embedding_dimension))
+    pinned = self.get_pinned_config()
+    # A synthesized record (fresh or legacy store) must always be
+    # written; only a record read back from meta may skip the write
+    # when nothing adopted a new value.
+    needs_write = pinned is None
+    if pinned is None:
+      pinned = {
+          "version": _PINNED_CONFIG_VERSION,
+          "embedding_model": None,
+          "embedding_dimension": self._vec0_dimension(),
+      }
+    merged = dict(pinned)
+    merged["version"] = _PINNED_CONFIG_VERSION
+    for field, offered in (("embedding_dimension", offered_dimension),
+                           ("embedding_model", embedding_model)):
+      stored = pinned.get(field)
+      if stored is None:
+        merged[field] = offered
+      elif offered is None or offered == stored:
+        merged[field] = stored
+      else:
+        self.close()
+        raise EmbeddingDimensionError(
+            f"Index store is pinned to {field}={stored!r} but this run "
+            f"offered {offered!r}; fix the [llm.*.embedding] config to "
+            "match, or delete the index store and reindex")
+    self._embedding_dimension = int(merged["embedding_dimension"])
+    if needs_write or merged != pinned:
+      self.pin_config(merged)
+
+  def _vec0_dimension(self):
+    """Width declared by the existing vec0 table, or the default.
+
+    Reads the table's DDL from sqlite_master; the FLOAT[n] clause is
+    unambiguous and sqlite-vec (loaded on this connection) wrote it.
+    Returns the fallback when the table is absent or unparseable —
+    after `executescript` it always exists, so the fallback only
+    documents intent.
+    """
+    with self._conn_lock:
+      row = self._conn.execute(
+          "SELECT sql FROM sqlite_master WHERE name = 'symbols_vec'",).fetchone()
+    if row is not None and row[0]:
+      match = re.search(r"FLOAT\[(\d+)\]", row[0], re.IGNORECASE)
+      if match:
+        return int(match.group(1))
+    return _DEFAULT_DIM
 
   @contextlib.contextmanager
   def _write_scope(self):
@@ -311,6 +397,23 @@ class SQLiteIndexStore(IndexStore):
       row = self._conn.execute("SELECT value FROM meta WHERE key = ?",
                                (f"completed:{marker}",)).fetchone()
     return row is not None
+
+  def get_pinned_config(self):
+    """Return the pinned config record as a dict, or None if unpinned."""
+    with self._conn_lock:
+      row = self._conn.execute("SELECT value FROM meta WHERE key = ?",
+                               (_PINNED_CONFIG_KEY,)).fetchone()
+    if row is None:
+      return None
+    return json.loads(row[0])
+
+  def pin_config(self, config):
+    """Replace the pinned config record with `config` (one JSON dict)."""
+    with self._write_scope():
+      self._conn.execute(
+          "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+          (_PINNED_CONFIG_KEY, json.dumps(config)),
+      )
 
   def _search_text(self, query, language, limit=10):
     """FTS5 search restricted to one language, up to `limit` hits."""

@@ -78,17 +78,26 @@ def discover_config(environ=None):
 
 
 def open_store(config):
-  """Open the index store with the profile's embedding dimension.
+  """Open the index store with the profile's embedding facts.
 
-  The vec0 table width must match the transports' output; the profile
-  dimension is the configured truth the pipeline probe enforces.
+  The vec0 table width must match the transports' output, and the
+  model must match whatever built the stored vectors; both are pinned
+  in the store's config record and verified at open (a mismatch fails
+  loud instead of mixing incompatible vectors). The effective model
+  is the embedding lane's head, or the chat model when the profile
+  shares one model across chat and embeddings.
   """
   from ai_librarian.storage.base import open_index_store
   try:
-    dimension = config.llm_profile("indexer_llm").embedding_dimension
+    profile = config.llm_profile("indexer_llm")
+    dimension = profile.embedding_dimension
+    model = profile.embedding_model or profile.model
   except Exception:  # no indexer profile configured: store-only use
     dimension = None
-  return open_index_store(config.index_store_uri, embedding_dimension=dimension)
+    model = None
+  return open_index_store(config.index_store_uri,
+                          embedding_dimension=dimension,
+                          embedding_model=model)
 
 
 def open_gateway(config):

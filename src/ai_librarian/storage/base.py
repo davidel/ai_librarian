@@ -52,6 +52,10 @@ class EmbeddingDimensionError(ValueError):
   classifies this as embed-deferred: the summary is intact, only the
   vector row is missing, so a repair pass with a matching model
   re-embeds without re-summarizing.
+
+  Also raised at open time when the requested embedding dimension or
+  model disagrees with the store's pinned config record; that failure
+  is fatal (no run starts), not deferred.
   """
 
 
@@ -110,6 +114,24 @@ class IndexStore:
 
   def is_completed(self, marker):
     """Return True if `marker` was previously recorded complete."""
+    raise NotImplementedError
+
+  def get_pinned_config(self):
+    """Return the store's pinned config record, or None if unpinned.
+
+    The record is a single JSON dict pinning the facts about the
+    index's contents that must agree across every indexing run that
+    opens this store — currently the embedding model and dimension.
+    Fields never supplied at open time stay None (unpinned) and adopt
+    the first real value offered later; once a field holds a value,
+    later opens supplying a different one are refused. Every backend
+    must support the record: it is the only guard against silently
+    mixing vectors from incompatible embedding models.
+    """
+    raise NotImplementedError
+
+  def pin_config(self, config):
+    """Replace the store's pinned config record with `config`."""
     raise NotImplementedError
 
   def search_text(self, query, language, limit=10):
