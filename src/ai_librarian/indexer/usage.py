@@ -54,6 +54,8 @@ spelling function: declaration evidence is resolved by
 `aggregate_usage` before spelling attribution is ever consulted.
 """
 
+from ai_librarian.models import SymbolMetadata
+
 _DOT = "."
 
 
@@ -127,7 +129,7 @@ def qualified_api(edge, bindings):
   return _DOT.join(parts)
 
 
-def aggregate_usage(parse_results, declared_root_for_file=None):
+def aggregate_usage(parse_results, declared_root_for_file=None, package_id=""):
   """Per-module-root usage surface across one parsed package.
 
   Args:
@@ -140,6 +142,11 @@ def aggregate_usage(parse_results, declared_root_for_file=None):
       path as the API string; None results leave those edges to
       spelling attribution or the drop below. Omitted by pure-Python
       callers — the surface is identical to the spelling-only contract.
+    package_id: owning package, when known. Recorded symbol ids are
+      rebound to `{package_id}|{qualified_name}` so they match the
+      graph-stage ids the summarize stage intersects them with;
+      empty (pure-Python/unit callers) keeps the adapter-prefilled
+      ids as recorded.
    Returns:
      dict[str, dict]: import lane root -> ``{"apis": sorted list of
      qualified APIs, "call_sites": int, "symbols": sorted symbol ids,
@@ -157,6 +164,8 @@ def aggregate_usage(parse_results, declared_root_for_file=None):
   for result in parse_results.values():
     bindings = parse_bindings(result.module_imports.bindings)
     for symbol in result.symbols:
+      symbol_id = (SymbolMetadata.make_symbol_id(package_id, symbol.qualified_name)
+                   if package_id else symbol.symbol_id)
       for edge in symbol.calls or ():
         if edge.declared_file is not None and declared_root_for_file is not None:
           if edge.declared_file not in declared_roots:
@@ -177,9 +186,9 @@ def aggregate_usage(parse_results, declared_root_for_file=None):
                 "api_symbols": {},
             })
             record["apis"].add(api)
-            record["api_symbols"].setdefault(api, set()).add(symbol.symbol_id)
+            record["api_symbols"].setdefault(api, set()).add(symbol_id)
             record["call_sites"] += 1
-            record["symbols"].add(symbol.symbol_id)
+            record["symbols"].add(symbol_id)
             continue
         # No declaration root (unindexed header, dependent template, or
         # package-internal declaration): spelling attribution under the
@@ -198,9 +207,9 @@ def aggregate_usage(parse_results, declared_root_for_file=None):
             "api_symbols": {},
         })
         record["apis"].add(api)
-        record["api_symbols"].setdefault(api, set()).add(symbol.symbol_id)
+        record["api_symbols"].setdefault(api, set()).add(symbol_id)
         record["call_sites"] += 1
-        record["symbols"].add(symbol.symbol_id)
+        record["symbols"].add(symbol_id)
   return {
       root: {
           "apis": sorted(record["apis"]),

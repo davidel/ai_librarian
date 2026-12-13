@@ -10,7 +10,8 @@
 [![PyPI version](https://img.shields.io/pypi/v/ai_librarian.svg)](https://pypi.org/project/ai_librarian/)
 
 Give your AI coding agent a librarian: a durable, searchable index of
-your private code so it stops reinventing wheels that already exist.
+your private code, so it stops reinventing wheels that already exist
+in your own libraries.
 
 ## The problem
 
@@ -18,119 +19,50 @@ LLMs know `numpy`, PyTorch, and the C++ standard library — that's in
 their training data. They don't know your internal monorepo, your
 in-house RPC client, or the weird log parser your team wrote three
 years ago. Asked to work with proprietary code, the model guesses,
-hallucinates, or reinvents the utility badly. You end up with a second,
-divergent implementation you now own.
+hallucinates an API, or writes a second, divergent implementation
+that you now have to maintain.
 
-Pasting raw files into the chat doesn't fix it. The agent still has to
-read hundreds of files to discover that `yourpkg.io.load_parquet`
-exists — and it pays that reading cost on every single task.
+Pasting raw files into the chat doesn't fix it. The agent still has
+to read hundreds of files to find the one function it needs, and
+the context window is too small to hold the whole monorepo anyway.
 
-What the agent needs is pre-digested knowledge: built once, queried
-cheaply, available forever.
+## The fix: search first, fetch second
 
-## What ai_librarian does
+ai_librarian indexes your libraries once — parsing every symbol,
+writing a short summary of what each one does, and storing source
+text, full-text search, and vector embeddings in a single SQLite
+file. Your agent then works in two steps:
 
-ai_librarian builds a searchable index of your codebase. It reads your
-repositories, parses every file, and records each symbol — functions,
-classes, methods, their signatures, where they live, and what they
-call. An LLM then writes a plain-English summary for each symbol so
-your agent can understand what something does without reading the
-source.
+1. **`search_library`** — ask in natural language ("parse a binary
+   log record with a checksum"), get back ranked metadata cards:
+   name, signature, summary, and where the symbol lives. No source
+   text yet, so this step is cheap.
+2. **`fetch_symbol_source`** — hand it the `symbol_id` of the winner
+   and get the exact source the index stored at indexing time,
+   plus how to import or include it. The window is spent only on
+   code the agent actually chose to read.
 
-Later, your agent asks questions in natural language and gets back a
-small handful of compact metadata cards — no walls of source code.
-Search is hybrid (full-text plus vector embeddings) with optional
-LLM-assisted rewriting and reranking. If the LLM is down or missing,
-search still works — it just falls back to plain retrieval.
+The same two steps work from the command line, and through MCP
+when your agent speaks it. No database server, no daemon: the
+index is one SQLite file.
 
-The agent gets two tools:
+## Quickstart
 
-- **`search_library`** — ask in plain English, get back ranked
-  metadata cards (symbol name, signature, summary, where it's defined).
-  A few dozen tokens per candidate — enough to decide if it's relevant.
-- **`fetch_symbol_source`** — give it a symbol ID, get the actual source
-  code stored in the index at indexing time (the index serves itself
-  wherever the file lives), or an explicit "unavailable." Your agent
-  pays for source code only for the symbol it actually chooses.
-
-Everything lives in a single SQLite file (with full-text search and
-vector embeddings). No services to run, no infrastructure to manage.
-
-## Install
+### 1. Install
 
 ```Shell
-pip install ai-librarian
+pip install 'ai-librarian[mcp,index]'
 ```
 
-If you want the MCP server (to connect to an AI coding agent):
+(without `[index]` you can search and serve an existing index, but
+not build one; `[mcp]` adds the MCP server described below. For
+C/C++ indexing you also need system tools: `sudo apt-get install
+-y gcc clang make cmake meson ninja-build`.)
 
-```Shell
-pip install 'ai-librarian[mcp]'
-```
-
-If you want to build indexes (includes C/C++ parsing tooling):
-
-```Shell
-pip install 'ai-librarian[index]'
-sudo apt-get install -y gcc clang make cmake meson ninja-build
-```
-
-C++ indexing requires the `index` extra: libclang is the only C++
-parser, and a C++ package indexed without it fails with an install
-hint rather than falling back to a degraded parse.
-
-For Bazel workspaces you'll also need `bazelisk` (provides `bazel`)
-and the `bazel-compile-commands` converter:
-
-```Shell
-# NOTE: pinned versions below match CI at time of writing; newer releases
-# may require adjusting URLs/filenames.
-sudo curl -fsSL -o /usr/local/bin/bazelisk \
-  "https://github.com/bazelbuild/bazelisk/releases/download/v1.19.0/bazelisk-linux-amd64"
-sudo chmod +x /usr/local/bin/bazelisk
-sudo ln -sf /usr/local/bin/bazelisk /usr/local/bin/bazel
-
-wget https://github.com/kiron1/bazel-compile-commands/releases/download/bazel-compile-commands-v0.22.4/bazel-compile-commands_0.22.4-noble_amd64.deb
-sudo apt-get install -y ./bazel-compile-commands_0.22.4-noble_amd64.deb
-```
-
-For a development version straight from GitHub, replace the package
-name with the git URL, e.g. `pip install 'ai-librarian @
-git+https://github.com/davidel/ai_librarian.git'` (extras work the
-same way: `'ai-librarian[mcp] @ git+https://…'`). Cloning the repo
-and installing editable as below also gives you a development
-install:
-
-For a development install (everything plus test tooling):
-
-```Shell
-pip install -e '.[dev]'
-```
-
-## Configure
-
-ai_librarian is configured with a YAML file. See
-[`config.example.yaml`](https://github.com/davidel/ai_librarian/blob/main/config.example.yaml) for all the knobs with
-comments. Setting precedence is: CLI flags, then `AI_LIBRARIAN_*`
-environment variables, then the config file, then built-in defaults.
-
-```Shell
-export AI_LIBRARIAN_CONFIG=~/etc/ai_librarian.yaml
-```
-
-At minimum you'll want to point it at an LLM. The config defines
-providers (OpenAI-compatible endpoints) and model profiles. Two profiles
-are used:
-
-- **`indexer_llm`** — for writing symbol summaries at index time. You
-  want a strong model here (it writes the documentation your agent
-  will rely on).
-- **`query_llm`** — for rewriting and reranking searches at query time.
-  A fast local model (like Ollama) is usually plenty.
-
-Example snippet:
+Say your code lives under `~/code`. Create a minimal config:
 
 ```yaml
+# ~/etc/ai_librarian.yaml
 providers:
   openrouter:
     base_url: "https://openrouter.ai/api/v1"
@@ -138,99 +70,88 @@ providers:
 
 llm:
   indexer_llm:
-    model: "openrouter:z-ai/glm-5.3-flash:floor,llama3.1:8b"
-    temperature: 0.2
-    max_tokens: 4096
+    model: "openrouter:some-good-chat-model"
+    embedding:
+      model: "openai/text-embedding-3-small"
+      dimension: 1536
   query_llm:
-    model: "llama3.1:8b"
-    base_url: "http://localhost:11434/v1"
+    model: "openrouter:some-fast-chat-model"
+
+# Local packages must live under an allowed root; the package id is
+# the path relative to the root (e.g. local:mylib).
+source_lookup_paths:
+  - "~/code"
 ```
 
-Models are specified as a comma-separated stack — entries are tried
-left to right. If one fails it cools off and the primary is retried
-later. So the example above tries OpenRouter first, falls back to a
-local Ollama model if needed.
+Two profiles do the work: `indexer_llm` writes the per-symbol
+summaries at index time (pick a capable model; its writing is
+what your agent reads later), and `query_llm` rewrites and
+reranks searches (a fast model is plenty). Embeddings share the
+profile's chat model unless you give the profile its own
+`embedding:` block, as above; the dimension must match the
+embedder, and once a store exists its dimension and model are
+pinned, so reopening it with different ones is refused.
 
-The index store lives at `index_store_uri` (default:
-`~/.ai_librarian/index.db`) — a single SQLite file. Nothing else to
-run.
+The CLI selects the config file with `--config-file`.
+`AI_LIBRARIAN_CONFIG` points at the same file for the MCP server
+(which takes no flags). Precedence overall: CLI flags and
+per-invocation `--config` overrides, then `AI_LIBRARIAN_*`
+environment variables, then the file, then built-in defaults.
+`config.example.yaml` in the repo documents every knob.
 
-## Index your code
-
-Point ai_librarian at a library and let it build the index:
+### 2. Index a library
 
 ```Shell
-ai-librarian auto-index ~/code/mylib
+ai-librarian --config-file ~/etc/ai_librarian.yaml index ~/code/mylib
 ```
 
-`auto-index` walks the package, parses everything, and — importantly —
-follows external dependencies it discovers along the way, indexing
-those too until it reaches a fixpoint (or a cap you set).
+That indexes one package. `auto-index` instead walks the
+package's external dependencies as it resolves them and indexes
+those too, until it reaches a fixpoint or the configured cap
+(`auto_index_max_packages`).
 
-If you just want to index a single package without dependency
-discovery:
+Indexing is resilient: if summarization or embedding fails for a
+symbol, that symbol is deferred, the run continues, and a re-run
+repairs it. Structural records (names, signatures) are always
+saved, so search keeps working with whatever summaries exist.
+Exit codes: `0` success, `1` a hard failure, `2` search-complete
+but with deferred symbols to repair.
+
+### 3. Search, then fetch
 
 ```Shell
-ai-librarian index ~/code/mylib
+ai-librarian search "parse a binary log record with a checksum" --lang python
 ```
 
-Indexing is resilient. If a symbol summary fails to generate, that
-symbol is deferred and the run continues. Structural records (names,
-signatures, call edges) are always saved, so full-text search keeps
-working even if some LLM-authored summaries are missing. At the end
-you get a tally of what succeeded and what was deferred.
-
-### C++ compilation flags
-
-For C/C++ code, ai_librarian needs real compiler flags to parse
-accurately. It looks for a `compile_commands.json` (from CMake, Meson,
-or Bazel) next to your package. If it can't find one, it can try to
-generate one by running your project's build tools in a scratch
-directory. You can control this with the `compile_commands` setting
-in your config — `auto` (the default), a path to a specific database,
-or `off` to skip compile-db generation and use heuristic flags only.
-
-## Search
-
-The index is multi-language: every package and symbol carries a
-canonical language key (`cpp`, `go`, `java`, `js`, `python`, `rust`),
-and every search must specify one. Once you have an index, search it
-from the shell:
+Output lines start with the `symbol_id` — copy that verbatim into
+the next step:
 
 ```Shell
-ai-librarian search "parse a binary log record with a checksum" --lang cpp
-ai-librarian search "read parquet with column pruning" --lang python --limit 5 --json
+ai-librarian fetch-source 'local:mylib|netlog.parse_record' --with-deps
 ```
 
-Results are metadata cards — symbol name, qualified name, language,
-signature, summary, and where it's defined, all of the requested
-language. No source text, so the results stay compact and cheap to
-read.
+A `symbol_id` is `{package_id}|{qualified_name}`. The `|`
+separator is the same for every language; inside the name,
+Python uses `.` (`netlog.parse_record`) and C++ uses `::`
+(`acme::engine::run`). C++ overloads that share a name get `#2`,
+`#3`, … suffixes. Fetch prints the source stored in the index
+(or reports it unavailable when no stored text covers the span),
+plus the package block and interpretation described below.
 
-Exit codes: `0` = success, `1` = refused (empty index or unknown
-symbol), `2` = invalid query.
+Exit codes for search and fetch: `0` success (an empty search
+prints `No matches`), `1` refused (unknown `symbol_id`, or a
+search the engine rejects, e.g. against an empty index), `2`
+invalid query. Add `--json` to either command for
+machine-readable output.
 
-To fetch the actual source for a symbol you found:
+### 4. Let your agent use it (MCP)
 
 ```Shell
-ai-librarian fetch-source mypkg.io.load_parquet --with-deps
+pip install 'ai-librarian[mcp]'
+ai-librarian-mcp   # stdio server; logs go to stderr, stdout is protocol
 ```
 
-Source text is stored in the index at indexing time, so a fetch
-resolves from the index itself wherever the index file lives; when
-no stored text covers the symbol it honestly reports `unavailable`.
-
-## Connect to your AI coding agent
-
-ai_librarian speaks MCP (Model Context Protocol) over stdio — the
-transport every MCP client uses. Run the server:
-
-```Shell
-ai-librarian-mcp
-```
-
-Then register it with your client (example for Claude Code, Cursor,
-etc.):
+Register it with your MCP client, e.g.:
 
 ```JSON
 {
@@ -243,267 +164,171 @@ etc.):
 }
 ```
 
-The agent then gets two tools:
+The agent gets exactly two tools, mirroring the CLI:
+`search_library(query, language, limit, rewrite, rerank)` and
+`fetch_symbol_source(symbol_id, include_internal_deps)`.
 
-- `search_library(query, language, limit, rewrite, rerank)` — natural
-  language search over your indexed code in one canonical language
-  (`cpp`, `go`, `java`, `js`, `python`, `rust`); language is required.
-- `fetch_symbol_source(symbol_id, include_internal_deps)` — get the
-  source for a specific symbol.
+## Languages
 
-Each fetch result also carries a `package` block describing how the
-owning library is meant to be present: identity fields (`package_id`,
-`name`, `version`, `language`, `origin_type`, `repo_url`,
-`repo_subpath`, `import_roots`) plus `provisioning` — the indexed
-install spec's `method`, `verification`, `derived_from`, and
-`prerequisites` only (or `null` when no spec was generated). Treat
-`provisioning` as a precondition to check, not a command to run: the
-spec's install commands and import snippet are never exposed. Derived
-facts ride alongside: `import_roots` (with `import_origin`), `link`
-(CMake targets for C++ packages), and `invocation` (console scripts
-for Python packages), each with its provenance (`derived`,
-`manifest`, `unverified`, or `unknown`). Every result also carries an
-`interpretation` — how to import or include the fetched symbol —
-or an honest `unknown` when nothing can be derived. Internal-
-dependency entries carry the same blocks for their own package.
+Every package and symbol carries a canonical language key, and
+searches name one (`--lang cpp`, `--lang python`, …) — the full
+set is `cpp`, `go`, `java`, `js`, `python`, `rust`. Today,
+adapters exist for **Python and C++**; the other four keys are
+reserved for future adapters, so there is nothing to index in
+those languages yet. C++ parsing uses libclang semantics (the
+`index` extra) with tree-sitter for structure; Python uses
+tree-sitter with a stdlib `ast` fallback.
 
-A real `fetch_symbol_source` result for a Python symbol, reproduced
-from a seeded live run. `source_text` is sliced from text stored in
-the index, and `source_location` is `"index"` — or `"unavailable"`
-with
-`source_text: null` when no stored text covers the symbol:
+## What a fetch returns
+
+Beyond the source text, each fetch carries a `package` block
+(identity, origin, import roots, provisioning, CMake link
+targets, entry-point scripts) and an `interpretation` block (how
+to import or include the symbol). A trimmed real example:
 
 ```JSON
 {
-  "symbol_id": "local:retrykit::retry",
-  "qualified_name": "retry",
+  "symbol_id": "local:pkg|parcel.core.parse_record",
+  "qualified_name": "parcel.core.parse_record",
   "kind": "function",
-  "signature": "def retry(): ...",
-  "summary": "does the thing",
-  "package_id": "local:retrykit",
-  "package_name": "retrykit",
-  "coordinates": {
-    "relative_path": "retry.py",
-    "start_line": 1,
-    "end_line": 3
-  },
-  "decl_coordinates": null,
-  "source_text": "def retry(func=None, *, attempts=3):\n  \"\"\"Call func with retries.\"\"\"\n  return func()\n",
+  "signature": "parse_record(data)",
   "source_location": "index",
   "interpretation": {
     "kind": "import",
-    "snippet": "import retry",
-    "symbol_ref": "retry.retry",
-    "origin": "derived"
+    "snippet": "from parcel.core import parse_record",
+    "symbol_ref": "parcel.core.parse_record",
+    "origin": "manifest"
   },
-  "package": {
-    "package_id": "local:retrykit",
-    "name": "retrykit",
-    "version": "1.2.0",
-    "language": "python",
-    "origin_type": "local",
-    "repo_url": null,
-    "repo_subpath": "",
-    "import_roots": ["retry"],
-    "provisioning": {
-      "method": "pip",
-      "verification": "manifest",
-      "derived_from": "pyproject.toml",
-      "prerequisites": ["Python 3.10+"]
-    },
-    "link": null,
-    "invocation": {
-      "scripts": {"retry-tool": "retry.cli:main"},
-      "origin": "manifest",
-      "derived_from": "pyproject.toml#[project.scripts]"
-    }
-  },
-  "internal_deps": [
-    {
-      "symbol_id": "local:acmelib::run",
-      "qualified_name": "run",
-      "summary": "does the thing",
-      "package_id": "local:acmelib",
-      "package_name": "acmelib",
-      "source_text": "int run();\ninline int helper() { return run(); }\n",
-      "source_location": "index",
-      "interpretation": {
-        "kind": "include",
-        "snippet": "#include <acme/engine.hpp>",
-        "symbol_ref": "acme/engine.hpp",
-        "origin": "derived"
-      },
-      "package": {
-        "package_id": "local:acmelib",
-        "name": "acmelib",
-        "version": "2.0.0",
-        "language": "cpp",
-        "origin_type": "local",
-        "repo_url": null,
-        "repo_subpath": "",
-        "import_roots": [],
-        "provisioning": {
-          "method": "cmake_fetchcontent",
-          "verification": "manifest",
-          "derived_from": "CMakeLists.txt",
-          "prerequisites": ["C++17"]
-        },
-        "link": {
-          "cmake": ["acme::engine"],
-          "origin": "manifest",
-          "derived_from": "CMakeLists.txt"
-        },
-        "invocation": null
-      }
-    }
-  ]
+  "internal_deps": []
 }
 ```
 
-The same fetch for a C++ symbol — note `interpretation.kind` is
-`"include"`, `provisioning.method` is `"cmake_fetchcontent"`,
-`link` carries the CMake targets, and `invocation` is `null`:
+With `--with-deps` (CLI) or `include_internal_deps` (MCP),
+cross-package internal dependencies are attached the same way,
+each with its own package block.
 
-```JSON
-{
-  "symbol_id": "local:acmelib::run",
-  "qualified_name": "run",
-  "kind": "function",
-  "signature": "int run()",
-  "summary": "does the thing",
-  "package_id": "local:acmelib",
-  "package_name": "acmelib",
-  "coordinates": {
-    "relative_path": "include/acme/engine.hpp",
-    "start_line": 1,
-    "end_line": 2
-  },
-  "decl_coordinates": null,
-  "source_text": "int run();\ninline int helper() { return run(); }\n",
-  "source_location": "index",
-  "interpretation": {
-    "kind": "include",
-    "snippet": "#include <acme/engine.hpp>",
-    "symbol_ref": "acme/engine.hpp",
-    "origin": "derived"
-  },
-  "package": {
-    "package_id": "local:acmelib",
-    "name": "acmelib",
-    "version": "2.0.0",
-    "language": "cpp",
-    "origin_type": "local",
-    "repo_url": null,
-    "repo_subpath": "",
-    "import_roots": [],
-    "provisioning": {
-      "method": "cmake_fetchcontent",
-      "verification": "manifest",
-      "derived_from": "CMakeLists.txt",
-      "prerequisites": ["C++17"]
-    },
-    "link": {
-      "cmake": ["acme::engine"],
-      "origin": "manifest",
-      "derived_from": "CMakeLists.txt"
-    },
-    "invocation": null
-  }
-}
+Fields like `provisioning.verification` and the various `origin`
+fields use a small vocabulary: `manifest` (cross-checked against
+a manifest), `derived` (computed from the tree layout),
+`unverified` (model-proposed, treat as a hint), `unknown`
+(nothing could be derived), and `stripped` (generation refused;
+see `derived_from`). A `null` provisioning means no install spec
+was generated; the derived facts still apply.
+
+## Private and external APIs
+
+Code rarely imports only what you wrote. When indexing meets an
+import it cannot resolve locally, a websearch lane looks the API
+up on the public web and folds a short digest into the summarize
+prompts, so external symbols get honest context too. Lookups are
+cached per package, so re-indexing does not repeat them.
+
+The default policy is `fallback` (search only the APIs actually
+used) with keyless backends (DuckDuckGo, Yahoo — they work out of
+the box). To never do web I/O, set it in YAML:
+
+```yaml
+websearch:
+  policy: "never"
 ```
 
-Provenance vocabulary on `provisioning.verification`, `link.origin`,
-`invocation.origin`, and `interpretation.origin`: `"manifest"` means
-cross-checked against a manifest; `"derived"` means computed
-deterministically from the tree layout (import roots, header
-includes); `"unverified"` means a model proposal — treat as a hint;
-`"unknown"` means nothing could be derived. `provisioning: null`
-means no install spec was generated — the derived facts above still
-apply. A `stripped` verification means generation was refused:
-consult the manifest named in `derived_from`.
+Keyed backends (Tavily, Brave, Google, Serper, SerpAPI,
+Brightdata) and self-hosted SearXNG are opt-in; see
+`config.example.yaml`.
 
-The MCP server logs to stderr only, so the stdio stream stays clean
-for the protocol.
-
-## Handling private or external APIs
-
-When indexing finds imports it can't resolve locally (external
-libraries, internal packages not yet indexed), ai_librarian has a
-websearch lane. It looks up the unknown APIs on the public web and
-injects what it finds into the summarize prompts, so the index knows
-something about external symbols too.
-
-By default it uses keyless search engines (DuckDuckGo, Yahoo), so it
-works out of the box. You can opt in to keyed backends (Tavily, Brave,
-Google, Serper, SerpAPI, Brightdata) or a self-hosted SearXNG instance
-by adding them to the `backends` list and setting the corresponding
-API key environment variables. All lookups are cached per package, so
-re-indexing doesn't repeat the network calls.
-
-If you'd rather never do web I/O, set `policy = "never"` in the
-`[websearch]` config section.
+One caution, because it surprises people: until dependencies
+are indexed (or websearch is off), summaries for symbols that
+call unresolvable externals are necessarily weaker. `auto-index`
+exists for exactly this reason.
 
 ## Keeping keys out of sandboxed environments
 
-If your indexer or agent runs somewhere you don't fully trust, use
-[`superproxy`](https://github.com/davidel/superproxy) (PyPI: `superproxy`; install
-with `pip install "ai-librarian[superproxy]"` or just `pip install superproxy`). It's a small proxy
-that holds the API keys (OpenRouter, OpenAI, Serper, Tavily, Brave)
-and injects them into requests. The sandbox talks to the proxy; the
-proxy talks to the providers. Keys never enter the sandbox.
+If your indexer or agent runs somewhere you don't fully trust,
+use [`superproxy`](https://github.com/davidel/superproxy)
+(PyPI: `superproxy`; `pip install "ai-librarian[superproxy]"`).
+It holds the API keys (OpenRouter, OpenAI, Serper, Tavily, Brave)
+and injects them into outbound requests, so keys never enter the
+sandbox. Point providers and websearch backend URLs at it; see
+`config.example.yaml`.
+
+## C++ compilation flags
+
+C/C++ parsing needs real compiler flags. ai_librarian looks for
+a `compile_commands.json` (CMake, Meson, or Bazel) and, in
+`auto` mode (the default), can generate one by running the
+project's build tools in a scratch directory. The
+`indexer.compile_commands` setting also accepts an explicit path
+to a database, or `off` to skip generation and use heuristic
+flags only.
+
+<details>
+<summary>Bazel setup (pinned tool versions)</summary>
+
+For Bazel workspaces you additionally need `bazelisk` (provides
+`bazel`) and the `bazel-compile-commands` converter:
+
+```Shell
+sudo curl -fsSL -o /usr/local/bin/bazelisk \
+  "https://github.com/bazelbuild/bazelisk/releases/download/v1.19.0/bazelisk-linux-amd64"
+sudo chmod +x /usr/local/bin/bazelisk
+wget https://github.com/kiron1/bazel-compile-commands/releases/download/bazel-compile-commands-v0.22.4/bazel-compile-commands_0.22.4-noble_amd64.deb
+sudo apt-get install -y ./bazel-compile-commands_0.22.4-noble_amd64.deb
+```
+
+</details>
 
 ## How it works under the hood
 
-You don't need to read this to use ai_librarian, but it helps if
-something behaves unexpectedly.
+You don't need this section to use ai_librarian, but it explains
+the odd corners:
 
-**Index time:** walk sources → parse with tree-sitter → compute a
-content hash → write symbol records → generate summaries with the LLM
-→ store in SQLite. Failures are skipped and tallied, never fatal
-mid-run. The exit code reflects the final tally.
+- **Index time:** source roots are walked, files parsed by their
+  language adapter, imports classified (internal, known-external,
+  unknown), summaries generated per symbol (bottom-up over the
+  call graph), embeddings computed, everything written to the
+  SQLite store. Per-symbol failures are deferred, never fatal
+  mid-run; the exit code reflects the final tally.
+- **Query time:** optional LLM rewrite, hybrid recall (full-text
+  plus vector), reciprocal-rank fusion, optional LLM rerank,
+  metadata cards out. Every LLM stage degrades to plain
+  retrieval if it fails.
+- **Fetch:** symbol ID to coordinates to the stored file text,
+  sliced to the definition span; `unavailable` when nothing
+  stored covers it.
+- **Observability:** logging goes to stderr (required for MCP
+  stdio), with extended levels `SPAM`, `VERBOSE`, `DEBUG0..3`
+  and per-module overrides via `--log_mod_levels`.
 
-**Query time:** your question → optional LLM rewrite → hybrid recall
-(full-text + vector search) → reciprocal rank fusion → optional LLM
-rerank → metadata cards back to you. Every LLM stage degrades
-gracefully to plain retrieval.
+## Upgrading an existing index
 
-**Fetch:** symbol ID → file coordinates → text stored in the index →
-`unavailable` when no stored text covers the symbol.
+The pinned store config versions its format. If you open a store
+built by an older format, the run refuses with a message telling
+you to delete the index store and reindex — rather than mixing
+incompatible symbol IDs or vectors. Re-running `index` or
+`auto-index` on your source roots rebuilds it.
 
-The `symbol_id` is the qualified name inside its package, prefixed
-with `::` for package root — for example `mypkg.io.load_parquet` or
-`::main`. C++ overloads that share coordinates get `#2`, `#3`, etc.
-suffixes so call edges always point at the right symbol.
+## Development install
 
-Observability: logging goes to stderr (required for MCP stdio) with
-extended levels (`SPAM`, `VERBOSE`, `DEBUG0..3`) and per-module
-overrides.
-
-## Development
-
-If you want to hack on ai_librarian itself:
-
-- Python is formatted with `yapf` (Google style, 2-space indent — see
-  `.style.yapf`). C/C++ uses `clang-format` (Google style).
-- `ruff` must stay clean. Lint-suppressing comments need a reason — no
-  blanket `# noqa`.
-- Tests use only the public API, never `_`-prefixed internals.
-- Design decisions live in commit messages, not just code comments.
+From GitHub directly:
 
 ```Shell
-yapf --diff --recursive src tests   # check formatting
+pip install 'ai-librarian[mcp,index] @ git+https://github.com/davidel/ai_librarian.git'
+```
+
+Or clone and install editable with the test tooling:
+
+```Shell
+pip install -e '.[dev]'
+yapf --diff --recursive src tests   # formatting (2-space, .style.yapf)
 ruff check src tests                # lint
-pytest tests/python/                # Python test suite
+pytest tests/python/                # test suite
+cmake -S . -B build && cmake --build build && ctest --test-dir build  # C++ (optional)
 ```
 
-For C++ tooling (optional):
-
-```Shell
-cmake -S . -B build && cmake --build build && ctest --test-dir build
-```
-
-The code and this README are the source of truth for how the system
-works.
+Project conventions: Google style, 2-space indent, `ruff` clean,
+tests exercise the public API only (never `_`-prefixed
+internals), and design rationale goes in commit messages, not
+just code comments.
 
 ## License
 

@@ -61,7 +61,7 @@ def _symbol(symbol_id,
       package_id=package_id,
       language=language,
       kind="function",
-      qualified_name=name or symbol_id.rsplit("::", 1)[-1],
+      qualified_name=name or symbol_id.rsplit("|", 1)[-1],
       signature=f"def {name or symbol_id}(): ...",
       summary=summary,
       parameters_desc={},
@@ -84,9 +84,9 @@ def store(tmp_path):
 def test_fetch_source_from_index(store):
   store.upsert_package(_package("local:mylib", "mylib"))
   store.upsert_symbol(
-      _symbol("::compute", "local:mylib", "mod.py", 2, 3, name="compute"))
+      _symbol("local:mylib|compute", "local:mylib", "mod.py", 2, 3, name="compute"))
   store.put_file("local:mylib", "mod.py", "line1\nline2\nline3\nline4\n")
-  result = SourceFetcher(store).fetch("::compute")
+  result = SourceFetcher(store).fetch("local:mylib|compute")
   assert result["source_location"] == "index"
   assert result["source_text"] == "line2\nline3\n"
   assert result["package_name"] == "mylib"
@@ -106,7 +106,7 @@ def test_fetch_remote_package_reads_stored_text(store):
                repo_url="https://github.com/org/repo",
                version="abc123"))
   store.upsert_symbol(
-      _symbol("github:org/repo::engine",
+      _symbol("github:org/repo|engine",
               "github:org/repo",
               "core/engine.py",
               5,
@@ -114,7 +114,7 @@ def test_fetch_remote_package_reads_stored_text(store):
               name="engine"))
   store.put_file("github:org/repo", "core/engine.py",
                  "1\n2\n3\n4\nfive\nsix\nseven\neight\n")
-  result = SourceFetcher(store).fetch("github:org/repo::engine")
+  result = SourceFetcher(store).fetch("github:org/repo|engine")
   assert result["source_location"] == "index"
   assert result["source_text"] == "five\nsix\nseven\neight\n"
 
@@ -122,8 +122,8 @@ def test_fetch_remote_package_reads_stored_text(store):
 def test_fetch_reports_unavailable_without_stored_text(store):
   store.upsert_package(_package("local:mylib", "mylib"))
   store.upsert_symbol(
-      _symbol("::compute", "local:mylib", "mod.py", 1, 2, name="compute"))
-  result = SourceFetcher(store).fetch("::compute")
+      _symbol("local:mylib|compute", "local:mylib", "mod.py", 1, 2, name="compute"))
+  result = SourceFetcher(store).fetch("local:mylib|compute")
   assert result["source_text"] is None
   assert result["source_location"] == "unavailable"
 
@@ -131,9 +131,9 @@ def test_fetch_reports_unavailable_without_stored_text(store):
 def test_fetch_reports_unavailable_when_span_outside_stored_text(store):
   store.upsert_package(_package("local:mylib", "mylib"))
   store.upsert_symbol(
-      _symbol("::compute", "local:mylib", "mod.py", 9, 10, name="compute"))
+      _symbol("local:mylib|compute", "local:mylib", "mod.py", 9, 10, name="compute"))
   store.put_file("local:mylib", "mod.py", "only\ntwo\nlines\n")
-  result = SourceFetcher(store).fetch("::compute")
+  result = SourceFetcher(store).fetch("local:mylib|compute")
   assert result["source_text"] is None
   assert result["source_location"] == "unavailable"
 
@@ -141,17 +141,17 @@ def test_fetch_reports_unavailable_when_span_outside_stored_text(store):
 def test_internal_deps_source_from_index(store):
   store.upsert_package(_package("local:owner", "owner"))
   store.upsert_package(_package("local:dep", "dep"))
-  store.upsert_symbol(_symbol("local:owner::run",
+  store.upsert_symbol(_symbol("local:owner|run",
                               "local:owner",
                               "run.py",
                               1,
                               1,
                               name="run"),
-                      dependencies=["local:dep::help"])
+                      dependencies=["local:dep|help"])
   store.upsert_symbol(
-      _symbol("local:dep::help", "local:dep", "help.py", 2, 2, name="help"))
+      _symbol("local:dep|help", "local:dep", "help.py", 2, 2, name="help"))
   store.put_file("local:dep", "help.py", "h1\ndef help():\n")
-  result = SourceFetcher(store).fetch("local:owner::run", include_internal_deps=True)
+  result = SourceFetcher(store).fetch("local:owner|run", include_internal_deps=True)
   dep = result["internal_deps"][0]
   assert dep["source_location"] == "index"
   assert dep["source_text"] == "def help():\n"
@@ -160,7 +160,7 @@ def test_internal_deps_source_from_index(store):
 def test_fetch_unknown_symbol_id_is_a_clean_error(store):
   fetcher = SourceFetcher(store)
   with pytest.raises(LookupError, match="Unknown symbol_id"):
-    fetcher.fetch("::nope")
+    fetcher.fetch("local:mylib|nope")
   # Bookkeeping records (no coordinates) are equally unresolvable.
   store.set("symbol", "pkg:local:mylib:imports", {"raw": ["import x"]})
   with pytest.raises(LookupError, match="Unknown symbol_id"):
@@ -173,17 +173,21 @@ def test_fetch_include_internal_deps_attaches_cross_package_callees(store):
   store.put_file("local:pkg_b", "callee.py", "l1\nl2\nl3\n")
   # Caller depends on an intra-package sibling (must be excluded) and
   # a cross-package callee (must be attached with resolved source).
-  store.upsert_symbol(_symbol("::caller", "local:pkg_a", "main.py", 1, 2,
+  store.upsert_symbol(_symbol("local:pkg_a|caller",
+                              "local:pkg_a",
+                              "main.py",
+                              1,
+                              2,
                               name="caller"),
-                      dependencies=["::sibling", "::callee"])
+                      dependencies=["local:pkg_a|sibling", "local:pkg_b|callee"])
   store.upsert_symbol(
-      _symbol("::sibling", "local:pkg_a", "main.py", 4, 5, name="sibling"))
+      _symbol("local:pkg_a|sibling", "local:pkg_a", "main.py", 4, 5, name="sibling"))
   store.upsert_symbol(
-      _symbol("::callee", "local:pkg_b", "callee.py", 2, 3, name="callee"))
-  result = SourceFetcher(store).fetch("::caller", include_internal_deps=True)
+      _symbol("local:pkg_b|callee", "local:pkg_b", "callee.py", 2, 3, name="callee"))
+  result = SourceFetcher(store).fetch("local:pkg_a|caller", include_internal_deps=True)
   assert len(result["internal_deps"]) == 1
   dep = result["internal_deps"][0]
-  assert dep["symbol_id"] == "::callee"
+  assert dep["symbol_id"] == "local:pkg_b|callee"
   assert dep["package_name"] == "pkg_b"
   assert dep["source_text"] == "l2\nl3\n"
   assert dep["source_location"] == "index"
@@ -197,20 +201,24 @@ def test_fetch_internal_deps_survive_missing_and_remote_dep(store):
                origin_type="github",
                repo_url="https://github.com/org/repo",
                version="abc123"))
-  store.upsert_symbol(_symbol("::caller", "local:pkg_a", "main.py", 1, 2,
+  store.upsert_symbol(_symbol("local:pkg_a|caller",
+                              "local:pkg_a",
+                              "main.py",
+                              1,
+                              2,
                               name="caller"),
-                      dependencies=["::ghost", "github:org/repo::remote_fn"])
+                      dependencies=["local:pkg_a|ghost", "github:org/repo|remote_fn"])
   store.upsert_symbol(
-      _symbol("github:org/repo::remote_fn",
+      _symbol("github:org/repo|remote_fn",
               "github:org/repo",
               "mod.py",
               1,
               4,
               name="remote_fn"))
-  result = SourceFetcher(store).fetch("::caller", include_internal_deps=True)
+  result = SourceFetcher(store).fetch("local:pkg_a|caller", include_internal_deps=True)
   assert len(result["internal_deps"]) == 1
   dep = result["internal_deps"][0]
-  assert dep["symbol_id"] == "github:org/repo::remote_fn"
+  assert dep["symbol_id"] == "github:org/repo|remote_fn"
   assert dep["source_text"] is None
   assert dep["source_location"] == "unavailable"
 
@@ -232,8 +240,8 @@ def test_fetch_includes_package_block(store):
   store.upsert_package(
       _package("local:retrykit", "retrykit", version="1.2.0", install_spec=_spec()))
   store.upsert_symbol(
-      _symbol("::retry", "local:retrykit", "retry.py", 1, 2, name="retry"))
-  result = SourceFetcher(store).fetch("::retry")
+      _symbol("local:retrykit|retry", "local:retrykit", "retry.py", 1, 2, name="retry"))
+  result = SourceFetcher(store).fetch("local:retrykit|retry")
   block = result["package"]
   assert block is not None
   assert set(block) == {
@@ -281,8 +289,8 @@ def test_fetch_includes_package_block(store):
 def test_fetch_package_block_null_provisioning(store):
   store.upsert_package(_package("local:mylib", "mylib"))
   store.upsert_symbol(
-      _symbol("::compute", "local:mylib", "mod.py", 1, 2, name="compute"))
-  result = SourceFetcher(store).fetch("::compute")
+      _symbol("local:mylib|compute", "local:mylib", "mod.py", 1, 2, name="compute"))
+  result = SourceFetcher(store).fetch("local:mylib|compute")
   block = result["package"]
   assert block is not None
   assert block["package_id"] == "local:mylib"
@@ -301,8 +309,8 @@ def test_fetch_stripped_provisioning(store):
                                   derived_from="setup.py",
                                   prerequisites=["consult setup.py"])))
   store.upsert_symbol(
-      _symbol("::compute", "local:mylib", "mod.py", 1, 2, name="compute"))
-  result = SourceFetcher(store).fetch("::compute")
+      _symbol("local:mylib|compute", "local:mylib", "mod.py", 1, 2, name="compute"))
+  result = SourceFetcher(store).fetch("local:mylib|compute")
   provisioning = result["package"]["provisioning"]
   assert provisioning == {
       "method": "custom",
@@ -313,9 +321,9 @@ def test_fetch_stripped_provisioning(store):
 
 
 def test_fetch_missing_package_record(store):
-  store.upsert_symbol(_symbol("::orphan", "local:absent", "mod.py", 1, 2,
-                              name="orphan"))
-  result = SourceFetcher(store).fetch("::orphan")
+  store.upsert_symbol(
+      _symbol("local:absent|orphan", "local:absent", "mod.py", 1, 2, name="orphan"))
+  result = SourceFetcher(store).fetch("local:absent|orphan")
   assert result["package"] is None
 
 
@@ -328,16 +336,16 @@ def test_internal_deps_carry_package_block(store):
                                   commands=["pip install pkg-b"],
                                   import_snippet="import pkg_b",
                                   derived_from="setup.cfg")))
-  store.upsert_symbol(_symbol("::caller",
+  store.upsert_symbol(_symbol("local:pkg_a|caller",
                               "local:pkg_a",
                               "caller.py",
                               1,
                               2,
                               name="caller"),
-                      dependencies=["::callee"])
+                      dependencies=["local:pkg_b|callee"])
   store.upsert_symbol(
-      _symbol("::callee", "local:pkg_b", "callee.py", 1, 2, name="callee"))
-  result = SourceFetcher(store).fetch("::caller", include_internal_deps=True)
+      _symbol("local:pkg_b|callee", "local:pkg_b", "callee.py", 1, 2, name="callee"))
+  result = SourceFetcher(store).fetch("local:pkg_a|caller", include_internal_deps=True)
   assert len(result["internal_deps"]) == 1
   dep = result["internal_deps"][0]
   block = dep["package"]
@@ -362,8 +370,8 @@ def test_package_facts_round_trip_through_store(store):
                cmake_targets=("mylib::foo",),
                cmake_origin="manifest",
                script_names={"tool": "pkg.cli:main"}))
-  store.upsert_symbol(_symbol("::f", "local:pkg", "pkg/mod.py", 1, 2, name="f"))
-  result = SourceFetcher(store).fetch("::f")
+  store.upsert_symbol(_symbol("local:pkg|f", "local:pkg", "pkg/mod.py", 1, 2, name="f"))
+  result = SourceFetcher(store).fetch("local:pkg|f")
   block = result["package"]
   assert block["import_roots"] == ["pkg"]
   assert block["link"] == {
@@ -393,8 +401,8 @@ def test_interpretation_python_derived_import(store):
                import_roots=("retry",),
                import_origin="derived"))
   store.upsert_symbol(
-      _symbol("::retry", "local:retrykit", "retry.py", 1, 2, name="retry"))
-  result = SourceFetcher(store).fetch("::retry")
+      _symbol("local:retrykit|retry", "local:retrykit", "retry.py", 1, 2, name="retry"))
+  result = SourceFetcher(store).fetch("local:retrykit|retry")
   interp = result["interpretation"]
   assert interp["kind"] == "import"
   assert interp["snippet"] == "import retry"
@@ -405,8 +413,9 @@ def test_interpretation_python_derived_import(store):
 def test_interpretation_python_src_layout_symbol(store):
   store.upsert_package(
       _package("local:pkg", "pkg", import_roots=("pkg",), import_origin="derived"))
-  store.upsert_symbol(_symbol("::mod.f", "local:pkg", "pkg/mod.py", 1, 2, name="mod.f"))
-  result = SourceFetcher(store).fetch("::mod.f")
+  store.upsert_symbol(
+      _symbol("local:pkg|mod.f", "local:pkg", "pkg/mod.py", 1, 2, name="mod.f"))
+  result = SourceFetcher(store).fetch("local:pkg|mod.f")
   interp = result["interpretation"]
   assert interp["kind"] == "import"
   assert interp["snippet"] == "from pkg.mod import f"
@@ -416,8 +425,9 @@ def test_interpretation_python_src_layout_symbol(store):
 def test_interpretation_python_root_module(store):
   store.upsert_package(
       _package("local:pkg", "pkg", import_roots=("pkg",), import_origin="manifest"))
-  store.upsert_symbol(_symbol("::pkg", "local:pkg", "__init__.py", 1, 2, name="pkg"))
-  result = SourceFetcher(store).fetch("::pkg")
+  store.upsert_symbol(
+      _symbol("local:pkg|pkg", "local:pkg", "__init__.py", 1, 2, name="pkg"))
+  result = SourceFetcher(store).fetch("local:pkg|pkg")
   interp = result["interpretation"]
   assert interp["kind"] == "import"
   assert interp["snippet"] == "import pkg"
@@ -426,8 +436,8 @@ def test_interpretation_python_root_module(store):
 
 def test_interpretation_unknown_when_no_roots(store):
   store.upsert_package(_package("local:pkg", "pkg"))
-  store.upsert_symbol(_symbol("::f", "local:pkg", "pkg/mod.py", 1, 2, name="f"))
-  result = SourceFetcher(store).fetch("::f")
+  store.upsert_symbol(_symbol("local:pkg|f", "local:pkg", "pkg/mod.py", 1, 2, name="f"))
+  result = SourceFetcher(store).fetch("local:pkg|f")
   assert result["interpretation"] == {
       "kind": "unknown",
       "snippet": None,
@@ -444,14 +454,14 @@ def test_interpretation_include_from_include_dir(store):
                cmake_targets=("mylib::foo",),
                cmake_origin="manifest"))
   store.upsert_symbol(
-      _symbol("::Foo",
+      _symbol("local:cpppkg|Foo",
               "local:cpppkg",
               "include/pkg/h.hpp",
               1,
               2,
               name="Foo",
               language="cpp"))
-  result = SourceFetcher(store).fetch("::Foo")
+  result = SourceFetcher(store).fetch("local:cpppkg|Foo")
   interp = result["interpretation"]
   assert interp["kind"] == "include"
   assert interp["snippet"] == "#include <pkg/h.hpp>"
@@ -469,7 +479,7 @@ def test_interpretation_mixed_package_cpp_symbol_in_python_package(store):
                import_roots=("fasttree",),
                import_origin="manifest"))
   store.upsert_symbol(
-      _symbol("::Shape",
+      _symbol("local:fasttree|Shape",
               "local:fasttree",
               "include/fasttree/shape.hpp",
               1,
@@ -477,7 +487,7 @@ def test_interpretation_mixed_package_cpp_symbol_in_python_package(store):
               name="Shape",
               language="cpp"))
   store.put_file("local:fasttree", "include/fasttree/shape.hpp", "class Shape {};\n")
-  result = SourceFetcher(store).fetch("::Shape")
+  result = SourceFetcher(store).fetch("local:fasttree|Shape")
   assert result["interpretation"] == {
       "kind": "include",
       "snippet": "#include <fasttree/shape.hpp>",
@@ -493,8 +503,9 @@ def test_interpretation_include_cc_symbol_unknown(store):
                language="cpp",
                cmake_targets=("mylib::foo",),
                cmake_origin="manifest"))
-  store.upsert_symbol(_symbol("::go", "local:cpppkg", "src/impl.cc", 1, 2, name="go"))
-  result = SourceFetcher(store).fetch("::go")
+  store.upsert_symbol(
+      _symbol("local:cpppkg|go", "local:cpppkg", "src/impl.cc", 1, 2, name="go"))
+  result = SourceFetcher(store).fetch("local:cpppkg|go")
   assert result["interpretation"] == {
       "kind": "unknown",
       "snippet": None,
@@ -510,8 +521,9 @@ def test_link_and_invocation_shapes(store):
                import_roots=("pypkg",),
                import_origin="derived",
                script_names={"tool": "pypkg.cli:main"}))
-  store.upsert_symbol(_symbol("::f", "local:pypkg", "pypkg/mod.py", 1, 2, name="f"))
-  result = SourceFetcher(store).fetch("::f")
+  store.upsert_symbol(
+      _symbol("local:pypkg|f", "local:pypkg", "pypkg/mod.py", 1, 2, name="f"))
+  result = SourceFetcher(store).fetch("local:pypkg|f")
   block = result["package"]
   assert block["link"] is None
   assert block["invocation"]["scripts"] == {"tool": "pypkg.cli:main"}
@@ -522,8 +534,9 @@ def test_link_and_invocation_shapes(store):
                cmake_targets=("mylib::foo",),
                cmake_origin="manifest"))
   store.upsert_symbol(
-      _symbol("::Foo", "local:cpppkg", "include/pkg/h.hpp", 1, 2, name="Foo"))
-  cpp_result = SourceFetcher(store).fetch("::Foo")
+      _symbol("local:cpppkg|Foo", "local:cpppkg", "include/pkg/h.hpp", 1, 2,
+              name="Foo"))
+  cpp_result = SourceFetcher(store).fetch("local:cpppkg|Foo")
   cpp_block = cpp_result["package"]
   assert cpp_block["link"]["cmake"] == ["mylib::foo"]
   assert cpp_block["link"]["origin"] == "manifest"

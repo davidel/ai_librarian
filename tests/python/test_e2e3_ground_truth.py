@@ -61,7 +61,9 @@ class TestGroundTruthSchema:
     with open(path) as fh:
       gt = yaml.safe_load(fh)
     for sym in gt["headline_symbols"]:
-      assert sym.startswith("::"), f"{sym!r} must be store-prefixed"
+      # Store ids are `{package_id}|{qualified_name}`; the fixture's
+      # own package is `local:<stem>`, deps carry their own prefix.
+      assert "|" in sym and not sym.startswith("|"), (f"{sym!r} must be store-prefixed")
 
   def test_anchor_edges_wellformed(self, path):
     """Anchor edges are pairs of distinct, non-dangling store ids."""
@@ -71,7 +73,7 @@ class TestGroundTruthSchema:
       assert isinstance(pair, list) and len(pair) == 2, (
           f"anchor edge {pair!r} must be a [src, dst] pair")
       src, dst = pair
-      assert src.startswith("::") and dst.startswith("::"), (
+      assert "|" in src and "|" in dst, (
           f"anchor endpoints must be store-prefixed: {pair!r}")
       assert src != dst, f"anchor self-loop: {src!r}"
 

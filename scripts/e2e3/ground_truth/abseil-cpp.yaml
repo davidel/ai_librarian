@@ -118,10 +118,10 @@ expected_files_present:
 
 # --- headline symbols (exact store ids) ---
 headline_symbols:
-  - ::absl::Mutex
-  - ::absl::Time
-  - ::absl::Duration
-  - ::absl::Status
+  - local:abseil-cpp|absl::Mutex
+  - local:abseil-cpp|absl::Time
+  - local:abseil-cpp|absl::Duration
+  - local:abseil-cpp|absl::Status
 
 # --- import gate ---
 # abseil's own headers are written "absl/..." from the repo root, so

@@ -118,7 +118,7 @@ def test_wire_models_survive_pickle_roundtrip():
   edge = CallEdge(callee_name="helper_fn",
                   call_kind="attribute",
                   receiver="self._client",
-                  resolved_target="local:pkg::helper_fn")
+                  resolved_target="local:pkg|helper_fn")
   back = pickle.loads(pickle.dumps(edge))
   assert back == edge
   assert back.callee_name == "helper_fn"
@@ -325,13 +325,13 @@ def test_disambiguate_overloads_suffixes_secondary_names():
   other = _extracted("util::save", start=50, end=60)
   result = disambiguate_overloads([second, first, other])
   by_id = {s.symbol_id: s for s in result}
-  assert by_id["local:pkg::util::load"].qualified_name == "util::load"
-  assert by_id["local:pkg::util::load#2"].qualified_name == "util::load#2"
-  assert by_id["local:pkg::util::load#2"].start_line == 30
+  assert by_id["local:pkg|util::load"].qualified_name == "util::load"
+  assert by_id["local:pkg|util::load#2"].qualified_name == "util::load#2"
+  assert by_id["local:pkg|util::load#2"].start_line == 30
   # Unique names pass through untouched, input order preserved.
-  assert by_id["local:pkg::util::save"].qualified_name == "util::save"
+  assert by_id["local:pkg|util::save"].qualified_name == "util::save"
   assert [s.symbol_id for s in result] == [
-      "local:pkg::util::load#2", "local:pkg::util::load", "local:pkg::util::save"
+      "local:pkg|util::load#2", "local:pkg|util::load", "local:pkg|util::save"
   ]
 
 
@@ -341,13 +341,13 @@ def test_disambiguate_overloads_order_is_positional_not_list_order():
   # (relative_path, start_line) puts pkg/a.cpp first regardless of the
   # order the symbols arrive in.
   result = disambiguate_overloads([listed_second, listed_first])
-  assert result[0].symbol_id == "local:pkg::ns::run"
-  assert result[1].symbol_id == "local:pkg::ns::run#2"
+  assert result[0].symbol_id == "local:pkg|ns::run"
+  assert result[1].symbol_id == "local:pkg|ns::run#2"
   # Reversing the input list keeps the same line -> id mapping.
   result = disambiguate_overloads([listed_first, listed_second])
   mapping = {(s.relative_path, s.start_line): s.symbol_id for s in result}
-  assert mapping[("pkg/a.cpp", 40)] == "local:pkg::ns::run"
-  assert mapping[("pkg/b.cpp", 1)] == "local:pkg::ns::run#2"
+  assert mapping[("pkg/a.cpp", 40)] == "local:pkg|ns::run"
+  assert mapping[("pkg/b.cpp", 1)] == "local:pkg|ns::run#2"
 
 
 def test_disambiguate_overloads_three_way_and_singletons():
@@ -359,8 +359,37 @@ def test_disambiguate_overloads_three_way_and_singletons():
   ]
   ids = {s.symbol_id for s in disambiguate_overloads(symbols)}
   assert ids == {
-      "local:pkg::dup", "local:pkg::dup#2", "local:pkg::dup#3", "local:pkg::solo"
+      "local:pkg|dup", "local:pkg|dup#2", "local:pkg|dup#3", "local:pkg|solo"
   }
+
+
+def test_with_package_id_fills_adapter_prefilled_prefix():
+  """Adapters prefill an empty package; the rebind fills the real one."""
+  method = ExtractedSymbol(
+      symbol_id=ExtractedSymbol.make_symbol_id("", "pkg.mod.Greeter.greet"),
+      kind="method",
+      qualified_name="pkg.mod.Greeter.greet",
+      signature="greet(self)",
+      relative_path="pkg/mod.py",
+      start_line=3,
+      end_line=5,
+      ast_hash="ast-greet",
+      parent_symbol_id=ExtractedSymbol.make_symbol_id("", "pkg.mod.Greeter"),
+  )
+  rebound = method.with_package_id("local:pkg")
+  assert rebound.symbol_id == "local:pkg|pkg.mod.Greeter.greet"
+  assert rebound.parent_symbol_id == "local:pkg|pkg.mod.Greeter"
+  # The adapter-prefilled original is untouched (copy-on-rebind).
+  assert method.symbol_id == "|pkg.mod.Greeter.greet"
+  assert method.parent_symbol_id == "|pkg.mod.Greeter"
+
+
+def test_with_package_id_cpp_names_keep_namespace_separator():
+  """C++ "::" inside the name survives; only the boundary uses "|"."""
+  fn = _extracted("acme::engine::run", package_id="")
+  rebound = fn.with_package_id("local:acmelib")
+  assert rebound.symbol_id == "local:acmelib|acme::engine::run"
+  assert rebound.parent_symbol_id is None
 
 
 def test_disambiguate_overloads_noop_without_collisions():

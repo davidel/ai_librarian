@@ -22,7 +22,7 @@ def test_fresh_store_pins_dimension_and_model(tmp_path):
   pinned = store.get_pinned_config()
   store.close()
   assert pinned == {
-      "version": 1,
+      "version": 2,
       "embedding_model": "embed-a",
       "embedding_dimension": 4,
   }
@@ -102,6 +102,26 @@ def test_legacy_store_backfills_dimension_and_verifies(tmp_path):
   store.close()
   assert pinned["embedding_dimension"] == 4
   assert pinned["embedding_model"] == "embed-a"
+
+
+def test_outdated_pinned_config_version_refused(tmp_path):
+  """A version-1 record (old symbol_id format) refuses the open with
+  a delete-and-reindex diagnostic instead of silently upgrading."""
+  path = str(tmp_path / "index.db")
+  store = SQLiteIndexStore(path, embedding_dimension=4, embedding_model="embed-a")
+  store.close()
+  conn = sqlite3.connect(path)
+  row = conn.execute("SELECT value FROM meta WHERE key = 'pinned_config'").fetchone()
+  record = row[0].replace('"version": 2', '"version": 1')
+  assert record != row[0]
+  conn.execute("UPDATE meta SET value = ? WHERE key = 'pinned_config'", (record,))
+  conn.commit()
+  conn.close()
+  with pytest.raises(EmbeddingDimensionError) as exc_info:
+    SQLiteIndexStore(path, embedding_dimension=4, embedding_model="embed-a")
+  message = str(exc_info.value)
+  assert "version 1" in message
+  assert "Delete the index store and reindex" in message
 
 
 def test_legacy_store_with_wrong_dimension_refused(tmp_path):

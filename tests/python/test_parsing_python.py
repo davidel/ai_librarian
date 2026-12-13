@@ -116,7 +116,7 @@ class Greeter:
   assert helper.relative_path == "pkg/mod.py"
   greet = by_name["pkg.mod.Greeter.greet"]
   assert greet.kind == "method"
-  assert greet.parent_symbol_id == "::pkg.mod.Greeter"
+  assert greet.parent_symbol_id == "|pkg.mod.Greeter"
   # Decorators surface as keywords without changing `kind` — Phase 3
   # needs kind == method to build containment edges.
   assert by_name["pkg.mod.Greeter.norm"].keywords == ("staticmethod",)
@@ -235,7 +235,7 @@ def test_extracted_symbol_round_trip():
 def test_invalid_symbol_kinds_rejected():
   with pytest.raises(ValueError):
     ExtractedSymbol(
-        symbol_id="::f",
+        symbol_id="|f",
         kind="banana",
         qualified_name="f",
         signature="f()",
@@ -247,7 +247,7 @@ def test_invalid_symbol_kinds_rejected():
   with pytest.raises(ValueError):
     # method without parent_symbol_id is invalid.
     ExtractedSymbol(
-        symbol_id="::C.f",
+        symbol_id="|C.f",
         kind="method",
         qualified_name="C.f",
         signature="f()",

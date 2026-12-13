@@ -56,19 +56,19 @@ expected_files_present:
   - certifi/core.py
 
 headline_symbols:
-  - ::_client.Client
-  - ::_client.Client.request
-  - ::_client.Client.send
-  - ::_client.Client.stream
-  - ::_client.Client._send_single_request
-  - ::_client.Client._send_handling_redirects
-  - ::_client.Client._transport_for_url
-  - ::_client.BaseClient.build_request
-  - ::_content.encode_content
-  - ::_models.Request
-  - ::_models.Response
-  - ::_models.URL
-  - ::_status_codes.codes
+  - local:httpx|_client.Client
+  - local:httpx|_client.Client.request
+  - local:httpx|_client.Client.send
+  - local:httpx|_client.Client.stream
+  - local:httpx|_client.Client._send_single_request
+  - local:httpx|_client.Client._send_handling_redirects
+  - local:httpx|_client.Client._transport_for_url
+  - local:httpx|_client.BaseClient.build_request
+  - local:httpx|_content.encode_content
+  - local:httpx|_models.Request
+  - local:httpx|_models.Response
+  - local:httpx|_models.URL
+  - local:httpx|_status_codes.codes
 
 # httpx's only top-level provider import is idna (URL host encoding):
 # exact call-site count pins the pure-AST usage join across the package
@@ -80,13 +80,13 @@ usage_surface:
       - idna.encode
     call_sites: 3
     symbols:
-      - ::_urlparse.encode_host
-      - ::_urls.URL.host
+      - local:httpx|_urlparse.encode_host
+      - local:httpx|_urls.URL.host
 
 anchor_edges:
-  - ["::_client.Client._send_single_request", "::_client.Client._transport_for_url"]
-  - ["::_client.Client.send", "::_client.Client._send_handling_auth"]
-  - ["::_client.Client.stream", "::_client.Client.send"]
+  - ["local:httpx|_client.Client._send_single_request", "local:httpx|_client.Client._transport_for_url"]
+  - ["local:httpx|_client.Client.send", "local:httpx|_client.Client._send_handling_auth"]
+  - ["local:httpx|_client.Client.stream", "local:httpx|_client.Client.send"]
 
 # --- store ---
 store:

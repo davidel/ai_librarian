@@ -35,16 +35,16 @@ expected_files_present:
 
 # --- headline symbols (exact store ids) ---
 headline_symbols:
-  - "::fmt::basic_format_arg"
-  - "::fmt::basic_format_args"
-  - "::fmt::basic_specs"
-  - "::fmt::basic_string_view"
-  - "::fmt::detail::duration_formatter"
-  - "::fmt::detail::duration_formatter::days"
-  - "::fmt::detail::buffer_traits"
-  - "::fmt::detail::container_buffer"
-  - "::fmt::format_context"
-  - "::fmt::detail::buffer"
+  - "local:fmt|fmt::basic_format_arg"
+  - "local:fmt|fmt::basic_format_args"
+  - "local:fmt|fmt::basic_specs"
+  - "local:fmt|fmt::basic_string_view"
+  - "local:fmt|fmt::detail::duration_formatter"
+  - "local:fmt|fmt::detail::duration_formatter::days"
+  - "local:fmt|fmt::detail::buffer_traits"
+  - "local:fmt|fmt::detail::container_buffer"
+  - "local:fmt|fmt::format_context"
+  - "local:fmt|fmt::detail::buffer"
 
 # --- import gate ---
 # Verdict keys are keyed by the importing FILE; the pipeline builds
@@ -66,9 +66,9 @@ import_verdicts:
 # re-bless). The rows below are the equivalent intra-core.h anchors
 # (callee inside the caller's own closure) that DO resolve today.
 anchor_edges:
-  - ["::fmt::basic_format_args::get", "::fmt::basic_format_args::format_arg"]
-  - ["::fmt::basic_format_args::get", "::fmt::basic_format_args::max_size"]
-  - ["::fmt::basic_string_view::starts_with#3", "::fmt::basic_string_view::starts_with"]
+  - ["local:fmt|fmt::basic_format_args::get", "local:fmt|fmt::basic_format_args::format_arg"]
+  - ["local:fmt|fmt::basic_format_args::get", "local:fmt|fmt::basic_format_args::max_size"]
+  - ["local:fmt|fmt::basic_string_view::starts_with#3", "local:fmt|fmt::basic_string_view::starts_with"]
 
 # --- store round-trip ---
 # Symbols: 2111 exact on the blessed corpus (90% of qualified C++

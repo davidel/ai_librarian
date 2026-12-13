@@ -128,19 +128,19 @@ def test_llm_failure_persists_structural_row_and_defers(store, tmp_path):
   stats = IndexPipeline(store, gateway, _package(), workspace).run()
   assert stats["deferred_symbols"] == 2
   assert stats["llm_calls"] == 0
-  stored = store.get("symbol", "::pkg.mod_a.helper")
+  stored = store.get("symbol", "local:pkg|pkg.mod_a.helper")
   assert stored is not None, "structural row must survive the failure"
   assert stored.get("summary") in (None, "")
   assert stored["package_id"] == "local:pkg"
   assert stored["coordinates"]["relative_path"] == "pkg/mod_a.py"
-  assert any(result["symbol_id"] == "::pkg.mod_a.helper"
+  assert any(result["symbol_id"] == "local:pkg|pkg.mod_a.helper"
              for result in store.search_text("helper", "python", limit=5))
   ledger = store.get("symbol", "pkg:local:pkg:deferred")
   assert ledger, "deferred ledger must survive the run"
   reasons = {entry["reason"] for entry in ledger.values()}
   # The producer failed hard; its consumer cascade-deferred.
   assert "llm" in reasons
-  assert "cascade:pkg.mod_a.helper" in reasons
+  assert "cascade:local:pkg|pkg.mod_a.helper" in reasons
 
 
 def test_too_long_summary_defers_instead_of_crashing(store, tmp_path):
@@ -259,10 +259,10 @@ def test_module_context_edit_invalidates_summaries(store, tmp_path):
   stats = IndexPipeline(store, _gateway(healthy), _package(), workspace).run()
   assert stats["llm_calls"] <= 2, stats
   assert stats["deferred_symbols"] == 0
-  stored = store.get("symbol", "::pkg.mod_b.caller")
+  stored = store.get("symbol", "local:pkg|pkg.mod_b.caller")
   assert stored is not None and stored["summary"]
   # mod_a untouched: a fresh-skip, no new summary row churn.
-  assert store.get("symbol", "::pkg.mod_a.helper") is not None
+  assert store.get("symbol", "local:pkg|pkg.mod_a.helper") is not None
 
 
 def _spy_prompts(monkeypatch):
@@ -404,10 +404,10 @@ def test_cascade_defers_consumers_of_failed_dependency(store, tmp_path):
   workspace = _make_pkg_tree(tmp_path)
   stats = IndexPipeline(store, gateway, _package(), workspace).run()
   assert stats["deferred_symbols"] == 0, "transient blip must heal in-run"
-  stored = store.get("symbol", "::pkg.mod_b.caller")
+  stored = store.get("symbol", "local:pkg|pkg.mod_b.caller")
   assert stored is not None and stored["summary"]
   hits = store.search_text("caller", "python", limit=5)
-  assert any(result["symbol_id"] == "::pkg.mod_b.caller" for result in hits)
+  assert any(result["symbol_id"] == "local:pkg|pkg.mod_b.caller" for result in hits)
 
 
 def test_permanent_llm_failure_keeps_cascade_deferred(store, tmp_path):
@@ -422,8 +422,8 @@ def test_permanent_llm_failure_keeps_cascade_deferred(store, tmp_path):
   assert stats["deferred_symbols"] == 2
   ledger = store.get("symbol", "pkg:local:pkg:deferred")
   reasons = sorted(entry["reason"] for entry in ledger.values())
-  assert reasons == ["cascade:pkg.mod_a.helper", "llm"]
-  assert store.get("symbol", "::pkg.mod_b.caller") is not None
+  assert reasons == ["cascade:local:pkg|pkg.mod_a.helper", "llm"]
+  assert store.get("symbol", "local:pkg|pkg.mod_b.caller") is not None
 
 
 def test_embedding_failure_defers_but_keeps_summary(store, tmp_path):
@@ -446,12 +446,12 @@ def test_embedding_failure_defers_but_keeps_summary(store, tmp_path):
     mp.setattr(LLMGateway, "embed", flaky_embed)
     stats = IndexPipeline(store, gateway, _package(), workspace).run()
   assert stats["deferred_symbols"] == 2
-  stored = store.get("symbol", "::pkg.mod_a.helper")
+  stored = store.get("symbol", "local:pkg|pkg.mod_a.helper")
   assert stored["summary"], "summary must persist on embed-only failure"
   ledger = store.get("symbol", "pkg:local:pkg:deferred")
   reasons = {entry["reason"] for entry in ledger.values()}
   assert "embed" in reasons
-  assert "cascade:pkg.mod_a.helper" in reasons
+  assert "cascade:local:pkg|pkg.mod_a.helper" in reasons
   # Repair run: healthy transport, fresh summaries queued for the
   # cascade-deferred consumer; the embed-deferred producer needs none.
   transport2 = FakeLLM(model="m1")
@@ -474,12 +474,12 @@ def test_dimension_mismatch_defers_and_keeps_summary(tmp_path):
   try:
     stats = IndexPipeline(narrow, gateway, _package(), workspace).run()
     assert stats["deferred_symbols"] == 2
-    stored = narrow.get("symbol", "::pkg.mod_a.helper")
+    stored = narrow.get("symbol", "local:pkg|pkg.mod_a.helper")
     assert stored is not None
     assert stored["summary"], "summary must survive the width rejection"
     ledger = narrow.get("symbol", "pkg:local:pkg:deferred")
     reasons = {entry["reason"] for entry in ledger.values()}
-    assert reasons == {"embed", "cascade:pkg.mod_a.helper"}
+    assert reasons == {"embed", "cascade:local:pkg|pkg.mod_a.helper"}
   finally:
     narrow.close()
 
@@ -582,7 +582,7 @@ def test_full_run_summarizes_and_persists(store, tmp_path):
   assert stats["llm_calls"] == 2
   hits = store.search_text("helper", "python", limit=5)
   assert hits, "helper must be searchable after indexing"
-  stored = store.get("symbol", "::pkg.mod_a.helper")
+  stored = store.get("symbol", "local:pkg|pkg.mod_a.helper")
   assert stored["summary"]
   assert stored["package_id"] == "local:pkg"
   assert stored["coordinates"]["relative_path"] == "pkg/mod_a.py"
@@ -596,7 +596,7 @@ def test_static_call_edges_persisted(store, tmp_path):
   _queue_summaries(transport, 12)
   IndexPipeline(store, gateway, _package(), workspace).run()
   # caller -> helper is a static edge (same-package sibling binding).
-  deps = store.get("symbol", "::pkg.mod_b.caller")
+  deps = store.get("symbol", "local:pkg|pkg.mod_b.caller")
   assert deps is not None
 
 
@@ -617,12 +617,12 @@ def odd(n):
       json.dumps({
           "symbols": [
               {
-                  "symbol_id": "::pkge.parity.even",
+                  "symbol_id": "local:pkge|pkge.parity.even",
                   "summary": "even parity check",
                   "returns_desc": "bool",
               },
               {
-                  "symbol_id": "::pkge.parity.odd",
+                  "symbol_id": "local:pkge|pkge.parity.odd",
                   "summary": "odd parity check",
                   "returns_desc": "bool",
               },
@@ -632,10 +632,11 @@ def odd(n):
                         str(tmp_path)).run()
   assert stats["llm_calls"] == 1  # one call for the whole SCC
   # returns_desc is appended to the stored summary by the pipeline.
-  assert store.get("symbol",
-                   "::pkge.parity.even")["summary"].startswith("even parity check")
-  assert store.get("symbol",
-                   "::pkge.parity.odd")["summary"].startswith("odd parity check")
+  assert store.get(
+      "symbol",
+      "local:pkge|pkge.parity.even")["summary"].startswith("even parity check")
+  assert store.get(
+      "symbol", "local:pkge|pkge.parity.odd")["summary"].startswith("odd parity check")
 
 
 def test_class_item_waits_for_method_summaries(store, tmp_path):
@@ -668,7 +669,7 @@ class Wrapper:
     mp.setattr(LLMGateway, "chat_json", spy)
     stats = IndexPipeline(store, gateway, _package("local:pkgc", "pkgc"), root).run()
   assert stats["symbols"] == 4
-  wrapper_prompts = [p for p in seen_prompts if "::mod_c.Wrapper" in p]
+  wrapper_prompts = [p for p in seen_prompts if "local:pkgc|mod_c.Wrapper" in p]
   assert wrapper_prompts, "Wrapper must be summarized"
   # A free function (dependency) summary must appear in the class prompt
   # only *after* that function was summarized.
@@ -703,7 +704,7 @@ def test_editing_leaf_invalidates_only_dependent_chain(store, tmp_path):
   _queue_summaries(transport, 12)
   stats = IndexPipeline(store, gateway, _package(version="v2"), workspace).run()
   assert stats["llm_calls"] == 2
-  stored = store.get("symbol", "::pkg.mod_a.helper")
+  stored = store.get("symbol", "local:pkg|pkg.mod_a.helper")
   assert stored["coordinates"]["version"] == "v2"
 
 
@@ -719,11 +720,11 @@ def test_crash_resume_via_public_run_only(store, tmp_path):
   transport.queue_error("m1", TransportError("simulated crash"))
   transport.queue_error("m1", TransportError("simulated crash"))
   IndexPipeline(store, gateway, _package(), workspace).run()
-  crashed = store.get("symbol", "::pkg.mod_a.helper")
+  crashed = store.get("symbol", "local:pkg|pkg.mod_a.helper")
   assert crashed is not None
   # New failure policy: the deferred consumer persists structurally
   # (empty summary, in the ledger) instead of vanishing from the index.
-  crashed_caller = store.get("symbol", "::pkg.mod_b.caller")
+  crashed_caller = store.get("symbol", "local:pkg|pkg.mod_b.caller")
   assert crashed_caller is not None
   assert crashed_caller.get("summary") in (None, "")
   assert store.get("symbol", "pkg:local:pkg:deferred")
@@ -736,9 +737,10 @@ def test_crash_resume_via_public_run_only(store, tmp_path):
   _queue_summaries(transport2, 4)
   stats = IndexPipeline(store, gateway2, _package(), workspace).run()
   assert stats["llm_calls"] == 1
-  assert store.get("symbol", "::pkg.mod_a.helper")["summary"] == crashed["summary"]
-  assert store.get("symbol", "::pkg.mod_b.caller") is not None
-  assert store.get("symbol", "::pkg.mod_b.caller")["summary"]
+  assert store.get("symbol",
+                   "local:pkg|pkg.mod_a.helper")["summary"] == crashed["summary"]
+  assert store.get("symbol", "local:pkg|pkg.mod_b.caller") is not None
+  assert store.get("symbol", "local:pkg|pkg.mod_b.caller")["summary"]
   # The repair cleared the ledger.
   assert store.get("symbol", "pkg:local:pkg:deferred") is None
 
@@ -749,14 +751,14 @@ def test_stale_symbols_are_removed(store, tmp_path):
   workspace = _make_pkg_tree(tmp_path)
   _queue_summaries(transport, 12)
   IndexPipeline(store, gateway, _package(), workspace).run()
-  assert store.get("symbol", "::pkg.mod_b.caller")
+  assert store.get("symbol", "local:pkg|pkg.mod_b.caller")
   # The workspace root is the parent: the path carries the pkg/ prefix.
   _write(workspace, "pkg/mod_b.py", "x = 1\n")
   stats = IndexPipeline(store, gateway, _package(version="v2"), workspace).run()
-  assert store.get("symbol", "::pkg.mod_b.caller") is None
+  assert store.get("symbol", "local:pkg|pkg.mod_b.caller") is None
   assert stats["removed_stale"] == 1
   # helper was untouched: still fresh, still searchable.
-  assert store.get("symbol", "::pkg.mod_a.helper") is not None
+  assert store.get("symbol", "local:pkg|pkg.mod_a.helper") is not None
 
 
 def test_embedding_dimension_mismatch_fails_run(store, tmp_path):
@@ -779,8 +781,8 @@ def test_same_level_items_run_concurrently_without_loss(store, tmp_path):
   stats = IndexPipeline(store, gateway, _package(), workspace, max_workers=2).run()
   assert stats["symbols"] == 2
   assert stats["llm_calls"] == 2
-  assert store.get("symbol", "::pkg.mod_a.helper") is not None
-  assert store.get("symbol", "::pkg.mod_b.caller") is not None
+  assert store.get("symbol", "local:pkg|pkg.mod_a.helper") is not None
+  assert store.get("symbol", "local:pkg|pkg.mod_b.caller") is not None
 
 
 def test_usage_module_attributes_calls_across_binding_forms():
@@ -857,8 +859,8 @@ def frame(x):
   ]
   assert stats["usage_surface"]["pandas"]["call_sites"] == 3
   assert stats["usage_surface"]["pandas"]["symbols"] == [
-      "::n_reader.frame",
-      "::n_reader.read",
+      "local:agg|n_reader.frame",
+      "local:agg|n_reader.read",
   ]
   # Files with no attributable calls contribute nothing.
   assert "agg" not in stats["usage_surface"]
@@ -1390,7 +1392,7 @@ def test_root_fallback_lane_does_not_defer_symbols(store, tmp_path):
   findings = store.get("symbol", "pkg:local:wsrootprompt:websearch_findings")
   assert "obscurepkg" in findings, "the root-level digest must be persisted"
   deferred = store.get("symbol", "pkg:local:wsrootprompt:deferred") or {}
-  assert "::mod_a.unrelated" not in deferred, deferred
+  assert "local:pkg|mod_a.unrelated" not in deferred, deferred
   assert stats["deferred_symbols"] == 0, deferred
 
 
@@ -1410,8 +1412,8 @@ def test_cpp_overloads_persist_with_distinct_ids(store, clang, tmp_path):
   assert stats["symbols"] == 2
   # Namespace joins with ``::`` (class members join with ``.``);
   # ids carry the adapters' empty package prefix.
-  assert store.get("symbol", "::math::clamp") is not None
-  secondary = store.get("symbol", "::math::clamp#2")
+  assert store.get("symbol", "local:pkgov|math::clamp") is not None
+  secondary = store.get("symbol", "local:pkgov|math::clamp#2")
   assert secondary is not None
   assert secondary["qualified_name"] == "math::clamp#2"
 
@@ -1466,7 +1468,7 @@ def test_cpp_session_parse_off_mode_keeps_heuristic(store, clang, tmp_path):
                 clang_session=clang).run()
   # No compile-db scratch ever appears in the workspace with mode=off.
   assert not os.path.exists(os.path.join(root, ".compile-db-scratch"))
-  assert store.get("symbol", "::a_fn") is not None
+  assert store.get("symbol", "local:fgoff|a_fn") is not None
 
 
 def test_mixed_package_persists_per_symbol_languages(store, clang, tmp_path):

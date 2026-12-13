@@ -36,7 +36,7 @@ def _package(package_id="local:pkg", name="pkg", language="python", version="v1"
 
 def _symbol(qualified_name, calls=()):
   return ExtractedSymbol(
-      symbol_id=f"local:pkg::{qualified_name}",
+      symbol_id=f"local:pkg|{qualified_name}",
       kind="function",
       qualified_name=qualified_name,
       signature=f"def {qualified_name}():",
@@ -56,11 +56,11 @@ def test_graph_stage_returns_graph_from_parse_results():
       "other.py":
           ParseResult(symbols=[_symbol("c")], module_imports=_EMPTY_IMPORTS),
   }
-  graph = GraphStage().run(parse_results)
+  graph = GraphStage(_package()).run(parse_results)
   assert set(graph.symbols) == {
-      "local:pkg::a",
-      "local:pkg::b",
-      "local:pkg::c",
+      "local:pkg|a",
+      "local:pkg|b",
+      "local:pkg|c",
   }
 
 

@@ -170,7 +170,7 @@ def test_index_local_path_indexes_and_persists(tmp_path, monkeypatch):
   code = main(["--log_level", "error", "index", lib])
   assert code == 0
   store = _open_db(db)
-  stored = store.get("symbol", "::mod_a.helper")
+  stored = store.get("symbol", "local:mylib|mod_a.helper")
   assert stored and stored["summary"]
   assert store.kind_size("package") == 1
   store.close()
@@ -279,7 +279,7 @@ def test_index_llm_failure_exits_2_with_deferred(tmp_path, monkeypatch):
   code = main(["--log_level", "error", "index", lib])
   assert code == 2
   store = _open_db(db)
-  stored = store.get("symbol", "::mod_a.helper")
+  stored = store.get("symbol", "local:mylib|mod_a.helper")
   assert stored is not None, "structural row must survive the failure"
   assert stored.get("summary") in (None, "")
   assert store.kind_size("package") == 1
@@ -309,7 +309,7 @@ def test_index_rerun_repairs_deferred_and_exits_0(tmp_path, monkeypatch):
   code = main(["--log_level", "error", "index", lib])
   assert code == 0
   store = _open_db(db)
-  stored = store.get("symbol", "::mod_a.helper")
+  stored = store.get("symbol", "local:mylib|mod_a.helper")
   assert stored and stored["summary"]
   assert store.get("symbol", "pkg:local:mylib:deferred") is None
   store.close()
@@ -411,8 +411,8 @@ def test_auto_index_recurses_into_dependency(tmp_path, monkeypatch):
   ])
   assert code == 0
   store = _open_db(db)
-  assert store.get("symbol", "::mod_a.use") is not None
-  assert store.get("symbol", "::mod_a.helper") is not None
+  assert store.get("symbol", "local:app|mod_a.use") is not None
+  assert store.get("symbol", "local:mylib|mod_a.helper") is not None
   assert store.kind_size("package") == 2
   store.close()
 
@@ -448,8 +448,8 @@ def test_auto_index_discovers_provider_from_env_root_only(tmp_path, monkeypatch)
   ])
   assert code == 0
   store = _open_db(db)
-  assert store.get("symbol", "::mod_a.use") is not None
-  assert store.get("symbol", "::mod_a.helper") is not None
+  assert store.get("symbol", "local:app|mod_a.use") is not None
+  assert store.get("symbol", "local:mylib|mod_a.helper") is not None
   assert store.get("package", "local:mylib") is not None
   store.close()
 
@@ -475,8 +475,8 @@ def test_auto_index_cap_stops_discovery_but_completes_retry(tmp_path, monkeypatc
   # green with both packages indexed.
   assert code == 0
   store = _open_db(db)
-  assert store.get("symbol", "::mod_a.use") is not None
-  assert store.get("symbol", "::mod_a.helper") is not None
+  assert store.get("symbol", "local:app|mod_a.use") is not None
+  assert store.get("symbol", "local:mylib|mod_a.helper") is not None
   store.close()
 
 
@@ -496,7 +496,7 @@ def test_mixed_run_continues_after_failure(tmp_path, monkeypatch):
   # reflects the tally.
   assert code == 1
   store = _open_db(db)
-  assert store.get("symbol", "::mod_a.helper") is not None
+  assert store.get("symbol", "local:goodlib|mod_a.helper") is not None
   store.close()
 
 
@@ -573,7 +573,7 @@ def test_fetch_source_subcommand_local(tmp_path, monkeypatch, capsys):
                     origin_type="local",
                     root_folder_name="mylib"))
   store.upsert_symbol(
-      SymbolMetadata(symbol_id="mylib::helper",
+      SymbolMetadata(symbol_id="local:mylib|helper",
                      package_id="local:mylib",
                      language="python",
                      kind="function",
@@ -589,7 +589,7 @@ def test_fetch_source_subcommand_local(tmp_path, monkeypatch, capsys):
                                                   ast_hash="ast-h")))
   store.put_file("local:mylib", "mod_a.py", "def helper(x):\n    return x + 1\n")
   store.close()
-  code = main(["--log_level", "error", "fetch-source", "mylib::helper", "--json"])
+  code = main(["--log_level", "error", "fetch-source", "local:mylib|helper", "--json"])
   captured = capsys.readouterr()
   assert code == 0
   result = json.loads(captured.out)
@@ -600,7 +600,7 @@ def test_fetch_source_subcommand_local(tmp_path, monkeypatch, capsys):
 def test_fetch_source_unknown_id_exits_1(tmp_path, monkeypatch, capsys):
   db = str(tmp_path / "index.db")
   _patch_cli(monkeypatch, FakeLLM(model="m1"), db)
-  code = main(["--log_level", "error", "fetch-source", "::nope", "--json"])
+  code = main(["--log_level", "error", "fetch-source", "local:mylib|nope", "--json"])
   captured = capsys.readouterr()
   assert code == 1
   assert "Unknown symbol_id" in captured.err

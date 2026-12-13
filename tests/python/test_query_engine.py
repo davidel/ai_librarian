@@ -242,8 +242,7 @@ def test_search_rerank_reorders_candidates(store):
   # scripted rerank flips the order entirely.
   transport.queue("m1", _rewrite_payload())
   transport.queue(
-      "m1",
-      json.dumps({"ranking": ["::alpha_cleanup", "::alpha_parse", "::beta_render"]}))
+      "m1", json.dumps({"ranking": ["|alpha_cleanup", "|alpha_parse", "|beta_render"]}))
   engine = SearchEngine(store, gateway)
   results = engine.search("parse text", "python", limit=3, rewrite=True, rerank=True)
   assert [r["qualified_name"] for r in results

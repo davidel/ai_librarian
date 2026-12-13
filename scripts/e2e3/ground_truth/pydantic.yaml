@@ -24,29 +24,29 @@ import_verdicts:
   python:json: INTERNAL
 
 headline_symbols:
-  - ::main.BaseModel.parse_obj
-  - ::main.BaseModel.json
-  - ::main.BaseModel.copy
-  - ::main.BaseModel.construct
-  - ::main.BaseModel.schema
-  - ::main.BaseModel.update_forward_refs
-  - ::main.ModelMetaclass
-  - ::main.validate_model
-  - ::fields.ModelField.validate
-  - ::types.ConstrainedStr
-  - ::networks.AnyUrl
-  - ::utils.lenient_issubclass
-  - ::error_wrappers.ValidationError
-  - ::generics.GenericModel
-  - ::datetime_parse.parse_datetime
-  - ::schema.get_model_name_map
-  - ::typing.resolve_annotations
-  - ::validators.str_validator
+  - local:pydantic|main.BaseModel.parse_obj
+  - local:pydantic|main.BaseModel.json
+  - local:pydantic|main.BaseModel.copy
+  - local:pydantic|main.BaseModel.construct
+  - local:pydantic|main.BaseModel.schema
+  - local:pydantic|main.BaseModel.update_forward_refs
+  - local:pydantic|main.ModelMetaclass
+  - local:pydantic|main.validate_model
+  - local:pydantic|fields.ModelField.validate
+  - local:pydantic|types.ConstrainedStr
+  - local:pydantic|networks.AnyUrl
+  - local:pydantic|utils.lenient_issubclass
+  - local:pydantic|error_wrappers.ValidationError
+  - local:pydantic|generics.GenericModel
+  - local:pydantic|datetime_parse.parse_datetime
+  - local:pydantic|schema.get_model_name_map
+  - local:pydantic|typing.resolve_annotations
+  - local:pydantic|validators.str_validator
 
 anchor_edges:
-  - ["::main.BaseModel.parse_obj", "::main.BaseModel.dict"]
-  - ["::main.BaseModel.construct", "::main.object_setattr"]
-  - ["::fields.ModelField.validate", "::fields.ModelField._apply_validators"]
+  - ["local:pydantic|main.BaseModel.parse_obj", "local:pydantic|main.BaseModel.dict"]
+  - ["local:pydantic|main.BaseModel.construct", "local:pydantic|main.object_setattr"]
+  - ["local:pydantic|fields.ModelField.validate", "local:pydantic|fields.ModelField._apply_validators"]
 
 parse_error_threshold: 26
 allowed_zero_symbols:

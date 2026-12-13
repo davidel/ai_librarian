@@ -138,7 +138,7 @@ def _fetch_symbol(symbol_id,
       package_id=package_id,
       language="python",
       kind="function",
-      qualified_name=name or symbol_id.rsplit("::", 1)[-1],
+      qualified_name=name or symbol_id.rsplit("|", 1)[-1],
       signature="def f(): ...",
       summary=summary,
       parameters_desc={},
@@ -166,7 +166,7 @@ def test_search_library_tool_returns_agent_lean_dicts(tmp_path):
                                            "python",
                                            rewrite=False,
                                            rerank=False)
-  assert results and results[0]["symbol_id"] == "::load_parquet"
+  assert results and results[0]["symbol_id"] == "|load_parquet"
   assert "source_text" not in results[0]
   assert "package_name" in results[0]
   store.close()
@@ -236,7 +236,7 @@ def test_search_library_tool_runs_llm_pipeline_when_enabled(tmp_path):
   }])
   engine = _engine(store, fake)
   fake.queue("m1", _rewrite_payload())
-  fake.queue("m1", _rerank_payload(["::parse_config", "::load_parquet"]))
+  fake.queue("m1", _rerank_payload(["|parse_config", "|load_parquet"]))
   results = mcp_server.search_library_tool(engine,
                                            "load parquet",
                                            "python",
@@ -249,9 +249,10 @@ def test_search_library_tool_runs_llm_pipeline_when_enabled(tmp_path):
 def test_fetch_symbol_source_tool_reads_stored_text(tmp_path):
   store = SQLiteIndexStore(uri=str(tmp_path / "idx.db"), embedding_dimension=8)
   store.upsert_package(_package("local:mylib", "mylib"))
-  store.upsert_symbol(_fetch_symbol("::compute", "local:mylib", "mod.py", 2, 3))
+  store.upsert_symbol(
+      _fetch_symbol("local:mylib|compute", "local:mylib", "mod.py", 2, 3))
   store.put_file("local:mylib", "mod.py", "line1\nline2\nline3\nline4\n")
-  result = mcp_server.fetch_symbol_source_tool(_fetcher(store), "::compute")
+  result = mcp_server.fetch_symbol_source_tool(_fetcher(store), "local:mylib|compute")
   assert result["source_text"] == "line2\nline3\n"
   assert result["source_location"] == "index"
   store.close()
@@ -262,7 +263,7 @@ def test_fetch_symbol_source_tool_unknown_id_maps_to_tool_error(tmp_path):
   store = SQLiteIndexStore(uri=str(tmp_path / "idx.db"), embedding_dimension=8)
   fetcher = _fetcher(store)
   with pytest.raises(ToolError, match="Unknown symbol_id"):
-    mcp_server.fetch_symbol_source_tool(fetcher, "::nope")
+    mcp_server.fetch_symbol_source_tool(fetcher, "local:pkg|nope")
   store.close()
 
 
@@ -271,22 +272,32 @@ def test_fetch_symbol_source_tool_include_internal_deps(tmp_path):
   store.upsert_package(_package("local:pkg_a", "pkg_a"))
   store.upsert_package(_package("local:pkg_b", "pkg_b"))
   store.put_file("local:pkg_b", "callee.py", "l1\nl2\nl3\n")
-  store.upsert_symbol(_fetch_symbol("::caller",
+  store.upsert_symbol(_fetch_symbol("local:pkg_a|caller",
                                     "local:pkg_a",
                                     "main.py",
                                     1,
                                     2,
                                     name="caller"),
-                      dependencies=["::sibling", "::callee"])
+                      dependencies=["local:pkg_a|sibling", "local:pkg_b|callee"])
   store.upsert_symbol(
-      _fetch_symbol("::sibling", "local:pkg_a", "main.py", 4, 5, name="sibling"))
+      _fetch_symbol("local:pkg_a|sibling",
+                    "local:pkg_a",
+                    "main.py",
+                    4,
+                    5,
+                    name="sibling"))
   store.upsert_symbol(
-      _fetch_symbol("::callee", "local:pkg_b", "callee.py", 2, 3, name="callee"))
+      _fetch_symbol("local:pkg_b|callee",
+                    "local:pkg_b",
+                    "callee.py",
+                    2,
+                    3,
+                    name="callee"))
   result = mcp_server.fetch_symbol_source_tool(_fetcher(store),
-                                               "::caller",
+                                               "local:pkg_a|caller",
                                                include_internal_deps=True)
   assert len(result["internal_deps"]) == 1
-  assert result["internal_deps"][0]["symbol_id"] == "::callee"
+  assert result["internal_deps"][0]["symbol_id"] == "local:pkg_b|callee"
   assert result["internal_deps"][0]["source_text"] == "l2\nl3\n"
   store.close()
 
@@ -312,15 +323,16 @@ def test_query_services_builds_working_pair(tmp_path):
                                            "python",
                                            rewrite=False,
                                            rerank=False)
-  assert results[0]["symbol_id"] == "::load_parquet"
+  assert results[0]["symbol_id"] == "|load_parquet"
   store.close()
 
   store = SQLiteIndexStore(uri=str(tmp_path / "idx2.db"), embedding_dimension=8)
   store.upsert_package(_package("local:pkg", "pkg"))
-  store.upsert_symbol(_fetch_symbol("::g", "local:pkg", "mod.py", 1, 1, name="g"))
+  store.upsert_symbol(
+      _fetch_symbol("local:pkg|g", "local:pkg", "mod.py", 1, 1, name="g"))
   store.put_file("local:pkg", "mod.py", "x = 1\n")
   _, fetcher = service.query_services(config, store, None)
-  fetched = mcp_server.fetch_symbol_source_tool(fetcher, "::g")
+  fetched = mcp_server.fetch_symbol_source_tool(fetcher, "local:pkg|g")
   assert fetched["source_text"] == "x = 1\n"
   store.close()
 
@@ -391,7 +403,8 @@ def test_stdio_smoke_discovers_and_fetches(tmp_path):
   db_path = tmp_path / "index.db"
   store = SQLiteIndexStore(uri=str(db_path), embedding_dimension=None)
   store.upsert_package(_package("local:pkg", "pkg"))
-  store.upsert_symbol(_fetch_symbol("::g", "local:pkg", "mod.py", 1, 1, name="g"))
+  store.upsert_symbol(
+      _fetch_symbol("local:pkg|g", "local:pkg", "mod.py", 1, 1, name="g"))
   store.put_file("local:pkg", "mod.py", "x = 1\n")
   store.close()
 
@@ -444,7 +457,7 @@ def test_stdio_smoke_discovers_and_fetches(tmp_path):
             "params": {
                 "name": "fetch_symbol_source",
                 "arguments": {
-                    "symbol_id": "::g"
+                    "symbol_id": "local:pkg|g"
                 }
             }
         }) + "\n")

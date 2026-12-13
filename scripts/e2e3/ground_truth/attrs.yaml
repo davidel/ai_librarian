@@ -27,18 +27,18 @@ allowed_zero_symbols:
   - attrs/validators.py
 
 headline_symbols:
-  - ::attr._make.Attribute
-  - ::attr._make._CountingAttr
-  - ::attr._make.ClassProps
-  - ::attr.validators.in_
-  - ::attr.validators.gt
-  - ::attr.validators._InstanceOfValidator
-  - ::attr.converters.optional
-  - ::attr.converters.to_bool
-  - ::attr.filters.include
-  - ::attr.setters.pipe
-  - ::attr.exceptions.PythonTooOldError
-  - ::attr._cmp.cmp_using
+  - local:attrs|attr._make.Attribute
+  - local:attrs|attr._make._CountingAttr
+  - local:attrs|attr._make.ClassProps
+  - local:attrs|attr.validators.in_
+  - local:attrs|attr.validators.gt
+  - local:attrs|attr.validators._InstanceOfValidator
+  - local:attrs|attr.converters.optional
+  - local:attrs|attr.converters.to_bool
+  - local:attrs|attr.filters.include
+  - local:attrs|attr.setters.pipe
+  - local:attrs|attr.exceptions.PythonTooOldError
+  - local:attrs|attr._cmp.cmp_using
 
 # --- gate verdicts (sample) ---
 import_verdicts:
@@ -62,12 +62,12 @@ usage_surface:
 
 # --- graph edges (anchors hand-verified) ---
 anchor_edges:
-  - ["::attr._make.Attribute.__init__", "::attr._make._determine_attrib_eq_order"]
-  - ["::attr._make._add_eq", "::attr._make._make_eq_script"]
-  - ["::attr._make._add_hash", "::attr._make._make_hash_script"]
-  - ["::attr._make._add_repr", "::attr._make._make_repr_script"]
-  - ["::attr._funcs.asdict", "::attr._funcs._asdict_anything"]
-  - ["::attr._cmp.cmp_using", "::attr._cmp._make_init"]
+  - ["local:attrs|attr._make.Attribute.__init__", "local:attrs|attr._make._determine_attrib_eq_order"]
+  - ["local:attrs|attr._make._add_eq", "local:attrs|attr._make._make_eq_script"]
+  - ["local:attrs|attr._make._add_hash", "local:attrs|attr._make._make_hash_script"]
+  - ["local:attrs|attr._make._add_repr", "local:attrs|attr._make._make_repr_script"]
+  - ["local:attrs|attr._funcs.asdict", "local:attrs|attr._funcs._asdict_anything"]
+  - ["local:attrs|attr._cmp.cmp_using", "local:attrs|attr._cmp._make_init"]
 
 # --- store round-trip ---
 store:

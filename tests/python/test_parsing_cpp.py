@@ -100,7 +100,7 @@ class Shape {
   # Namespace joins with ``::``, members with ``.`` — one scheme shared
   # with PythonAdapter so the graph resolves uniformly.
   assert by_name["geometry::Shape.area"].kind == "method"
-  assert (by_name["geometry::Shape.area"].parent_symbol_id == "::geometry::Shape")
+  assert (by_name["geometry::Shape.area"].parent_symbol_id == "|geometry::Shape")
   # Body-less declarations flagged for the header/impl merge.
   assert by_name["geometry::Shape.area"].has_body is False
   assert by_name["geometry::Shape.helper"].has_body is True
@@ -166,7 +166,7 @@ int W::m() { return 1; }
   assert "W.m" in by_name
   merged = by_name["W.m"]
   assert merged.kind == "method"
-  assert merged.parent_symbol_id == "::W"
+  assert merged.parent_symbol_id == "|W"
   assert merged.has_body is True
 
 

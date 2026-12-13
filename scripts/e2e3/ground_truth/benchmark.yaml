@@ -26,11 +26,11 @@ allowed_zero_symbols:
   - src/internal_macros.h
 
 headline_symbols:
-  - ::benchmark::Counter
-  - ::benchmark::State::PauseTiming
+  - local:benchmark|benchmark::Counter
+  - local:benchmark|benchmark::State::PauseTiming
 
 anchor_edges:
-  - ["::benchmark::State::FinishKeepRunning", "::benchmark::State::PauseTiming"]
+  - ["local:benchmark|benchmark::State::FinishKeepRunning", "local:benchmark|benchmark::State::PauseTiming"]
 
 store:
   symbols_min: 1000

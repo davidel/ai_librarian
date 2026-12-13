@@ -33,22 +33,22 @@ import_verdicts:
   cpp:<assert.h>: KNOWN
 
 headline_symbols:
-  - ::pybind11::module_::def
-  - ::pybind11::module_::def_submodule
-  - ::pybind11::gil_scoped_acquire
-  - ::pybind11::attribute_error::set_error
-  - ::pybind11::detail::keep_alive_impl
-  - ::pybind11::call_guard::type
-  - ::pybind11::detail::object_api::attr
-  - ::pybind11::gil_scoped_release
-  - '::pybind11::operator""_a'
-  - ::pybind11::eval
-  - ::pybind11::exec
+  - local:pybind11|pybind11::module_::def
+  - local:pybind11|pybind11::module_::def_submodule
+  - local:pybind11|pybind11::gil_scoped_acquire
+  - local:pybind11|pybind11::attribute_error::set_error
+  - local:pybind11|pybind11::detail::keep_alive_impl
+  - local:pybind11|pybind11::call_guard::type
+  - local:pybind11|pybind11::detail::object_api::attr
+  - local:pybind11|pybind11::gil_scoped_release
+  - 'local:pybind11|pybind11::operator""_a'
+  - local:pybind11|pybind11::eval
+  - local:pybind11|pybind11::exec
 
 anchor_edges:
-  - ['::pybind11::operator""_a', "::pybind11::arg"]
-  - ["::pybind11::options::enable_function_signatures", "::pybind11::options::global_state"]
-  - ["::pybind11::exec", "::pybind11::eval"]
+  - ['local:pybind11|pybind11::operator""_a', "local:pybind11|pybind11::arg"]
+  - ["local:pybind11|pybind11::options::enable_function_signatures", "local:pybind11|pybind11::options::global_state"]
+  - ["local:pybind11|pybind11::exec", "local:pybind11|pybind11::eval"]
 
 parse_error_threshold: 2
 allowed_zero_symbols:

@@ -28,11 +28,11 @@ expected_files_present:
 parse_error_threshold: 0
 
 headline_symbols:
-  - ::greet
-  - ::main
+  - local:demo-bazel|greet
+  - local:demo-bazel|main
 
 anchor_edges:
-  - ["::main", "::greet"]
+  - ["local:demo-bazel|main", "local:demo-bazel|greet"]
 
 store:
   symbols_min: 2

@@ -29,12 +29,12 @@ class A:
     def pong(self):
         return self.ping()
 """)
-  assert ("::mod.A.ping", "::mod.A.pong") in graph.edges()
-  assert ("::mod.A.pong", "::mod.A.ping") in graph.edges()
+  assert ("|mod.A.ping", "|mod.A.pong") in graph.edges()
+  assert ("|mod.A.pong", "|mod.A.ping") in graph.edges()
   # No edges to/from the class symbol itself: containment is not
   # dependency (see SymbolGraph.containment_pairs).
   assert all(
-      caller != "::mod.A" and callee != "::mod.A" for caller, callee in graph.edges())
+      caller != "|mod.A" and callee != "|mod.A" for caller, callee in graph.edges())
 
 
 def test_mutual_recursion_forms_single_scc():
@@ -47,10 +47,10 @@ def odd():
 """)
   sccs = graph.sccs()
   members = next(scc for scc in sccs if len(scc) == 2)
-  assert set(members) == {"::mod.even", "::mod.odd"}
+  assert set(members) == {"|mod.even", "|mod.odd"}
   # Both members share one level (SCC = one summarize-as-one unit).
   levels = graph.topological_levels()
-  assert levels["::mod.even"] == levels["::mod.odd"]
+  assert levels["|mod.even"] == levels["|mod.odd"]
 
 
 def test_topological_levels_bottom_up():
@@ -65,9 +65,9 @@ def top():
     return mid()
 """)
   levels = graph.topological_levels()
-  assert levels["::mod.leaf"] == 0
-  assert levels["::mod.mid"] == 1
-  assert levels["::mod.top"] == 2
+  assert levels["|mod.leaf"] == 0
+  assert levels["|mod.mid"] == 1
+  assert levels["|mod.top"] == 2
 
 
 def test_transitive_class_chain_levels():
@@ -87,10 +87,10 @@ class B:
         return A().go()
 """)
   levels = graph.topological_levels()
-  assert levels["::mod.A.helper"] == 0
-  assert levels["::mod.A.go"] == 1
-  assert levels["::mod.B.run"] == 2
-  assert ("::mod.B.run", "::mod.A.go") in graph.edges()
+  assert levels["|mod.A.helper"] == 0
+  assert levels["|mod.A.go"] == 1
+  assert levels["|mod.B.run"] == 2
+  assert ("|mod.B.run", "|mod.A.go") in graph.edges()
 
 
 def test_class_call_resolves_to_method():
@@ -103,7 +103,7 @@ class A:
 def caller():
     return A.s()
 """)
-  assert ("::mod.caller", "::mod.A.s") in graph.edges()
+  assert ("|mod.caller", "|mod.A.s") in graph.edges()
 
 
 def test_unresolved_receiver_stays_evidence_never_edge():
@@ -116,9 +116,9 @@ def unrelated():
     return 1
 """)
   edge_pairs = set(graph.edges())
-  assert ("::mod.A.go", "::mod.unrelated") not in edge_pairs
+  assert ("|mod.A.go", "|mod.unrelated") not in edge_pairs
   # The dynamic call is recorded on the symbol, untouched.
-  go = graph.symbols["::mod.A.go"]
+  go = graph.symbols["|mod.A.go"]
   assert [(d.receiver_expr, d.method_name) for d in go.dynamic_calls
          ] == [("self.strategy", "execute")]
 
@@ -134,8 +134,8 @@ def test_ambiguous_same_name_in_two_modules_does_not_resolve():
       "mod_b.py", "def helper(x):\n    return 9\n").symbols)
   graph.add_symbols(PythonAdapter().extract_file(
       "mod_caller.py", "def caller():\n    return helper(1)\n").symbols)
-  assert ("::mod_caller.caller", "::mod_a.helper") not in set(graph.edges())
-  assert ("::mod_caller.caller", "::mod_b.helper") not in set(graph.edges())
+  assert ("|mod_caller.caller", "|mod_a.helper") not in set(graph.edges())
+  assert ("|mod_caller.caller", "|mod_b.helper") not in set(graph.edges())
 
 
 def test_duplicate_symbol_id_guard_rejects_overload_collision():
@@ -175,7 +175,7 @@ class A:
     def pong(self):
         return self.ping()
 """)
-  members = ["::mod.A.ping", "::mod.A.pong"]
+  members = ["|mod.A.ping", "|mod.A.pong"]
   assert graph.cluster_hash(members) == graph.cluster_hash(reversed(members))
   # And it changes when a member's body changes.
   changed = _graph("""
@@ -204,7 +204,7 @@ class A:
     def go(self):
         return 1
 """)
-  assert graph.containment_pairs() == [(":mod.A.go".replace(":", ":"), "::mod.A")] or (
-      "::mod.A.go",
-      "::mod.A",
+  assert graph.containment_pairs() == [(":mod.A.go".replace(":", ":"), "|mod.A")] or (
+      "|mod.A.go",
+      "|mod.A",
   ) in graph.containment_pairs()

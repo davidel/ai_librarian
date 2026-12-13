@@ -450,8 +450,7 @@ class SummarizeStage:
         persist_structural_member(
             self._store, sorted(self._static_dependencies([member], graph)),
             self._build_member_metadata(member, _NO_SUMMARY_ENTRY, graph, state))
-      self._deferred.mark(members, f"cascade:{dep_id.lstrip(':')}",
-                          "upstream dependency deferred")
+      self._deferred.mark(members, f"cascade:{dep_id}", "upstream dependency deferred")
       return (0, 0)
     if self._item_is_fresh(members, inputs):
       return (0, len(members))

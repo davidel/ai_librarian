@@ -144,7 +144,9 @@ class GateStage:
         state.parse.resolve_events or (), spelling_roots)
     declared_root_for_file = (state.gate.declared_roots_by_file.get
                               if state.gate.declared_roots_by_file else None)
-    state.gate.usage = aggregate_usage(parse_results, declared_root_for_file)
+    state.gate.usage = aggregate_usage(parse_results,
+                                       declared_root_for_file,
+                                       package_id=package.package_id)
     state.gate.declared_edges = 0
     state.gate.attributed_calls = 0
     for result in parse_results.values():

@@ -55,16 +55,16 @@ expected_files_present:
 
 # --- headline symbols (exact store ids) ---
 headline_symbols:
-  - ::requests.api.request
-  - ::requests.sessions.Session
-  - ::requests.models.Response
-  - ::requests.adapters.HTTPAdapter
-  - ::requests.utils.default_headers
-  - ::poolmanager.PoolManager
-  - ::util.retry.Retry
-  - ::idna.core.encode
-  - ::certifi.core.exit_cacert_ctx
-  - ::idna.codec.Codec
+  - local:requests|requests.api.request
+  - local:requests|requests.sessions.Session
+  - local:requests|requests.models.Response
+  - local:requests|requests.adapters.HTTPAdapter
+  - local:requests|requests.utils.default_headers
+  - local:urllib3|poolmanager.PoolManager
+  - local:urllib3|util.retry.Retry
+  - local:idna|idna.core.encode
+  - local:certifi|certifi.core.exit_cacert_ctx
+  - local:idna|idna.codec.Codec
 
 # --- gate verdicts (sample) ---
 # The provider roots resolve as INTERNAL (indexed packages in the same
@@ -85,14 +85,14 @@ usage_surface:
       - urllib3.fields.RequestField
     call_sites: 12
     symbols:
-      - ::requests.adapters.HTTPAdapter.send
-      - ::requests.models.PreparedRequest.prepare_url
-      - ::requests.utils.prepend_scheme_if_needed
+      - local:requests|requests.adapters.HTTPAdapter.send
+      - local:requests|requests.models.PreparedRequest.prepare_url
+      - local:requests|requests.utils.prepend_scheme_if_needed
 
 anchor_edges:
-  - ["::requests.adapters.HTTPAdapter.send", "::requests.adapters.HTTPAdapter.cert_verify"]
-  - ["::requests.adapters.HTTPAdapter.send", "::requests.adapters.HTTPAdapter.build_response"]
-  - ["::requests.sessions.Session.request", "::requests.sessions.Session.prepare_request"]
+  - ["local:requests|requests.adapters.HTTPAdapter.send", "local:requests|requests.adapters.HTTPAdapter.cert_verify"]
+  - ["local:requests|requests.adapters.HTTPAdapter.send", "local:requests|requests.adapters.HTTPAdapter.build_response"]
+  - ["local:requests|requests.sessions.Session.request", "local:requests|requests.sessions.Session.prepare_request"]
 
 # --- store round-trip ---
 dep_tree_hash_stable: true

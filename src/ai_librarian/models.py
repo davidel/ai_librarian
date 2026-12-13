@@ -407,7 +407,11 @@ class SymbolMetadata(_Record):
 
   @staticmethod
   def make_symbol_id(package_id, qualified_name):
-    return f"{package_id}::{qualified_name}"
+    # "|" separates the package prefix from the qualified name. It is
+    # unambiguous for every language: package ids never contain it
+    # (they use ":" and "/"), Python names use ".", and C++ names use
+    # "::" and "." -- so the first "|" always marks the boundary.
+    return f"{package_id}|{qualified_name}"
 
 
 class CallEdge(_Record):
@@ -555,8 +559,10 @@ class ExtractedSymbol(_Record):
   summarizes, and converts these into SymbolMetadata rows.
 
   Attributes:
-    symbol_id: `{package_id}::{qualified_name}` (adapters prefill with
-      `make_symbol_id`; the pipeline fills in the real package id).
+    symbol_id: `{package_id}|{qualified_name}` (adapters prefill with
+      `make_symbol_id` and an empty package id; the graph stage
+      rebinds it with the real package id -- see
+      :meth:`with_package_id`).
     kind: One of KINDS.
     qualified_name: Dotted symbol name (module-qualified).
     signature: Verbatim source text of the def/decl signature.
@@ -656,6 +662,26 @@ class ExtractedSymbol(_Record):
     """Same scheme as `SymbolMetadata.make_symbol_id`; adapters prefill it."""
     return SymbolMetadata.make_symbol_id(package_id, qualified_name)
 
+  def with_package_id(self, package_id):
+    """Copy with the real package prefix filled into symbol_id.
+
+    Adapters extract in a package-agnostic context, so they prefill
+    `symbol_id` with an empty package id (`|qualified.name`). The
+    graph stage rebinds every extracted symbol once the owning
+    package is known; `parent_symbol_id` is remapped through the
+    same scheme so class->method links keep resolving.
+    """
+    new_id = SymbolMetadata.make_symbol_id(package_id, self.qualified_name)
+    new_parent = None
+    if self.parent_symbol_id is not None:
+      # The parent's qualified name is this id's tail after the
+      # adapter's empty prefix; recover it and rebind identically.
+      # `str.partition` splits on the first "|", which the adapter
+      # prefill guarantees is the package boundary.
+      _, _, parent_name = self.parent_symbol_id.partition("|")
+      new_parent = SymbolMetadata.make_symbol_id(package_id, parent_name)
+    return self._replace_cooked(symbol_id=new_id, parent_symbol_id=new_parent)
+
 
 def disambiguate_overloads(extracted_symbols):
   """Assign deterministic ids when several symbols share one name.
@@ -690,7 +716,7 @@ def disambiguate_overloads(extracted_symbols):
     if new_name is None:
       result.append(symbol)
       continue
-    # Ids are `{package_id}::{qualified_name}` by construction; swap the
+    # Ids are `{package_id}|{qualified_name}` by construction; swap the
     # name in the tail instead of re-deriving the prefix (ExtractedSymbol
     # does not carry package_id as a field).
     tail_len = len(symbol.qualified_name)

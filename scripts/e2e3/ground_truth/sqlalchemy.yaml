@@ -45,11 +45,11 @@ allowed_zero_symbols:
   - util/__init__.py
 
 headline_symbols:
-  - ::sql.schema.Column
-  - ::sql.selectable.Select
+  - local:sqlalchemy|sql.schema.Column
+  - local:sqlalchemy|sql.selectable.Select
 
 anchor_edges:
-  - ["::sql.schema.Column.__init__", "::sql.schema.ColumnDefault"]
+  - ["local:sqlalchemy|sql.schema.Column.__init__", "local:sqlalchemy|sql.schema.ColumnDefault"]
 
 store:
   symbols_min: 10000

@@ -86,7 +86,7 @@ def test_run_reports_fallbacks_and_flag_source(store, clang, tmp_path):
   # generation attempt — and its failure detail — target the workspace.
   assert stats["compile_db_fallbacks"] == [("generate-failed",
                                             os.path.realpath(str(tmp_path)))]
-  assert store.get("symbol", "::a_fn") is not None
+  assert store.get("symbol", "local:fgfb|a_fn") is not None
 
 
 def test_run_reports_flag_source_off(store, clang, tmp_path):
@@ -105,7 +105,7 @@ def test_run_reports_flag_source_off(store, clang, tmp_path):
                         clang_session=clang).run()
   assert stats["flag_source"] == "off"
   assert stats["compile_db_fallbacks"] == []
-  assert store.get("symbol", "::a_fn") is not None
+  assert store.get("symbol", "local:fgoff|a_fn") is not None
 
 
 def test_run_reports_flag_source_discovered(store, clang, tmp_path):
@@ -134,7 +134,7 @@ def test_run_reports_flag_source_discovered(store, clang, tmp_path):
                         clang_session=clang).run()
   assert stats["flag_source"].startswith("discovered:")
   assert stats["compile_db_fallbacks"] == []
-  assert store.get("symbol", "::a_fn") is not None
+  assert store.get("symbol", "local:fgdisc|a_fn") is not None
 
 
 def test_parse_request_flags_schema_wire_field():

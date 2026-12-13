@@ -95,8 +95,12 @@ _DEFAULT_DIM = 768
 #: `IndexStore.get_pinned_config`). The record pins the embedding model
 #: and dimension so every run opening the store agrees on what built
 #: the vectors; `version` gates its interpretation as fields are added.
+#: Version 2 changed the symbol_id format (`{package_id}|{name}` with
+#: the real package prefix); a version-1 record refuses the open so
+#: stale rows built under the old format are deleted and reindexed
+#: instead of being silently mixed with new-format ones.
 _PINNED_CONFIG_KEY = "pinned_config"
-_PINNED_CONFIG_VERSION = 1
+_PINNED_CONFIG_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -281,6 +285,14 @@ class SQLiteIndexStore(IndexStore):
           "embedding_model": None,
           "embedding_dimension": self._vec0_dimension(),
       }
+    stored_version = pinned.get("version")
+    if pinned is not None and stored_version != _PINNED_CONFIG_VERSION:
+      self.close()
+      raise EmbeddingDimensionError(
+          f"Index store was built with pinned config version "
+          f"{stored_version!r}; this build expects version "
+          f"{_PINNED_CONFIG_VERSION} (symbol_id format changed). "
+          "Delete the index store and reindex.")
     merged = dict(pinned)
     merged["version"] = _PINNED_CONFIG_VERSION
     for field, offered in (("embedding_dimension", offered_dimension),

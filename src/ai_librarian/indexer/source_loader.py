@@ -519,7 +519,7 @@ def _trim_to_configured_root(real_path, source_roots):
   """
   if not source_roots:
     raise SourceLoadError(f"No source_roots configured; cannot anchor {real_path!r} — "
-                          "add its parent root to [indexing] source_lookup_paths")
+                          "add its parent root to source_lookup_paths")
   best = None
   for root in source_roots:
     root_real = os.path.realpath(os.path.expanduser(root))

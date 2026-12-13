@@ -46,18 +46,18 @@ expected_files_present:
 
 # --- headline symbols (exact store ids) ---
 headline_symbols:
-  - ::nlohmann::basic_json
-  - ::nlohmann::json_pointer
-  - ::nlohmann::detail::json_sax_dom_parser
-  - ::nlohmann::detail::external_constructor
-  - ::nlohmann::detail::parser
-  - ::nlohmann::detail::iter_impl
-  - ::nlohmann::detail::binary_writer
-  - ::nlohmann::detail::binary_reader
-  - ::nlohmann::detail::serializer
-  - ::nlohmann::ordered_map
-  - ::nlohmann::adl_serializer
-  - ::nlohmann::byte_container_with_subtype
+  - local:nlohmann-json|nlohmann::basic_json
+  - local:nlohmann-json|nlohmann::json_pointer
+  - local:nlohmann-json|nlohmann::detail::json_sax_dom_parser
+  - local:nlohmann-json|nlohmann::detail::external_constructor
+  - local:nlohmann-json|nlohmann::detail::parser
+  - local:nlohmann-json|nlohmann::detail::iter_impl
+  - local:nlohmann-json|nlohmann::detail::binary_writer
+  - local:nlohmann-json|nlohmann::detail::binary_reader
+  - local:nlohmann-json|nlohmann::detail::serializer
+  - local:nlohmann-json|nlohmann::ordered_map
+  - local:nlohmann-json|nlohmann::adl_serializer
+  - local:nlohmann-json|nlohmann::byte_container_with_subtype
 
 # --- import gate ---
 # Verdict keys are keyed by the importing FILE; all local includes
@@ -69,8 +69,8 @@ import_verdicts:
 
 # --- graph ---
 anchor_edges:
-  - ["::nlohmann::basic_json::is_primitive", "::nlohmann::basic_json::is_number"]
-  - ["::nlohmann::basic_json::is_structured", "::nlohmann::basic_json::is_array"]
+  - ["local:nlohmann-json|nlohmann::basic_json::is_primitive", "local:nlohmann-json|nlohmann::basic_json::is_number"]
+  - ["local:nlohmann-json|nlohmann::basic_json::is_structured", "local:nlohmann-json|nlohmann::basic_json::is_array"]
 
 # --- store round-trip ---
 dep_tree_hash_stable: true

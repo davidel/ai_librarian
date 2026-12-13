@@ -14,11 +14,20 @@ _LOG = logging.getLogger(__name__)
 class GraphStage:
   """Build the per-package symbol graph from per-file parse results.
 
-  Runs overload disambiguation, then folds every ExtractedSymbol plus
-  its statically-resolvable CallEdge evidence into the graph. The
-  returned graph is the stage output; the summarize stage reads
-  symbols from ``graph.symbols``.
+  Runs overload disambiguation, rebinds every symbol id with the
+  owning package id (adapters extract package-agnostically and
+  prefill an empty prefix), then folds every ExtractedSymbol plus
+  its statically-resolvable CallEdges into a SymbolGraph.
   """
+
+  def __init__(self, package):
+    """Bind the stage to the package being indexed.
+
+    Args:
+      package: PackageRecord of the package under index; its
+        package_id fills the adapter-prefilled empty symbol prefix.
+    """
+    self._package = package
 
   def run(self, parse_results):
     """Run the graph stage.
@@ -27,12 +36,17 @@ class GraphStage:
       parse_results: dict[str, ParseResult] keyed by relative path.
 
     Returns:
-      SymbolGraph: the populated graph.
+      SymbolGraph: the populated graph. Its symbol ids carry the
+      `{package_id}|{qualified_name}` prefix the store and fetch
+      paths key on; the summarize stage reads symbols from
+      ``graph.symbols``.
     """
     symbols = []
     for result in parse_results.values():
       symbols.extend(result.symbols)
     symbols = disambiguate_overloads(symbols)
+    package_id = self._package.package_id
+    symbols = [s.with_package_id(package_id) for s in symbols]
     graph = SymbolGraph()
     graph.add_symbols(symbols)
     return graph
