@@ -49,7 +49,7 @@ Design notes:
   dependency so hashes remain honest.
 """
 
-from ai_librarian.models import ExtractedSymbol, content_digest
+from ai_librarian.models import content_digest
 from ai_librarian.parsing.base import get_adapter
 
 __all__ = ["SymbolGraph"]
@@ -275,9 +275,18 @@ class SymbolGraph:
     return module or None
 
   def _member_id(self, class_qualified_name, method_name):
-    """symbol_id of ``{Class}.{method}`` (adapters' member separator)."""
-    return ExtractedSymbol.make_symbol_id(
-        package_id="", qualified_name=f"{class_qualified_name}.{method_name}")
+    """symbol_id of ``{Class}.{method}`` (adapters' member separator).
+
+    Resolved through the qualified-name index so the returned id is
+    the graph symbol's real (package-rebound) id; synthesizing one
+    with an empty package prefix would never match a rebound graph.
+    ``None`` when the member is unknown or ambiguous.
+    """
+    qualified_name = f"{class_qualified_name}.{method_name}"
+    bucket = self._by_qualified_name.get(qualified_name, ())
+    if len(bucket) == 1:
+      return bucket[0].symbol_id
+    return None
 
   def _by_name(self, qualified_name):
     """The single symbol with this qualified_name, or None if 0 or 2+."""

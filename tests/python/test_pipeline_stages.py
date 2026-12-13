@@ -16,7 +16,12 @@ from ai_librarian.indexer.graph_stage import GraphStage
 from ai_librarian.indexer.parse_stage import ParseStage
 from ai_librarian.indexer.run_state import RunState
 from ai_librarian.indexer.websearch_stage import WebSearchStage
-from ai_librarian.models import ExtractedSymbol, ModuleImports, PackageRecord
+from ai_librarian.models import (
+    CallEdge,
+    ExtractedSymbol,
+    ModuleImports,
+    PackageRecord,
+)
 from ai_librarian.parsing.base import ParseResult
 from ai_librarian.storage.sqlite_store import SQLiteIndexStore
 
@@ -62,6 +67,68 @@ def test_graph_stage_returns_graph_from_parse_results():
       "local:pkg|b",
       "local:pkg|c",
   }
+
+
+def _adapter_symbol(qualified_name, kind="function", parent=None, calls=()):
+  """Adapter-shaped symbol: empty-package ``|name`` id, as emitted
+  before the graph stage rebinds it to the owning package."""
+  return ExtractedSymbol(
+      symbol_id=ExtractedSymbol.make_symbol_id("", qualified_name),
+      kind=kind,
+      qualified_name=qualified_name,
+      signature=f"def {qualified_name}():",
+      relative_path="mod.py",
+      start_line=1,
+      end_line=3,
+      ast_hash=f"hash-{qualified_name}",
+      parent_symbol_id=(ExtractedSymbol.make_symbol_id("", parent) if parent else None),
+      calls=tuple(calls),
+  )
+
+
+def test_graph_stage_resolves_self_calls_after_package_rebind():
+  # Regression: member resolution synthesized empty-package ids
+  # (|mod.A.helper), which never matched the rebound graph, so every
+  # self-call edge was dropped (e2e3 sqlalchemy/httpx edge loss).
+  graph = GraphStage(_package()).run({
+      "mod.py":
+          ParseResult(
+              symbols=[
+                  _adapter_symbol("mod.A", kind="class"),
+                  _adapter_symbol(
+                      "mod.A.run",
+                      kind="method",
+                      parent="mod.A",
+                      calls=(CallEdge(receiver="self",
+                                      callee_name="helper",
+                                      call_kind="self"),),
+                  ),
+                  _adapter_symbol("mod.A.helper", kind="method", parent="mod.A"),
+              ],
+              module_imports=_EMPTY_IMPORTS,
+          )
+  })
+  assert ("local:pkg|mod.A.run", "local:pkg|mod.A.helper") in set(graph.edges())
+
+
+def test_graph_stage_resolves_class_receiver_calls_after_package_rebind():
+  graph = GraphStage(_package()).run({
+      "mod.py":
+          ParseResult(
+              symbols=[
+                  _adapter_symbol("mod.A", kind="class"),
+                  _adapter_symbol("mod.A.build", kind="method", parent="mod.A"),
+                  _adapter_symbol(
+                      "mod.make",
+                      calls=(CallEdge(receiver="A",
+                                      callee_name="build",
+                                      call_kind="attribute"),),
+                  ),
+              ],
+              module_imports=_EMPTY_IMPORTS,
+          )
+  })
+  assert ("local:pkg|mod.make", "local:pkg|mod.A.build") in set(graph.edges())
 
 
 class _NullDeferred:
