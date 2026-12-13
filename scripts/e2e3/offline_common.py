@@ -100,13 +100,12 @@ def store_snapshot(db_path):
   conn = sqlite3.connect(db_path)
   cur = conn.cursor()
   symbols = []
-  for (blob,) in cur.execute("SELECT blob FROM kv_symbol "
-                             "WHERE key LIKE '::%'"):
+  for (blob,) in cur.execute("SELECT blob FROM kv_symbol"):
     rec = json.loads(blob)
-    rec["_key"] = None
-    symbols.append(rec)
-  for rec in symbols:
-    del rec["_key"]
+    # kv_symbol also holds `pkg:...` and `index:...` records; symbol
+    # records are the ones carrying a symbol_id field.
+    if "symbol_id" in rec:
+      symbols.append(rec)
   edges = [[
       a, b
   ] for a, b in cur.execute("SELECT symbol_id, dependency_id FROM symbol_dependencies")]
