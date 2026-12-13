@@ -30,7 +30,7 @@ llm:
     # 300-char cap) and drops fields; super-vl had zero shape failures.
     # Structured-output failures do NOT rotate the stack (only transport
     # errors do), so order matters.
-    model: "nvidia/nemotron-3.5-super-vl:free"
+    model: "deepseek/deepseek-v4.1-flash-1017:floor"
     base_url: "http://172.17.0.1:9400/openrouter"
     timeout_s: 300
     # super-vl burns up to ~800 reasoning tokens on even trivial JSON
@@ -48,11 +48,11 @@ llm:
     # embed model changes the width and requires deleting
     # .chatty/scratch/e2e2/build/index.db and reindexing.
     embedding:
-      model: nvidia/nemotron-3.5-embed-1b:free
+      model: qwen/qwen3-embedding-4b
       base_url: "http://172.17.0.1:9400/openrouter"
       requests_per_minute: 200
       timeout_s: 120
-      dimension: 2048
+      dimension: 2560
       # Matryoshka-style truncation, if the model supports it: `dimensions`
       # is the width requested from the API (e.g. a 2048-dim model serving
       # 1024-wide vectors). It becomes the store width; if `dimension` is
