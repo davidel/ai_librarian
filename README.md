@@ -503,7 +503,7 @@ cmake -S . -B build && cmake --build build && ctest --test-dir build
 ```
 
 The code and this README are the source of truth for how the system
-works. Remaining work is tracked in [`docs/roadmap.md`](https://github.com/davidel/ai_librarian/blob/main/docs/roadmap.md).
+works.
 
 ## License
 

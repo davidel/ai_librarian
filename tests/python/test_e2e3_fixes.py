@@ -1,8 +1,8 @@
 """Unit tests pinning the e2e3-driven library fixes at public seams.
 
-Each test covers one fix from docs/E2E_STATUS.md ("Library fixes
-landed from e2e3 findings") so a regression fails loudly without
-running the e2e3 harness. Public surface only: the pipeline through
+Each test covers one library fix landed from e2e3 findings, so a
+regression fails loudly without running the e2e3 harness. Public
+surface only: the pipeline through
 `IndexPipeline.run()`, the C++ adapter through `extract_file()`,
 never private members.
 """
