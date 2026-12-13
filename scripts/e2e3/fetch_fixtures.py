@@ -159,6 +159,19 @@ def _run(cmd):
   subprocess.run(cmd, check=True)
 
 
+def _peeled_commit(dest, ref):
+  """Resolve a ref to its commit SHA.
+
+  Pins may name an annotated-tag object (benchmark v1.6.0, greenlet
+  2.0.2) rather than a commit, while HEAD is always a commit, so
+  drift checks must compare peeled commits, not raw object IDs.
+  """
+  return subprocess.run(["git", "-C", dest, "rev-parse", f"{ref}^{{commit}}"],
+                        capture_output=True,
+                        text=True,
+                        check=True).stdout.strip()
+
+
 def main():
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("--only", default=None, help="limit to one fixture name")
@@ -170,13 +183,12 @@ def main():
       continue
     dest = os.path.join(args.cache_root, name)
     if os.path.isdir(dest):
-      head = subprocess.run(["git", "-C", dest, "rev-parse", "HEAD"],
-                            capture_output=True,
-                            text=True,
-                            check=True)
-      actual = head.stdout.strip()
-      if actual != spec["sha"]:
-        print(f"{name}: cache drift: {actual} != {spec['sha']}", file=sys.stderr)
+      actual = _peeled_commit(dest, "HEAD")
+      expected = _peeled_commit(dest, spec["sha"])
+      if actual != expected:
+        print(f"{name}: cache drift: {actual} != {expected} "
+              f"(pin {spec['sha']})",
+              file=sys.stderr)
         return 1
       print(f"{name}: cache OK ({actual[:12]})")
       continue
