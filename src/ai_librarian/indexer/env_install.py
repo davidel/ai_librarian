@@ -1,6 +1,6 @@
 """Environment installer: provision named providers into an env folder.
 
-Part B (see ``docs/MORE_FIXES.md``): when a package needs a dependency
+When a package needs a dependency
 that no local source provides, the indexer can fetch the provider into
 a user-chosen *environment root* instead of failing — but only with
 tempered, templated commands. This module is the only place that
@@ -85,7 +85,7 @@ def is_valid_provider_name(name):
 def env_include_dirs(root):
   """Existing header directories provisioned under an environment root.
 
-  Layout candidates (``docs/MORE_FIXES.md`` B.4.2): the extracted
+  Layout candidates: the extracted
   system trees (``apt-root/usr/include``, ``rpm-root/usr/include``)
   and, for each provider checkout under ``src/``, both the checkout
   root (``src/<name>``, e.g. ``src/dcpl`` → ``<dcpl/threadpool.h>``)

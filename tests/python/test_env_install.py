@@ -1,4 +1,4 @@
-"""Part B env installer + discovery (docs/MORE_FIXES.md B.3/B.5).
+"""Env installer + discovery tests.
 
 All acquisition is faked: a scripted runner records exact argv and
 produces the files the real tools would (clone dir, .deb/.rpm staging

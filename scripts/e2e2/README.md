@@ -92,7 +92,7 @@ root-relative). The rig lives in `scripts/e2e2/`.
 The `[environment]` block in `config.example.yaml` turns this rig
 into the live-validation recipe for the environment-folder layer
 (download-to-provision, source-env, header-env and the CMake
-configure-env lever; see `docs/MORE_FIXES.md` Part B). The recipe
+configure-env lever). The recipe
 was validated against the operator's paired repos — `dcpl` and
 `fast_tree` — pinned in `scripts/e2e3/fetch_fixtures.py`
 (dcpl `3f10a43e5a98fa77a28ed2febb8e50a6b5f65d62`,
