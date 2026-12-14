@@ -305,7 +305,7 @@ def _pool_loop_entry(conn):
 
 def _clang_available():
   try:
-    from ai_librarian.parsing.clang_ng_backend import ClangBackend
+    from ai_librarian.parsing.cpp.clang_ng_backend import ClangBackend
     ClangBackend().index()
     return True
   except Exception:  # noqa: BLE001 — availability probe

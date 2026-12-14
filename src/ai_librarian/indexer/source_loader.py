@@ -82,9 +82,8 @@ from collections import namedtuple
 from urllib.parse import urlparse
 
 from ai_librarian.models import PackageRecord
+from ai_librarian.parsing.adapters import adapter_classes, ensure_adapters_registered
 from ai_librarian.parsing.base import adapter_for_language
-from ai_librarian.parsing.cpp_adapter import CppAdapter
-from ai_librarian.parsing.python_adapter import PythonAdapter
 
 __all__ = [
     "ManifestInfo",
@@ -213,15 +212,28 @@ def is_ignored_dir(name, gitignore):
 
 _IGNORED_SUFFIXES = (".pyc", ".pyo")
 
-#: Which parsed manifest kinds signal which language.
-#:
-#: MOVED to the adapters (Phase 5 language-seam refactor): each
-#: adapter's ``MANIFEST_KINDS`` is the single source of truth; this
-#: map only folds those declarations into the loader's view.
-_MANIFEST_KINDS_BY_LANGUAGE = {
-    adapter_cls.LANGUAGE_NAME: adapter_cls.MANIFEST_KINDS
-    for adapter_cls in (PythonAdapter, CppAdapter)
-}
+
+def _manifest_kinds_by_language():
+  """Which parsed manifest kinds signal which language.
+
+  Each adapter's ``MANIFEST_KINDS`` is the single source of truth;
+  this folds those declarations into the loader's view over the
+  registered adapters, in registration order (Python before C++ --
+  see ``parsing.adapters``). Built lazily, never at module scope:
+  this module may be imported (``cli.py``) before any bootstrap has
+  populated the registry, and ensuring registration here makes the
+  fold independent of import order at every call site.
+
+  Returns:
+    dict: ``{language_tag: MANIFEST_KINDS tuple}`` in registration
+    order.
+  """
+  ensure_adapters_registered()
+  return {
+      adapter_cls.LANGUAGE_NAME: adapter_cls.MANIFEST_KINDS
+      for adapter_cls in adapter_classes()
+  }
+
 
 #: Longest manifest filename wins per kind; checked at the package root.
 _MANIFEST_FILES = (
@@ -1120,7 +1132,11 @@ def _anchor_roots(package_root, paths):
       continue
     if not _is_valid_import_root(top):
       continue
-    names = PythonAdapter.local_module_names(path, package_root)
+    ensure_adapters_registered()
+    python_adapter = adapter_for_language("python")
+    if python_adapter is None:
+      continue
+    names = python_adapter.local_module_names(path, package_root)
     for name in names:
       first = name.split(".")[0]
       if _is_valid_import_root(first):
@@ -1139,20 +1155,20 @@ def _detect_languages(package_root, manifests):
   parsing is extension-dispatched anyway, so detection describes
   reality instead of crowning a winner.
   """
+  manifest_kinds = _manifest_kinds_by_language()
   kinds = {manifest.kind for manifest in manifests}
-  matched = tuple(
-      language for language, kinds_of_language in _MANIFEST_KINDS_BY_LANGUAGE.items()
-      if kinds & set(kinds_of_language))
+  matched = tuple(language for language, kinds_of_language in manifest_kinds.items()
+                  if kinds & set(kinds_of_language))
   if matched:
     return matched
   # File-extension census fallback: one vote per source file, the
   # adapter's own extension list is the single source of truth. The
-  # iteration order is the manifest map's (Python before C++), not the
-  # registry's import-time order, so `present[0]` stays the primary.
-  census = {language: 0 for language in _MANIFEST_KINDS_BY_LANGUAGE}
+  # iteration order is the manifest-kinds map's (Python before C++,
+  # which is registration order -- see `parsing.adapters`), so
+  # `present[0]` stays the primary.
+  census = {language: 0 for language in manifest_kinds}
   extensions_by_language = {
-      adapter_for_language(language).EXTENSIONS: language
-      for language in _MANIFEST_KINDS_BY_LANGUAGE
+      adapter_for_language(language).EXTENSIONS: language for language in manifest_kinds
   }
   gitignore = gitignore_dirs(package_root)
   for _current, dirs, files in os.walk(package_root):
@@ -1161,8 +1177,7 @@ def _detect_languages(package_root, manifests):
       for extensions, language in extensions_by_language.items():
         if filename.endswith(extensions):
           census[language] += 1
-  present = tuple(
-      language for language in _MANIFEST_KINDS_BY_LANGUAGE if census[language] > 0)
+  present = tuple(language for language in manifest_kinds if census[language] > 0)
   if present:
     return present
   raise SourceLoadError(

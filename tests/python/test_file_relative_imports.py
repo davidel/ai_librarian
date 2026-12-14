@@ -7,8 +7,8 @@ resolved path is a parsed file in the package.
 
 import unittest
 
-from ai_librarian.parsing.cpp_adapter import CppAdapter
-from ai_librarian.parsing.python_adapter import PythonAdapter
+from ai_librarian.parsing.cpp.cpp_adapter import CppAdapter
+from ai_librarian.parsing.python.python_adapter import PythonAdapter
 
 
 class ResolveFileRelativeTest(unittest.TestCase):

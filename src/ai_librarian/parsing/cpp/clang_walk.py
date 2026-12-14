@@ -9,7 +9,7 @@ walks emit identical shapes.
 
 import os
 
-from ai_librarian.parsing.clang_ng_backend import (
+from ai_librarian.parsing.cpp.clang_ng_backend import (
     KIND_MAP,
     SKIP_KINDS,
     collect_calls,
@@ -18,7 +18,7 @@ from ai_librarian.parsing.clang_ng_backend import (
     qualified_name,
     usr_hash,
 )
-from ai_librarian.parsing.clang_plan import _WRAPPER_PREFIX
+from ai_librarian.parsing.cpp.clang_plan import _WRAPPER_PREFIX
 
 
 def walk_symbols(cursor,

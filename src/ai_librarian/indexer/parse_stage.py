@@ -15,7 +15,7 @@ from ai_librarian.indexer.source_loader import STORED_MANIFEST_PATHS
 from ai_librarian.indexer.sources import file_stamp, walk_source_files
 from ai_librarian.models import ModuleImports
 from ai_librarian.parsing.base import ParseResult, adapter_for_language, get_adapter
-from ai_librarian.parsing.compile_db import (
+from ai_librarian.parsing.cpp.compile_db import (
     DEFAULT_GENERATE_TIMEOUT_S,
     DEFAULT_MAX_GROUPS,
     build_flag_groups,

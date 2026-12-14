@@ -13,7 +13,7 @@ import subprocess
 
 import pytest
 
-from ai_librarian.parsing import compile_db, make_db
+from ai_librarian.parsing.cpp import compile_db, make_db
 
 
 def _make_available():

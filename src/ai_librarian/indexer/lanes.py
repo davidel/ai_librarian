@@ -32,14 +32,14 @@ Public surface:
   websearch_policy     — resolved policy for the run
 """
 
-# Importing the adapter modules performs their `register_adapter`
-# side effect; `verdict_root` dispatches through the registry and
-# stays empty without this (same pattern as pipeline.py).
-from ai_librarian.parsing import (
-    cpp_adapter,  # noqa: F401
-    python_adapter,  # noqa: F401
-)
+from ai_librarian.parsing.adapters import ensure_adapters_registered
 from ai_librarian.parsing.base import adapter_for_language
+
+# Central registration bootstrap: importing the adapter modules
+# performs their `register_adapter` side effect; `verdict_root`
+# dispatches through the registry and stays empty without this
+# (same pattern as pipeline.py).
+ensure_adapters_registered()
 
 
 def verdict_key(language, raw_import):
@@ -103,12 +103,15 @@ def lane_language(root):
 
   The only lane-key *decoder* in the codebase: matches the ``"cpp:"``
   lane-key prefix convention declared by the C++ adapter's
-  ``lane_key`` hook. Adding a language with a distinct lane-key
-  prefix means extending this one mapping — every lane consumer
-  (search, web context) keeps asking this hook.
+  ``lane_key`` hook and the ``"sv:"`` convention of the SystemVerilog
+  adapter's. Adding a language with a distinct lane-key prefix means
+  extending this one mapping — every lane consumer (search, web
+  context) keeps asking this hook.
   """
   if root.startswith("cpp:"):
     return "cpp"
+  if root.startswith("sv:"):
+    return "sv"
   return "python"
 
 

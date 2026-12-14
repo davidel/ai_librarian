@@ -12,7 +12,7 @@ import os
 
 import pytest
 
-from ai_librarian.parsing import compile_db
+from ai_librarian.parsing.cpp import compile_db
 
 
 def _write(root, rel, content):

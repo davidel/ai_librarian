@@ -25,7 +25,7 @@ from offline_common import offline_gateway, store_snapshot
 from ai_librarian.indexer.pipeline import IndexPipeline
 from ai_librarian.llm.transport import FakeLLM
 from ai_librarian.models import PackageRecord
-from ai_librarian.parsing.clang_session import ClangSession
+from ai_librarian.parsing.cpp.clang_session import ClangSession
 from ai_librarian.parsing.pool import ParseWorkerPool
 from ai_librarian.storage.sqlite_store import SQLiteIndexStore
 

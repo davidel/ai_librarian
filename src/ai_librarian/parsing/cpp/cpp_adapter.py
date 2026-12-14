@@ -53,8 +53,8 @@ Design notes:
 import os
 
 from ai_librarian.parsing.base import LanguageAdapter, register_adapter
-from ai_librarian.parsing.cpp_scan import _CppScanMixin
-from ai_librarian.parsing.cpp_walk import _CppWalkMixin
+from ai_librarian.parsing.cpp.cpp_scan import _CppScanMixin
+from ai_librarian.parsing.cpp.cpp_walk import _CppWalkMixin
 
 __all__ = ["CppAdapter", "merge_header_and_impl"]
 

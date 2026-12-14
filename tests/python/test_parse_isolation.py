@@ -21,7 +21,7 @@ import time
 
 import pytest
 
-from ai_librarian.parsing.clang_ng_backend import ClangUnavailable
+from ai_librarian.parsing.cpp.clang_ng_backend import ClangUnavailable
 from ai_librarian.parsing.executor import ParseExecutor
 from ai_librarian.parsing.proto import (
     REASON_CRASH,
@@ -215,7 +215,7 @@ def test_worker_module_imports_stay_in_allowlist():
   tree = ast.parse(src)
   top = _top_level_imports(tree)
   allowed = {
-      "pickle", "sys", "ai_librarian.parsing.clang_session",
+      "pickle", "sys", "ai_librarian.parsing.cpp.clang_session",
       "ai_librarian.parsing.proto"
   }
   assert top <= allowed, f"unexpected worker imports: {sorted(top - allowed)}"
@@ -383,7 +383,7 @@ def _request():
 
 def _clang_available():
   try:
-    from ai_librarian.parsing.clang_ng_backend import ClangBackend
+    from ai_librarian.parsing.cpp.clang_ng_backend import ClangBackend
     ClangBackend().index()
     return True
   except ClangUnavailable:

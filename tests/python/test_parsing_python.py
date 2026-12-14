@@ -8,7 +8,7 @@ import pytest
 
 from ai_librarian.models import ExtractedSymbol
 from ai_librarian.parsing.base import get_adapter
-from ai_librarian.parsing.python_adapter import PythonAdapter
+from ai_librarian.parsing.python.python_adapter import PythonAdapter
 
 
 def _extract(source):

@@ -1,7 +1,7 @@
 """Tests for the C++ tree-sitter adapter and header/impl merge."""
 
 from ai_librarian.parsing.base import get_adapter
-from ai_librarian.parsing.cpp_adapter import CppAdapter, merge_header_and_impl
+from ai_librarian.parsing.cpp.cpp_adapter import CppAdapter, merge_header_and_impl
 
 
 def _extract(source, path="pkg/mod.cpp"):

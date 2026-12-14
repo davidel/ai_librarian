@@ -24,6 +24,7 @@ dependencies = [
   "tree-sitter>=0.22",
   "tree-sitter-python>=0.23",
   "tree-sitter-cpp>=0.23",
+  "tree-sitter-systemverilog>=0.5",
 ]
 
 [project.urls]

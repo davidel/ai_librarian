@@ -42,7 +42,7 @@ import shutil
 import tempfile
 import time
 
-from ai_librarian.parsing.clang_cache import (
+from ai_librarian.parsing.cpp.clang_cache import (
     _BATCH_SEP,
     _cache_key,
     _collect_events,
@@ -57,12 +57,12 @@ from ai_librarian.parsing.clang_cache import (
     _write_def_keys,
     _write_events,
 )
-from ai_librarian.parsing.clang_ng_backend import (
+from ai_librarian.parsing.cpp.clang_ng_backend import (
     ClangBackend,
     ClangUnavailable,
     comment_index,
 )
-from ai_librarian.parsing.clang_plan import (
+from ai_librarian.parsing.cpp.clang_plan import (
     _BATCH_SIZE,
     _SOURCE_SUFFIXES,
     _batches,
@@ -72,7 +72,7 @@ from ai_librarian.parsing.clang_plan import (
     _wrapper_name,
     umbrella_candidates,
 )
-from ai_librarian.parsing.clang_walk import walk_symbols
+from ai_librarian.parsing.cpp.clang_walk import walk_symbols
 from ai_librarian.parsing.proto import ParseOutcome, ResolveEvent
 
 

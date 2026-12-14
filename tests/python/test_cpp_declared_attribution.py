@@ -18,7 +18,7 @@ from ai_librarian.indexer.pipeline import IndexPipeline
 from ai_librarian.llm.gateway import LLMGateway
 from ai_librarian.llm.transport import FakeLLM
 from ai_librarian.models import PackageRecord
-from ai_librarian.parsing.clang_session import ClangSession, ClangUnavailable
+from ai_librarian.parsing.cpp.clang_session import ClangSession, ClangUnavailable
 from ai_librarian.storage.sqlite_store import SQLiteIndexStore
 
 

@@ -11,7 +11,7 @@ so all ids below look like ``::mod.Class.method``.
 import pytest
 
 from ai_librarian.indexer.graph import SymbolGraph
-from ai_librarian.parsing.python_adapter import PythonAdapter
+from ai_librarian.parsing.python.python_adapter import PythonAdapter
 
 
 def _graph(source, path="mod.py"):

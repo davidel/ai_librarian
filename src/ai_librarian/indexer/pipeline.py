@@ -73,12 +73,12 @@ from ai_librarian.indexer.stats import RunOutcome, build_run_stats
 from ai_librarian.indexer.summarize import SummarizeStage
 from ai_librarian.indexer.websearch_stage import WebSearchStage
 
-# Importing the adapter modules performs their `register_adapter`
-# side effect; `get_adapter` dispatch stays empty without this.
-from ai_librarian.parsing import (
-    cpp_adapter,  # noqa: F401
-    python_adapter,  # noqa: F401
-)
+# Central registration bootstrap: importing the adapter modules
+# performs their `register_adapter` side effect; `get_adapter`
+# dispatch stays empty without this.
+from ai_librarian.parsing.adapters import ensure_adapters_registered
+
+ensure_adapters_registered()
 
 __all__ = [
     "IndexPipeline",

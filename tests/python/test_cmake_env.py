@@ -13,7 +13,7 @@ import os
 
 import pytest
 
-from ai_librarian.parsing import cmake_env, compile_db
+from ai_librarian.parsing.cpp import cmake_env, compile_db
 
 
 def _write(root, rel, content):

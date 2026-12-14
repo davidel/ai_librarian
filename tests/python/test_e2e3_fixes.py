@@ -15,7 +15,7 @@ import pytest
 from ai_librarian.indexer.pipeline import IndexPipeline
 from ai_librarian.llm.transport import FakeLLM
 from ai_librarian.models import PackageRecord
-from ai_librarian.parsing.cpp_adapter import CppAdapter
+from ai_librarian.parsing.cpp.cpp_adapter import CppAdapter
 
 # C++ files must contribute directory and file-name anchors to the
 # gate's local-modules set, so quoted sibling includes ("core.h",

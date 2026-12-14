@@ -57,7 +57,7 @@ import shlex
 import shutil
 import subprocess
 
-from ai_librarian.parsing import make_db as _make_db
+from ai_librarian.parsing.cpp import make_db as _make_db
 
 _LOG = logging.getLogger(__name__)
 

@@ -158,7 +158,7 @@ def test_symbol_metadata_method_requires_parent():
 
 
 def test_language_tags_are_the_canonical_set():
-  assert LANGUAGE_TAGS == ("cpp", "go", "java", "js", "python", "rust")
+  assert LANGUAGE_TAGS == ("cpp", "go", "java", "js", "python", "rust", "sv")
 
 
 @pytest.mark.parametrize("bad", ["c++", "C++", "Java", "py", "javascript", ""])

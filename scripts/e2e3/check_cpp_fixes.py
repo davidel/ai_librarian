@@ -50,8 +50,8 @@ FMT_PREFIX_MIN = 0.90
 
 sys.path.insert(0, "src")
 
-from ai_librarian.parsing.clang_session import ClangSession  # noqa: E402
-from ai_librarian.parsing.cpp_adapter import CppAdapter  # noqa: E402
+from ai_librarian.parsing.cpp.clang_session import ClangSession  # noqa: E402
+from ai_librarian.parsing.cpp.cpp_adapter import CppAdapter  # noqa: E402
 
 
 def _corpus():
@@ -102,7 +102,7 @@ def _zero_symbols(rows):
 
 def _check_cascade():
   """Production-route checks (rescue, imports, call evidence)."""
-  from ai_librarian.parsing.clang_ng_backend import ClangBackend
+  from ai_librarian.parsing.cpp.clang_ng_backend import ClangBackend
 
   backend = ClangBackend()
   checks = []

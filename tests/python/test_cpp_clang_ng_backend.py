@@ -19,9 +19,9 @@ import os
 import pytest
 
 from ai_librarian.parsing.base import ParseResult
-from ai_librarian.parsing.clang_ng_backend import ClangUnavailable
-from ai_librarian.parsing.clang_session import ClangSession
-from ai_librarian.parsing.cpp_adapter import CppAdapter
+from ai_librarian.parsing.cpp.clang_ng_backend import ClangUnavailable
+from ai_librarian.parsing.cpp.clang_session import ClangSession
+from ai_librarian.parsing.cpp.cpp_adapter import CppAdapter
 
 
 @pytest.fixture(scope="module")

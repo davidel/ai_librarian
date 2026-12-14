@@ -24,7 +24,7 @@ properties.
 import pickle
 import sys
 
-from ai_librarian.parsing.clang_session import ClangSession
+from ai_librarian.parsing.cpp.clang_session import ClangSession
 from ai_librarian.parsing.proto import (
     REASON_EXCEPTION,
     ParseRequest,
@@ -99,7 +99,7 @@ def serve_loop(conn):
 
 
 def _build_backend():
-  from ai_librarian.parsing.clang_ng_backend import ClangBackend
+  from ai_librarian.parsing.cpp.clang_ng_backend import ClangBackend
   return ClangBackend()
 
 

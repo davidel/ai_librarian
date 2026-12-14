@@ -234,7 +234,7 @@ class InstallSpec(_Record):
 #: adapters register under one of them, and every search must specify one.
 #: A new language's standard name is added here in the same change that
 #: ships its adapter.
-LANGUAGE_TAGS = ("cpp", "go", "java", "js", "python", "rust")
+LANGUAGE_TAGS = ("cpp", "go", "java", "js", "python", "rust", "sv")
 
 
 def validate_language(language, owner="language"):
@@ -359,7 +359,8 @@ class SourceCoordinate(_Record):
 class SymbolMetadata(_Record):
   """The core searchable unit stored in the index."""
 
-  KINDS = ("function", "method", "class", "struct", "global")
+  KINDS = ("function", "method", "class", "struct", "global", "module", "interface",
+           "package")
 
   _NESTED_RECORDS = (
       ("coordinates", SourceCoordinate),
@@ -585,7 +586,8 @@ class ExtractedSymbol(_Record):
       declaration site when the definition lives elsewhere.
   """
 
-  KINDS = ("function", "method", "class", "struct", "global")
+  KINDS = ("function", "method", "class", "struct", "global", "module", "interface",
+           "package")
 
   _TUPLE_LISTS = ("keywords", "decl_coordinates")
   _RECORD_LISTS = (

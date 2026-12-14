@@ -10,7 +10,7 @@ building stays testable without a toolchain.
 import hashlib
 import os
 
-from ai_librarian.parsing.clang_cache import _directive_scan
+from ai_librarian.parsing.cpp.clang_cache import _directive_scan
 
 #: Wrapper batch size: files per aggregate wrapper TU.
 _BATCH_SIZE = 32

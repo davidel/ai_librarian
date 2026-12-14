@@ -74,7 +74,7 @@ from ai_librarian.indexer.source_loader import (
 )
 from ai_librarian.logging_setup import FailureTally, setup_logging
 from ai_librarian.models import LANGUAGE_TAGS
-from ai_librarian.parsing.clang_session import ClangSession
+from ai_librarian.parsing.cpp.clang_session import ClangSession
 from ai_librarian.parsing.pool import ParseWorkerPool
 
 _LOG = logging.getLogger("ai_librarian.cli")
@@ -300,7 +300,7 @@ def _env_cmake_env(config, manifests):
   if not root:
     return {}
   from ai_librarian.indexer.env_discovery import declared_repositories
-  from ai_librarian.parsing.cmake_env import compute_cmake_env
+  from ai_librarian.parsing.cpp.cmake_env import compute_cmake_env
   try:
     return compute_cmake_env(root,
                              declared_repositories(manifests),

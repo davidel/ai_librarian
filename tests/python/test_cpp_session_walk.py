@@ -12,8 +12,8 @@ tests pin the fixed behavior through the public session/backend APIs.
 
 import pytest
 
-from ai_librarian.parsing.clang_ng_backend import ClangBackend, ClangUnavailable
-from ai_librarian.parsing.clang_session import ClangSession
+from ai_librarian.parsing.cpp.clang_ng_backend import ClangBackend, ClangUnavailable
+from ai_librarian.parsing.cpp.clang_session import ClangSession
 
 
 @pytest.fixture(scope="module")
