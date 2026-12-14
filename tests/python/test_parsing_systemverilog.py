@@ -30,9 +30,6 @@ def _by_name(result):
   return {symbol.qualified_name: symbol for symbol in result.symbols}
 
 
-# ------------------------------------------------------------- routing --
-
-
 def test_registry_routes_sv_extensions():
   for path in ("top.sv", "rtl/defs.svh", "legacy.v", "legacy.vh"):
     assert get_adapter(path) is SvAdapter
@@ -44,9 +41,6 @@ def test_adapter_declares_structural_backend_only():
   assert SvAdapter().resolve_backend("top.sv", "module m; endmodule") == "tree_sitter"
   result = _extract("module m; endmodule\n")
   assert result.backend == "tree_sitter"
-
-
-# --------------------------------------------------------- declarations --
 
 
 def test_extracts_module_interface_package():
@@ -134,9 +128,6 @@ def test_empty_source_raises_parse_error():
     _extract("")
 
 
-# -------------------------------------------------------------- imports --
-
-
 def test_include_and_package_imports_recorded():
   result = _extract('`include "common.svh"\n'
                     "module top;\n"
@@ -168,9 +159,6 @@ def test_resolve_file_relative_include_semantics():
   assert SvAdapter.resolve_file_relative("../../etc/defs.svh", "rtl/top.sv") is None
   # Package spellings are not paths.
   assert SvAdapter.resolve_file_relative("pkg::*", "rtl/top.sv") is None
-
-
-# ---------------------------------------------------------------- calls --
 
 
 def test_instantiations_become_plain_edges_on_the_module():
@@ -222,9 +210,6 @@ def test_subroutine_calls_classified_inside_tasks():
   assert by_callee["finish"].receiver == "this"
 
 
-# ------------------------------------------------------- lanes / search --
-
-
 def test_lane_key_round_trips_through_decoder():
   key = SvAdapter.lane_key("my_pkg::thing")
   assert key == "sv:my_pkg"
@@ -251,9 +236,6 @@ def test_interpretation_snippets_by_kind():
       "qualified_name": "pkg::f"
   }, {})
   assert function is None
-
-
-# ------------------------------------------------------------------ hash --
 
 
 def test_hash_ignores_formatting_and_comments():
@@ -295,3 +277,122 @@ def test_malformed_source_degrades_without_crashing():
   result = _extract("module broken; logic [3:0] x = ;;; garbage\n")
   # ERROR nodes are skipped; whatever parsed cleanly still surfaces.
   assert isinstance(result.symbols, list)
+
+
+# ------------------------------------------- extern/DPI/out-of-class --
+
+
+def test_extern_prototypes_alone_are_bodyless_methods():
+  result = _extract("class drv;\n"
+                    "  extern function new(string name);\n"
+                    "  extern virtual task run();\n"
+                    "endclass\n")
+  symbols = _by_name(result)
+  assert symbols["drv::new"].kind == "method"
+  assert symbols["drv::new"].has_body is False
+  assert symbols["drv::new"].parent_symbol_id == "|drv"
+  assert symbols["drv::run"].kind == "method"
+  assert symbols["drv::run"].has_body is False
+
+
+def test_out_of_class_definitions_qualify_and_link_to_class():
+  result = _extract("class drv;\n"
+                    "  extern function new(string name);\n"
+                    "  extern virtual task run();\n"
+                    "endclass\n"
+                    "function drv::new(string name);\n"
+                    "  super.new(name);\n"
+                    "endfunction\n"
+                    "task drv::run();\n"
+                    "  tick();\n"
+                    "endtask\n")
+  symbols = _by_name(result)
+  # Prototype + body collapse to one body-bearing symbol per name.
+  qualified = [s.qualified_name for s in result.symbols]
+  assert qualified.count("drv::new") == 1
+  assert qualified.count("drv::run") == 1
+  ctor = symbols["drv::new"]
+  assert ctor.kind == "method"
+  assert ctor.has_body is True
+  assert ctor.parent_symbol_id == "|drv"
+  # The grammar leaves `super.new(...)` as bare tokens in a
+  # constructor body; the edge is still recorded.
+  callees = {(e.receiver, e.callee_name) for e in ctor.calls}
+  assert ("super", "new") in callees
+  assert symbols["drv::run"].has_body is True
+  assert symbols["drv::run"].calls[0].callee_name == "tick"
+
+
+def test_dpi_import_declares_bodyless_symbol_export_does_not():
+  result = _extract('package utils;\n'
+                    '  import "DPI-C" function int c_helper(int x);\n'
+                    '  import "DPI-C" context task t_helper();\n'
+                    '  export "DPI-C" function sv_helper;\n'
+                    "  function int sv_helper(int x);\n"
+                    "    return x;\n"
+                    "  endfunction\n"
+                    "endpackage\n")
+  symbols = _by_name(result)
+  assert symbols["utils::c_helper"].kind == "function"
+  assert symbols["utils::c_helper"].has_body is False
+  assert symbols["utils::t_helper"].has_body is False
+  # The export adds no twin: the definition is the only sv_helper.
+  qualified = [s.qualified_name for s in result.symbols]
+  assert qualified.count("utils::sv_helper") == 1
+  assert symbols["utils::sv_helper"].has_body is True
+
+
+def test_multi_instance_statement_emits_edge_per_instance():
+  result = _extract("module leaf;\nendmodule\n"
+                    "module top;\n"
+                    "  leaf #(.W(8)) u_a (.clk(c)), u_b (.clk(c));\n"
+                    "  leaf u_c (.clk(c));\n"
+                    "endmodule\n")
+  top = _by_name(result)["top"]
+  receivers = {edge.receiver for edge in top.calls}
+  assert receivers == {"u_a", "u_b", "u_c"}
+  assert all(edge.callee_name == "leaf" for edge in top.calls)
+
+
+def test_nonansi_module_header_extracts_module():
+  result = _extract("module old_style(a, b, y);\n"
+                    "  input a, b;\n"
+                    "  output y;\n"
+                    "  assign y = a & b;\n"
+                    "endmodule\n")
+  symbols = _by_name(result)
+  assert symbols["old_style"].kind == "module"
+
+
+def test_signature_keeps_full_multiline_header():
+  source = ("module alu (\n"
+            "    input logic clk,\n"
+            "    input logic [7:0] rs,\n"
+            "    output logic [7:0] out\n"
+            ");\n"
+            "endmodule\n")
+  result = _extract(source)
+  signature = _by_name(result)["alu"].signature
+  assert signature.startswith("module alu (")
+  assert "input logic clk" in signature
+  assert "[7:0] rs" in signature
+  assert "[7:0] out" in signature
+  assert "\n" not in signature
+
+
+def test_signature_caps_at_120_chars():
+  ports = ", ".join(f"input logic p{i}" for i in range(30))
+  source = f"module wide({ports});\nendmodule\n"
+  result = _extract(source)
+  signature = _by_name(result)["wide"].signature
+  assert len(signature) == 120
+  assert signature.endswith("...")
+
+
+def test_typedef_callback_type_is_not_a_phantom_function():
+  result = _extract("typedef function automatic int cb_t(int);\n"
+                    "module m;\n"
+                    "endmodule\n")
+  symbols = _by_name(result)
+  assert "cb_t" not in symbols
+  assert symbols["m"].kind == "module"

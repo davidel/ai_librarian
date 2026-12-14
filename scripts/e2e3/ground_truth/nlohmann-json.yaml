@@ -28,14 +28,12 @@ store:
   edges_min: 5
   completion_markers: true
 
-# --- parse health ---
 parse_error_threshold: 3
 allowed_zero_symbols:
   - nlohmann/detail/macro_unscope.hpp
   - nlohmann/thirdparty/hedley/hedley.hpp
   - nlohmann/thirdparty/hedley/hedley_undef.hpp
 
-# --- walk ---
 expected_files_present:
   - nlohmann/json.hpp
   - nlohmann/json_fwd.hpp
@@ -59,7 +57,6 @@ headline_symbols:
   - local:nlohmann-json|nlohmann::adl_serializer
   - local:nlohmann-json|nlohmann::byte_container_with_subtype
 
-# --- import gate ---
 # Verdict keys are keyed by the importing FILE; all local includes
 # under nlohmann/ are INTERNAL, std headers are KNOWN, and the
 # experimental/filesystem polyfill hits the toolchain-dir gate rule.
@@ -67,7 +64,6 @@ import_verdicts:
   cpp:<nlohmann/detail/macro_scope.hpp>: INTERNAL
   cpp:<algorithm>: KNOWN
 
-# --- graph ---
 anchor_edges:
   - ["local:nlohmann-json|nlohmann::basic_json::is_primitive", "local:nlohmann-json|nlohmann::basic_json::is_number"]
   - ["local:nlohmann-json|nlohmann::basic_json::is_structured", "local:nlohmann-json|nlohmann::basic_json::is_array"]

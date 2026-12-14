@@ -55,7 +55,6 @@ prune:
   - stripping_test.cc      # <mach-o/dyld.h>
   - time_zone_lookup.cc    # <CoreFoundation/...>, <fuchsia/...>, <zircon/...>
 
-# --- parse health ---
 # parse_error_threshold=33 covers exactly the allowlist below: every
 # zero-symbol file is named in `allowed_zero_symbols` (fmt's rig
 # convention: the allowlist enumerates WHICH files may parse empty,
@@ -107,7 +106,6 @@ allowed_zero_symbols:
   - absl/container/internal/hash_generator_testing.cc
   - ci/absl_alternate_options.h
 
-# --- walk ---
 expected_files_present:
   - absl/strings/str_cat.h
   - absl/container/flat_hash_map.h
@@ -123,7 +121,6 @@ headline_symbols:
   - local:abseil-cpp|absl::Duration
   - local:abseil-cpp|absl::Status
 
-# --- import gate ---
 # abseil's own headers are written "absl/..." from the repo root, so
 # they resolve INTERNAL; the C++ std library stays KNOWN. Keys are the
 # written spelling (quotes stripped) — the same form as fmt's
@@ -132,7 +129,6 @@ import_verdicts:
   cpp:absl/strings/str_cat.h: INTERNAL
   cpp:<string_view>: KNOWN
 
-# --- graph ---
 anchor_edges: []
 
 # --- store round-trip ---

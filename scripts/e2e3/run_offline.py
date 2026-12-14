@@ -225,7 +225,6 @@ def _score(gt, stats, snap):
   unexpected = sorted(set(zero_symbols) - allowed)
   ck(not unexpected, "zero_symbol_files_explained", f"{unexpected[:6]}")
 
-  # --- headline symbols ---
   ids = {s["symbol_id"] for s in snap["symbols"]}
   for sym in gt["headline_symbols"]:
     ck(sym in ids, "headline " + sym)

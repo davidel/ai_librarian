@@ -27,7 +27,7 @@ Classification verdicts:
 
 Why stdlib is NOT listed: Python stdlib imports are UNLISTED here, and
 the Phase 3 gate resolves them with `sys.stdlib_module_names` (frozen
-since Python 3.10, matching `requires-python >= 3.10`). Listing them
+since Python 3.10, matching `requires-python >= 3.11`). Listing them
 here would be redundant and could diverge from the interpreter's
 actual stdlib.
 
@@ -66,7 +66,7 @@ class EcosystemClassification(enum.Enum):
 #
 # Python stdlib is deliberately *not* listed: a stdlib import is
 # UNLISTED here, and the Phase 3 gate resolves it with
-# sys.stdlib_module_names (frozen since 3.10 — fits requires-python).
+# sys.stdlib_module_names (frozen since 3.10; floor is 3.11).
 _PYTHON_ECOSYSTEM = frozenset({
     # scientific / data
     "numpy",

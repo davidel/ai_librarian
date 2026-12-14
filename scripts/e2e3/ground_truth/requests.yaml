@@ -31,7 +31,6 @@ store:
   completion_markers: true
   rerun_reparsed: 0
 
-# --- parse health ---
 parse_error_threshold: 4
 allowed_zero_symbols:
   - requests/certs.py
@@ -40,7 +39,6 @@ allowed_zero_symbols:
   - idna/__init__.py
   - certifi/__init__.py
 
-# --- walk ---
 expected_files_present:
   - requests/__init__.py
   - requests/api.py

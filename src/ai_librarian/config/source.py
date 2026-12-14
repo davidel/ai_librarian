@@ -20,10 +20,7 @@ def _read_config_file(path):
     if not isinstance(data, dict):
       raise ConfigError("Config root must be a mapping")
     return data
-  try:
-    import tomllib
-  except ImportError:  # pragma: no cover - py<3.11 fallback
-    import tomli as tomllib
+  import tomllib
   return tomllib.loads(text)
 
 

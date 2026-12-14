@@ -88,7 +88,6 @@ anchor_edges:
   - ["local:httpx|_client.Client.send", "local:httpx|_client.Client._send_handling_auth"]
   - ["local:httpx|_client.Client.stream", "local:httpx|_client.Client.send"]
 
-# --- store ---
 store:
   symbols_min: 700
   edges_min: 300

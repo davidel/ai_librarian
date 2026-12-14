@@ -70,6 +70,26 @@ _DECL_KINDS = {
 _SUBROUTINE_NODES = ("function_declaration", "task_declaration",
                      "class_constructor_declaration")
 
+#: Body-less subroutine declarations: ``extern`` prototypes inside a
+#: class body and DPI import prototypes. They declare a callable
+#: name/signature without a body (``has_body=False``); a matching
+#: out-of-class definition (or the C implementation, for DPI) carries
+#: the body. The collector dedups prototype/body pairs by preferring
+#: the symbol that has a body.
+_PROTOTYPE_NODES = ("class_constructor_prototype", "function_prototype",
+                    "task_prototype", "dpi_function_proto", "dpi_task_proto")
+
+#: Terminator token that closes each subroutine declaration kind.
+#: A MISSING terminator means the grammar manufactured this node
+#: during error recovery (e.g. a ``typedef function ...`` callback
+#: type, which grammar 0.5.0 misparses as an unterminated
+#: ``function_declaration``) — such nodes are not declarations.
+_SUBROUTINE_TERMINATORS = {
+    "function_declaration": "endfunction",
+    "task_declaration": "endtask",
+    "class_constructor_declaration": "endfunction",
+}
+
 #: Comment node types in the tree-sitter-systemverilog grammar (the
 #: base walker only skips the type literally named ``comment``).
 _COMMENT_NODES = frozenset(("one_line_comment", "block_comment"))
@@ -98,7 +118,7 @@ def _decl_name(node, source):
   for child in node.named_children:
     if child.type == "simple_identifier":
       return _node_text(child, source)
-    if child.type.endswith(("_ansi_header", "_body_declaration")):
+    if child.type.endswith(("_ansi_header", "_nonansi_header", "_body_declaration")):
       inner = child.child_by_field_name("name")
       if inner is not None:
         return _node_text(inner, source)
@@ -108,13 +128,66 @@ def _decl_name(node, source):
   return ""
 
 
+def _prototype_name(node, source):
+  """Declared name of a body-less prototype node.
+
+  ``function_prototype``/``task_prototype``/``dpi_*_proto`` carry the
+  name as a direct ``simple_identifier`` child (after an optional
+  return-type node); ``class_constructor_prototype`` has no
+  identifier child at all (``new`` is a keyword token) and the
+  language fixes the name.
+  """
+  if node.type == "class_constructor_prototype":
+    return "new"
+  for child in node.named_children:
+    if child.type == "simple_identifier":
+      return _node_text(child, source)
+    if child.type in ("function_prototype", "task_prototype"):
+      # ``dpi_function_proto`` wraps a plain ``function_prototype``.
+      inner = _prototype_name(child, source)
+      if inner:
+        return inner
+  return ""
+
+
+def _class_scope_name(node, source):
+  """Class name from an out-of-class definition's ``class_scope``.
+
+  ``function drv::new(...)`` / ``task drv::run()`` carry a
+  ``class_scope`` child (``drv::``) either directly on the
+  declaration (constructors) or inside its ``*_body_declaration``
+  (functions/tasks). Returns the class name, or ``""`` when the
+  declaration is not class-scoped.
+  """
+  holders = [node]
+  holders.extend(child for child in node.named_children
+                 if child.type.endswith("_body_declaration"))
+  for holder in holders:
+    for child in holder.named_children:
+      if child.type != "class_scope":
+        continue
+      for sub in child.named_children:
+        if sub.type == "class_type":
+          for inner in sub.named_children:
+            if inner.type == "simple_identifier":
+              return _node_text(inner, source)
+  return ""
+
+
 def _signature(node, source):
-  """One-line header text for a declaration (prompt display only)."""
+  """One-line header text for a declaration (prompt display only).
+
+  The header runs to the first ``;`` (the ANSI port list / parameter
+  overrides live before it, so ``module alu (input logic clk, ...)``
+  keeps its ports); newlines collapse to single spaces, matching the
+  Python/C++ structural adapters' whitespace-joined, 120-char-capped
+  convention.
+  """
   text = _node_text(node, source)
-  header = text.split(";", 1)[0].strip()
-  # Class bodies etc. span lines before any ';' in parameter lists is
-  # possible; keep the display to the first line either way.
-  return header.splitlines()[0].strip() if header else ""
+  header = " ".join(text.split(";", 1)[0].split())
+  if len(header) > 120:
+    return header[:117] + "..."
+  return header
 
 
 @register_adapter
@@ -148,8 +221,6 @@ class SvAdapter(LanguageAdapter):
   IMPORT_GROUPS = ("sv_include", "sv_import")
   MANIFEST_KINDS = ()
   BUILTIN_ROOTS = frozenset(("std", "uvm_pkg"))
-
-  # -- import grammar -------------------------------------------------
 
   @staticmethod
   def is_builtin_import(raw_import, roots, system_dirs=None):
@@ -276,8 +347,6 @@ class SvAdapter(LanguageAdapter):
       }
     return None
 
-  # -- hashing ---------------------------------------------------------
-
   @staticmethod
   def normalized_serialization(node, source):
     """Base walk with SV comment node types also skipped.
@@ -306,8 +375,6 @@ class SvAdapter(LanguageAdapter):
           lines.append(text)
       stack.extend(reversed(current.named_children))
     return "\n".join(lines)
-
-  # -- extraction -------------------------------------------------------
 
   def extract_file(self, file_path, content, package_root=None):
     """Extract top-level declarations, subroutines, imports, calls.
@@ -388,8 +455,6 @@ class _Collector:
     self.bindings = []
     self.constants = []
 
-  # -- entry ------------------------------------------------------------
-
   def walk(self, node, scope, parent_symbol_id, in_class):
     """Walk ``node``'s children under ``scope`` (``""`` at file scope)."""
     for child in node.named_children:
@@ -400,12 +465,21 @@ class _Collector:
     if kind is not None:
       self._declaration(node, kind, scope, in_class)
     elif node.type in _SUBROUTINE_NODES:
-      self._subroutine(node, scope, parent_symbol_id, in_class)
+      if not self._is_phantom_subroutine(node):
+        self._subroutine(node, scope, parent_symbol_id, in_class)
     elif node.type == "class_method":
-      # SV class bodies wrap methods: <kind>_method -> declaration.
+      # SV class bodies wrap methods: <kind>_method -> declaration
+      # (with a body) or prototype (``extern`` declaration without).
       for sub in node.named_children:
         if sub.type in _SUBROUTINE_NODES:
-          self._subroutine(sub, scope, parent_symbol_id, in_class)
+          if not self._is_phantom_subroutine(sub):
+            self._subroutine(sub, scope, parent_symbol_id, in_class)
+        elif sub.type in _PROTOTYPE_NODES:
+          self._prototype(sub, scope, parent_symbol_id, in_class)
+    elif node.type == "dpi_import_export":
+      self._dpi(node, scope, parent_symbol_id, in_class)
+    elif node.type in _PROTOTYPE_NODES:
+      self._prototype(node, scope, parent_symbol_id, in_class)
     elif node.type == "include_compiler_directive":
       self._include(node)
     elif node.type == "package_import_declaration":
@@ -423,8 +497,6 @@ class _Collector:
       # descend so nested declarations (e.g. a class inside a
       # package body item list) and call sites are still found.
       self.walk(node, scope, parent_symbol_id, in_class)
-
-  # -- declarations -------------------------------------------------------
 
   def _declaration(self, node, kind, scope, in_class):
     name = _decl_name(node, self.source)
@@ -454,14 +526,96 @@ class _Collector:
     is_class = node.type == "class_declaration"
     self.walk(node, qualified, symbol_id if is_class else None, is_class)
 
+  @staticmethod
+  def _is_phantom_subroutine(node):
+    """Whether ``node`` is a grammar error-recovery artifact.
+
+    Grammar 0.5.0 misparses ``typedef function ... cb_t(int);`` as an
+    ERROR token plus an unterminated ``function_declaration`` whose
+    ``endfunction`` child is MISSING. A genuine declaration (and any
+    truncated-at-EOF one the collector should also skip) ends with a
+    real terminator token.
+    """
+    terminator = _SUBROUTINE_TERMINATORS.get(node.type)
+    if terminator is None:
+      return False
+    # The terminator sits on the declaration for constructors but
+    # inside ``*_body_declaration`` for functions/tasks.
+    candidates = list(node.children)
+    for child in node.named_children:
+      if child.type.endswith("_body_declaration"):
+        candidates.extend(child.children)
+    for child in candidates:
+      if child.type == terminator:
+        return child.is_missing
+    return False
+
+  def _append_symbol(self, symbol):
+    """Append ``symbol``, preferring a body over a body-less twin.
+
+    An ``extern`` prototype (``has_body=False``) and its out-of-class
+    definition share one ``symbol_id``; the store upserts
+    last-write-wins, so a prototype listed after its body (or in
+    another file processed later) must not clobber the body. The
+    collector keeps the first body-bearing symbol per id and drops
+    later body-less duplicates; body-less symbols are kept only when
+    no body has been seen (DPI imports, lone prototypes).
+    """
+    for index, existing in enumerate(self.symbols):
+      if existing.symbol_id != symbol.symbol_id:
+        continue
+      if existing.has_body or not symbol.has_body:
+        return
+      self.symbols[index] = symbol
+      return
+    self.symbols.append(symbol)
+
   def _subroutine(self, node, scope, parent_symbol_id, in_class):
     name = _decl_name(node, self.source)
     if not name:
       return
+    class_name = "" if in_class else _class_scope_name(node, self.source)
+    if class_name:
+      # Out-of-class definition (``function drv::new(...)``): the
+      # class scope replaces the syntactic scope. ``method``
+      # requires a parent id; ``|<class>`` resolves when the class
+      # is in the same package and dangles harmlessly otherwise.
+      qualified = f"{class_name}::{name}"
+      kind = "method"
+      parent_id = f"|{class_name}"
+    else:
+      qualified = f"{scope}::{name}" if scope else name
+      kind = "method" if in_class else "function"
+      parent_id = parent_symbol_id if in_class else None
+    calls, dynamics = self._calls_in(node)
+    edges = list(calls)
+    edges.extend(self._bare_calls(node))
+    self._append_symbol(
+        ExtractedSymbol(
+            symbol_id=f"|{qualified}",
+            kind=kind,
+            qualified_name=qualified,
+            signature=_signature(node, self.source),
+            relative_path=self.file_path,
+            start_line=node.start_point.row + 1,
+            end_line=node.end_point.row + 1,
+            ast_hash=SvAdapter.normalized_hash(node, self.source),
+            docstring="",
+            leading_comments=preceding_block(self.comments, node.start_point.row),
+            parent_symbol_id=parent_id,
+            calls=tuple(edges),
+            dynamic_calls=dynamics,
+            has_body=True,
+        ))
+
+  def _prototype(self, node, scope, parent_symbol_id, in_class):
+    """Record a body-less declaration (``extern``/DPI prototype)."""
+    name = _prototype_name(node, self.source)
+    if not name:
+      return
     qualified = f"{scope}::{name}" if scope else name
     kind = "method" if in_class else "function"
-    calls, dynamics = self._calls_in(node)
-    self.symbols.append(
+    self._append_symbol(
         ExtractedSymbol(
             symbol_id=f"|{qualified}",
             kind=kind,
@@ -474,12 +628,26 @@ class _Collector:
             docstring="",
             leading_comments=preceding_block(self.comments, node.start_point.row),
             parent_symbol_id=parent_symbol_id if in_class else None,
-            calls=calls,
-            dynamic_calls=dynamics,
-            has_body=True,
+            calls=(),
+            dynamic_calls=(),
+            has_body=False,
         ))
 
-  # -- imports -------------------------------------------------------------
+  def _dpi(self, node, scope, parent_symbol_id, in_class):
+    """Handle ``import "DPI-C" ...``; ignore ``export`` directives.
+
+    An import declares a callable implemented in C: recording it as
+    a body-less symbol lets call sites resolve to a real declaration.
+    An export merely marks an SV-defined subroutine for C callers;
+    the definition itself is collected as a normal declaration, so
+    exports create no symbol (and no phantom body-less twin).
+    """
+    is_import = any(child.type == "import" for child in node.children)
+    if not is_import:
+      return
+    for child in node.named_children:
+      if child.type in _PROTOTYPE_NODES:
+        self._prototype(child, scope, parent_symbol_id, in_class)
 
   def _include(self, node):
     for child in node.named_children:
@@ -509,8 +677,6 @@ class _Collector:
         self.package_imports.append(raw)
       self.import_lines.append(_node_text(node, self.source).strip())
 
-  # -- calls ----------------------------------------------------------------
-
   def _subtree_calls(self, node):
     """Call edges in a declaration's subtree, minus nested owners.
 
@@ -527,9 +693,7 @@ class _Collector:
       if current.type in _DECL_KINDS or current.type in _SUBROUTINE_NODES:
         continue  # nested owners collect their own calls
       if current.type == "module_instantiation":
-        edge = self._instantiation_edge(current)
-        if edge is not None:
-          edges.append(edge)
+        edges.extend(self._instantiation_edges(current))
         continue
       if current.type == "subroutine_call":
         self._append_classified(current, edges, dynamics)
@@ -547,7 +711,16 @@ class _Collector:
     else:
       edges.append(edge)
 
-  def _instantiation_edge(self, node):
+  def _instantiation_edges(self, node):
+    """One edge per ``hierarchical_instance`` in the instantiation.
+
+    ``leaf u_a (...), u_b (...);`` declares several instances of one
+    type in a single statement; the grammar carries one
+    ``hierarchical_instance`` child per instance, so emit an edge
+    (receiver = instance name) for each. An instantiation with no
+    instance children (anonymous) yields a single receiver-less
+    edge, preserving the previous spelling-level signal.
+    """
     type_node = node.child_by_field_name("instance_type")
     if type_node is None:
       for child in node.named_children:
@@ -556,12 +729,15 @@ class _Collector:
           type_node = child
           break
     if type_node is None:
-      return None
+      return ()
     callee = _node_text(type_node, self.source).strip()
-    instance = ""
+    if not callee:
+      return ()
+    edges = []
     for child in node.named_children:
       if child.type != "hierarchical_instance":
         continue
+      instance = ""
       # `u_leaf(.clk(clk))` -> hierarchical_instance -> name_of_instance
       # -> simple_identifier (`u_leaf`).
       for sub in child.named_children:
@@ -574,12 +750,18 @@ class _Collector:
         if holder.type == "simple_identifier":
           instance = _node_text(holder, self.source).strip()
           break
-      break
-    return CallEdge(
-        receiver=instance,
-        callee_name=callee,
-        call_kind="plain",
-    )
+      edges.append(CallEdge(
+          receiver=instance,
+          callee_name=callee,
+          call_kind="plain",
+      ))
+    if not edges:
+      edges.append(CallEdge(
+          receiver="",
+          callee_name=callee,
+          call_kind="plain",
+      ))
+    return tuple(edges)
 
   def _calls_in(self, node):
     """Subroutine-call edges + dynamics inside one subroutine body."""
@@ -592,12 +774,42 @@ class _Collector:
         self._append_classified(current, edges, dynamics)
         continue
       if current.type == "module_instantiation":
-        edge = self._instantiation_edge(current)
-        if edge is not None:
-          edges.append(edge)
+        edges.extend(self._instantiation_edges(current))
         continue
       stack.extend(reversed(current.named_children))
     return tuple(edges), tuple(dynamics)
+
+  def _bare_calls(self, node):
+    """``super.new(...)``/``this.m(...)`` edges the grammar leaves bare.
+
+    Inside a class constructor the grammar emits ``super . new (``
+    as bare tokens directly under the declaration instead of a
+    ``subroutine_call`` subtree, so the tree walk never sees a call
+    node. Scan the declaration's direct children (named and unnamed)
+    for ``super``/``this`` ``.`` identifier ``(`` and emit the same
+    attribute edge the ``tf_call`` shape produces in-class.
+    """
+    edges = []
+    children = node.children
+    for index, child in enumerate(children):
+      if child.type not in ("super", "this"):
+        continue
+      lookahead = children[index + 1:index + 4]
+      if len(lookahead) < 3:
+        continue
+      dot, name, paren = lookahead
+      if dot.type != "." or paren.type != "(":
+        continue
+      if name.type == "new" or name.is_named:
+        callee = _node_text(name, self.source).strip()
+        if callee:
+          edges.append(
+              CallEdge(
+                  receiver=child.type,
+                  callee_name=callee,
+                  call_kind="attribute",
+              ))
+    return edges
 
   def _classify_call(self, node):
     """One ``subroutine_call`` -> (kind, edge) or None.

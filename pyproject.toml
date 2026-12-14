@@ -9,7 +9,7 @@ name = "ai-librarian"
 version = "0.3.0"
 description = "Two-phase library discovery index for AI coding agents: search_library + fetch_symbol_source"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 dependencies = [
@@ -78,7 +78,6 @@ ai_librarian = ["*.yaml", "*.json", "*.md"]
 [tool.setuptools.packages.find]
 where = ["src"]
 
-# ---------------------------------------------------------------- ruff ------
 # Google Python style, 2-space indentation, column limit 88.
 # Per project convention: NO type-annotation rules (no mypy/typing lints).
 [tool.ruff]
@@ -118,7 +117,6 @@ indent-style = "space"
 line-ending = "lf"
 quote-style = "preserve"
 
-# ------------------------------------------------------------- pytest -------
 [tool.pytest.ini_options]
 testpaths = ["tests/python"]
 addopts = "-q"

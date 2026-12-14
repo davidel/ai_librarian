@@ -16,7 +16,6 @@ parse_error_threshold: 1
 allowed_zero_symbols:
   - base.h
 
-# --- walk ---
 expected_files_present:
   - args.h
   - base.h
@@ -46,7 +45,6 @@ headline_symbols:
   - "local:fmt|fmt::format_context"
   - "local:fmt|fmt::detail::buffer"
 
-# --- import gate ---
 # Verdict keys are keyed by the importing FILE; the pipeline builds
 # them from every (file, import) pair it sees.
 import_verdicts:
@@ -58,7 +56,6 @@ import_verdicts:
   cpp:ostream.h: INTERNAL
   cpp:ranges.h: INTERNAL
 
-# --- graph ---
 # Re-blessed 2026-12-05 against the regenerated snapshot on the current
 # toolchain: the call-body edges into buffer::try_reserve /
 # specs::set_fill_size no longer resolve (clang PARSE_SKIP_FUNCTION_

@@ -3,7 +3,6 @@ sha: cfc9a33b8f8624b8d02075b18a1984fa2f367377
 language: python
 workspace: src
 
-# --- walk ---
 expected_files_present:
   - attr/__init__.py
   - attr/_make.py
@@ -16,7 +15,6 @@ expected_files_present:
   - attr/_next_gen.py
   - attr/filters.py
 
-# --- parse health ---
 # The five attr.* shims are pure re-export modules (no defs by design).
 parse_error_threshold: 5
 allowed_zero_symbols:
@@ -80,5 +78,4 @@ store:
     - deferred_symbols
     - websearch_calls
 
-# --- determinism ---
 dep_tree_hash_stable: true
