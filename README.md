@@ -171,13 +171,16 @@ The agent gets exactly two tools, mirroring the CLI:
 ## Languages
 
 Every package and symbol carries a canonical language key, and
-searches name one (`--lang cpp`, `--lang python`, …) — the full
-set is `cpp`, `go`, `java`, `js`, `python`, `rust`. Today,
-adapters exist for **Python and C++**; the other four keys are
-reserved for future adapters, so there is nothing to index in
-those languages yet. C++ parsing uses libclang semantics (the
-`index` extra) with tree-sitter for structure; Python uses
-tree-sitter with a stdlib `ast` fallback.
+searches name one (`--lang cpp`, `--lang python`, `--lang sv`, …) —
+the full set is `cpp`, `go`, `java`, `js`, `python`, `rust`, `sv`.
+Today, adapters exist for **Python, C++, and SystemVerilog**; the
+other four keys are reserved for future adapters, so there is
+nothing to index in those languages yet. C++ parsing uses libclang
+semantics (the `index` extra) with tree-sitter for structure;
+Python uses tree-sitter with a stdlib `ast` fallback; SystemVerilog
+uses a structural tree-sitter adapter (`.sv`, `.svh`, `.v`, `.vh`)
+covering modules, interfaces, packages, classes, tasks/functions,
+prototypes, DPI imports, and module instantiations.
 
 ## What a fetch returns
 

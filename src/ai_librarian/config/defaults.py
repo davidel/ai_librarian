@@ -159,7 +159,7 @@ DEFAULTS = {
         # Import-time env-overridable (see the constants block above).
         "max_results": env_value("WS_MAX_RESULTS", int, 5),
         "fetch_max_chars": env_value("WS_FETCH_MAX_CHARS", int, 24000),
-        "timeout_s": env_value("WS_TIMEOUT_S", float, 10.0),
+        "timeout_s": env_value("WS_TIMEOUT_S", float, 20.0),
         # Distinct used APIs of one unknown module; the per-root cap on
         # how many of them get websearched (heavy roots are top-N
         # websearched per-API instead of queued for a reindex).

@@ -179,7 +179,7 @@ websearch:
 
   max_results: 5
   fetch_max_chars: 24000
-  timeout_s: 10.0
+  timeout_s: 20.0
   max_unknown_apis: 8
 
 # Environment folder for missing dependencies: when indexing hits an

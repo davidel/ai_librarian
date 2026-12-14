@@ -133,7 +133,7 @@ class HttpTransport:
 class RequestsHttp(HttpTransport):
   """Production transport over `requests`, redirects disabled."""
 
-  def __init__(self, timeout_s=10.0):
+  def __init__(self, timeout_s=20.0):
     self._timeout_s = timeout_s
 
   def request(self, method, url, *, headers=None, params=None, json_body=None):

@@ -25,12 +25,27 @@ new-pipeline experiments run before anything graduates into unit tests.
   in-tree under `scripts/e2e2/` — real DBs, env clones, and reports
   are binaries/generated content and belong in scratch only.
 - `score_queries.py` — query-phase acceptance: fires the golden
-  natural-language queries (15 Python, 14 C++, 12 SystemVerilog)
-  through the CLI's own wiring and gates at 80% recall of the expected
-  symbol in top-5, matched by exact `qualified_name` equality.
-  `--lang` picks the fixture set and is passed through to
-  `cli search`: `python` (default, demo_repo), `cpp` (demo_repo_cpp)
-  or `sv` (tiny-gpu, https://github.com/adam-maj/tiny-gpu).
+  natural-language queries (15 Python, 14 C++, 12 SystemVerilog,
+  10 each for the external fixtures below) through the CLI's own
+  wiring and gates at 80% recall of the expected symbol in top-5,
+  matched by exact `qualified_name` equality. `--fixture` picks the
+  set explicitly (demo_repo, demo_repo_cpp, tiny-gpu, httpx, attrs,
+  fmt, json); the legacy `--lang` still maps python=demo_repo,
+  cpp=demo_repo_cpp, sv=tiny-gpu. The language is derived from the
+  fixture and passed through to `cli search`.
+- External fixtures (pinned clones in `.chatty/scratch/e2e3/repos/`
+  via `scripts/e2e3/fetch_fixtures.py`): **httpx** and **attrs**
+  (Python), **fmt** and **nlohmann-json** (C++). Python index roots
+  no longer need care — the adapter derives the import roots from
+  the tree (`src/`-layout gives `attr` from the repo root, so
+  `attr._make.attrs` matches `import attr` wherever you anchor).
+  C++ roots still matter — qualified names are minted relative to
+  the indexed root: fmt at `include/fmt`, nlohmann-json at
+  `include`. httpx additionally
+  needs its provider chain indexed first (h11, certifi, idna, anyio,
+  httpcore — see `scripts/e2e3/ground_truth/httpx.yaml`). These are
+  real repos (250–2200 symbols): indexing costs minutes and hundreds
+  to thousands of LLM calls, unlike the demo fixtures' seconds.
 - Run artifacts (index DB, query reports, env clones) live under
   `.chatty/scratch/e2e2/build/` — session scratch, never committed
   and never in-tree; there is deliberately no `build/` entry
@@ -95,6 +110,40 @@ root-relative). The rig lives in `scripts/e2e2/`.
     # 4) optional: eyeball individual symbols through the CLI
     python3 -m ai_librarian.cli --config-file scripts/e2e2/config.yaml \
         fetch-source "<symbol_id from search --json output>"
+
+## External fixtures (httpx, attrs, fmt, nlohmann-json)
+
+    # 0) fetch the pinned clones (SHA-verified, cached in scratch)
+    python3 scripts/e2e3/fetch_fixtures.py --only httpx
+    python3 scripts/e2e3/fetch_fixtures.py --only attrs
+    python3 scripts/e2e3/fetch_fixtures.py --only fmt
+    python3 scripts/e2e3/fetch_fixtures.py --only nlohmann-json
+    # httpx providers first (deps-first gate invariant):
+    for f in h11 certifi idna anyio httpcore; do
+      python3 scripts/e2e3/fetch_fixtures.py --only $f; done
+
+    # 1) index (roots per the Layout notes; all share the one store)
+    python3 -m ai_librarian.cli --config-file scripts/e2e2/config.yaml \
+        index .chatty/scratch/e2e3/repos/h11
+    # ... certifi, idna, anyio, httpcore likewise ...
+    python3 -m ai_librarian.cli --config-file scripts/e2e2/config.yaml \
+        index .chatty/scratch/e2e3/repos/httpx
+    python3 -m ai_librarian.cli --config-file scripts/e2e2/config.yaml \
+        index .chatty/scratch/e2e3/repos/attrs
+    python3 -m ai_librarian.cli --config-file scripts/e2e2/config.yaml \
+        index .chatty/scratch/e2e3/repos/fmt/include/fmt
+    python3 -m ai_librarian.cli --config-file scripts/e2e2/config.yaml \
+        index .chatty/scratch/e2e3/repos/nlohmann-json/include
+
+    # 2) score each fixture (>= 80% per set must recall in top-5)
+    python3 scripts/e2e2/score_queries.py --config scripts/e2e2/config.yaml \
+        --fixture httpx
+    python3 scripts/e2e2/score_queries.py --config scripts/e2e2/config.yaml \
+        --fixture attrs
+    python3 scripts/e2e2/score_queries.py --config scripts/e2e2/config.yaml \
+        --fixture fmt
+    python3 scripts/e2e2/score_queries.py --config scripts/e2e2/config.yaml \
+        --fixture json
 
 ## Environment-folder live validation
 
@@ -172,6 +221,14 @@ longer count. The Python `colors` query now expects
 Python** and **14/14 C++** at top-5 (C++ `ConsoleSink::on_error`
 landed at hit@3; all other hits hit@1). Older substring-matched
 baselines above are not directly comparable.
+
+External-fixture baselines (2026-12-14, same models, top-5):
+**httpx 10/10** (9× hit@1), **attrs 10/10** (8× hit@1),
+**fmt 10/10**, **nlohmann-json 10/10** (8× hit@1). Symbol counts at
+index time: httpx chain per ground truth (600+), attrs 250,
+fmt 2174, nlohmann-json 1327. C++ overloads indexed with `#N`
+suffixes and template spellings (e.g. `fmt::formatter<E, ...>`) are
+deliberately not golden targets — brittle across parser changes.
 
 Known misses and candidates for improvement are tracked in the
 embedding/pipeline discussion.

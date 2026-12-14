@@ -271,7 +271,7 @@ def test_websearch_defaults_are_keyless_and_usable():
   assert settings["searxng_url"] == ""
   assert settings["max_results"] == 5
   assert settings["fetch_max_chars"] == 24000
-  assert settings["timeout_s"] == 10.0
+  assert settings["timeout_s"] == 20.0
   assert settings["max_unknown_apis"] == 8
 
 
