@@ -79,7 +79,7 @@ def _extract_all():
   for rel, content in _corpus():
     rows.append(
         (rel,
-         CppAdapter(rescue_fn=_real_rescue(session)).extract_file(rel,
+         CppAdapter(FMT_WS, rescue_fn=_real_rescue(session)).extract_file(rel,
                                                                   content,
                                                                   package_root=FMT_WS)))
   return rows
