@@ -8,7 +8,8 @@ hits against an expected-symbol map. Read-only wrt the store.
 (the config must have indexed that fixture).
 
 Expected symbols are full qualified names (``pkglab.…`` for Python,
-``netlab::…`` for C++) matched by exact equality against the
+``netlab::…`` for C++, bare module names for SystemVerilog) matched by
+exact equality against the
 structured ``qualified_name`` of each hit — never as substrings of the
 serialized payload, so prose mentions in summaries cannot false-pass
 and separators are never normalised across languages.
@@ -72,6 +73,24 @@ QUERIES_CPP = [
     ("report whether the transport client is healthy", "netlab::HttpClient::healthy"),
 ]
 
+# tiny-gpu (https://github.com/adam-maj/tiny-gpu) — the SV golden set.
+# The config must have indexed that repo; expected symbols are the bare
+# module names (SV symbols carry no package prefix in qualified_name).
+QUERIES_SV = [
+    ("top level module wiring cores dispatch and memory controllers", "gpu"),
+    ("arithmetic logic unit ADD SUB MUL DIV operations", "alu"),
+    ("register file holding per-thread registers", "registers"),
+    ("program counter increments to next instruction", "pc"),
+    ("instruction fetch from program memory", "fetcher"),
+    ("instruction decoder selecting operation controls", "decoder"),
+    ("load store unit data memory access", "lsu"),
+    ("debug control register interface", "dcr"),
+    ("dispatch assigns blocks to cores resets idle cores", "dispatch"),
+    ("memory controller arbitrates read write requests", "controller"),
+    ("scheduler FSM sequencing core blocks IDLE FETCH DECODE", "scheduler"),
+    ("compute core FSM FETCH DECODE REQUEST EXECUTE", "core"),
+]
+
 DEFAULT_RPM_GATE = 0.8
 
 
@@ -126,12 +145,13 @@ def main():
                       help="optional path for the per-query result report")
   parser.add_argument("--timeout", type=int, default=600)
   parser.add_argument("--lang",
-                      choices=("python", "cpp"),
+                      choices=("python", "cpp", "sv"),
                       default="python",
-                      help="golden query set / fixture under test")
+                      help="golden query set / fixture under test "
+                      "(python=demo_repo, cpp=demo_repo_cpp, sv=tiny-gpu)")
   args = parser.parse_args()
 
-  queries = DEFAULT_QUERIES if args.lang == "python" else QUERIES_CPP
+  queries = {"python": DEFAULT_QUERIES, "cpp": QUERIES_CPP, "sv": QUERIES_SV}[args.lang]
   rows = []
   passed = 0
   for query, expected in queries:

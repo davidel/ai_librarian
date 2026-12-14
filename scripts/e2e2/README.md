@@ -25,13 +25,12 @@ new-pipeline experiments run before anything graduates into unit tests.
   in-tree under `scripts/e2e2/` — real DBs, env clones, and reports
   are binaries/generated content and belong in scratch only.
 - `score_queries.py` — query-phase acceptance: fires the golden
-  natural-language queries (15 Python, 14 C++) through the CLI's own
-  wiring and gates at 80% recall of the expected symbol in top-5,
-  matched by exact `qualified_name` equality. `--lang` picks the
-  fixture set and is passed through to `cli search`: `python`
-  (default, demo_repo) or `cpp` (demo_repo_cpp).
-- `inspect_store.py` — read-only SQLite peeks (packages, symbols,
-  deferred, kv records) for any index DB.
+  natural-language queries (15 Python, 14 C++, 12 SystemVerilog)
+  through the CLI's own wiring and gates at 80% recall of the expected
+  symbol in top-5, matched by exact `qualified_name` equality.
+  `--lang` picks the fixture set and is passed through to
+  `cli search`: `python` (default, demo_repo), `cpp` (demo_repo_cpp)
+  or `sv` (tiny-gpu, https://github.com/adam-maj/tiny-gpu).
 - Run artifacts (index DB, query reports, env clones) live under
   `.chatty/scratch/e2e2/build/` — session scratch, never committed
   and never in-tree; there is deliberately no `build/` entry
@@ -93,8 +92,9 @@ root-relative). The rig lives in `scripts/e2e2/`.
     python3 scripts/e2e2/score_queries.py --config scripts/e2e2/config.yaml \
         --json-out .chatty/scratch/e2e2/build/query_results.json
 
-    # 4) optional: eyeball the store (defaults to the scratch DB)
-    python3 scripts/e2e2/inspect_store.py
+    # 4) optional: eyeball individual symbols through the CLI
+    python3 -m ai_librarian.cli --config-file scripts/e2e2/config.yaml \
+        fetch-source "<symbol_id from search --json output>"
 
 ## Environment-folder live validation
 

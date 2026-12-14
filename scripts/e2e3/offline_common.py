@@ -1,8 +1,10 @@
 """Shared offline plumbing for the e2e3 parse+graph harness.
 
-Stub transport (public FakeLLM seam) + exporter that reads the index
-store with public APIs only (scan/get/raw sqlite reads mirror
-scripts/e2e2/inspect_store.py conventions).
+Stub transport (public FakeLLM seam) + exporter that snapshots the
+index store for ground-truth comparison. NOTE: the snapshot reads
+the SQLite backend directly (kv_symbol blobs, symbol_dependencies)
+rather than the public IndexStore API — a known, deliberate rig-only
+shortcut; product code must go through IndexStore.
 """
 
 import hashlib
