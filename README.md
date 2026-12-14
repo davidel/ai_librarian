@@ -182,33 +182,119 @@ uses a structural tree-sitter adapter (`.sv`, `.svh`, `.v`, `.vh`)
 covering modules, interfaces, packages, classes, tasks/functions,
 prototypes, DPI imports, and module instantiations.
 
-## What a fetch returns
+## What search and fetch return
 
+A worked example against `scripts/e2e2/demo_repo` (the `pkglab`
+fixture), captured from a real index. The same shapes come back
+from the CLI (`search --json`, `fetch-source --json`) and from
+the MCP tools (`search_library`, `fetch_symbol_source`). The
+tools return JSON on the wire; the payloads are rendered as
+YAML here, as the same data, because the source reads better
+that way.
+
+**1. Ask a natural-language question, get ranked candidates.**
+Search never returns source text — it returns identity plus the
+LLM-written summary, so an agent can pick what to read:
+
+```Shell
+ai-librarian search "standard deviation of latency samples" --lang python --json
+# MCP: search_library(query="standard deviation of latency samples",
+#                      language="python")
+```
+
+The full first hit (9 more follow, elided):
+
+```YAML
+- symbol_id: local:demo_repo|pkglab.stats.stddev
+  qualified_name: pkglab.stats.stddev
+  language: python
+  kind: function
+  signature: stddev(values, sample=True)
+  summary: 'Computes standard deviation of numeric values, using sample (n-1) divisor
+    by default or population (n) divisor; raises ValueError when fewer than two values
+    are given. Returns: Float square root of squared deviations divided by the chosen
+    divisor.'
+  package_id: local:demo_repo
+  package_name: demo_repo
+```
+
+Copy the top hit's `symbol_id` verbatim into step 2.
+
+**2. Fetch the chosen symbol to read the real implementation.**
 Beyond the source text, each fetch carries a `package` block
 (identity, origin, import roots, provisioning, CMake link
 targets, entry-point scripts) and an `interpretation` block (how
-to import or include the symbol). A trimmed real example:
+to import or include the symbol). The complete payload:
 
-```JSON
-{
-  "symbol_id": "local:pkg|parcel.core.parse_record",
-  "qualified_name": "parcel.core.parse_record",
-  "kind": "function",
-  "signature": "parse_record(data)",
-  "source_location": "index",
-  "interpretation": {
-    "kind": "import",
-    "snippet": "from parcel.core import parse_record",
-    "symbol_ref": "parcel.core.parse_record",
-    "origin": "manifest"
-  },
-  "internal_deps": []
-}
+```Shell
+ai-librarian fetch-source 'local:demo_repo|pkglab.stats.stddev' --json
+# MCP: fetch_symbol_source(symbol_id="local:demo_repo|pkglab.stats.stddev")
 ```
 
-With `--with-deps` (CLI) or `include_internal_deps` (MCP),
-cross-package internal dependencies are attached the same way,
-each with its own package block.
+```YAML
+symbol_id: local:demo_repo|pkglab.stats.stddev
+qualified_name: pkglab.stats.stddev
+kind: function
+signature: stddev(values, sample=True)
+summary: 'Computes standard deviation of numeric values, using sample (n-1) divisor
+  by default or population (n) divisor; raises ValueError when fewer than two values
+  are given. Returns: Float square root of squared deviations divided by the chosen
+  divisor.'
+package_id: local:demo_repo
+package_name: demo_repo
+coordinates:
+  relative_path: pkglab/stats.py
+  start_line: 13
+  end_line: 20
+decl_coordinates: null
+source_text: |
+  def stddev(values, sample=True):
+    """Standard deviation (sample by default, population otherwise)."""
+    if len(values) < 2:
+      raise ValueError("Stddev requires at least two values")
+    center = mean(values)
+    squared = sum((v - center)**2 for v in values)
+    divisor = len(values) - 1 if sample else len(values)
+    return math.sqrt(squared / divisor)
+source_location: index
+interpretation:
+  kind: unknown
+  snippet: null
+  symbol_ref: null
+  origin: unknown
+package:
+  package_id: local:demo_repo
+  name: demo_repo
+  version: c915196fe72ee8a10450f9d3d444a7ddf4e559de
+  language: python
+  origin_type: local
+  repo_url: null
+  repo_subpath: ''
+  import_roots:
+  - pkglab
+  provisioning:
+    method: custom
+    verification: stripped
+    derived_from: null
+    prerequisites:
+    - pip package 'demo_repo' is neither the project name None nor a declared dependency
+    - consult README.md at the package root for authoritative installation instructions
+  link: null
+  invocation: null
+```
+
+Here `source_text` is sliced from the bytes stored in the index
+(`source_location: "index"`), so it resolves even after the
+original tree is moved or deleted. `interpretation` is honestly
+`unknown` for this package shape (nothing could be derived);
+when it can be derived it carries the import/include snippet
+instead — see the origin vocabulary below.
+
+With `--with-deps` (CLI) or `include_internal_deps` (MCP), a
+fetch additionally carries an `internal_deps` list:
+cross-package internal dependencies attached the same way, each
+with its own package block. It is empty for the fetch above —
+`stddev` calls `mean`, but that is the same package.
 
 Fields like `provisioning.verification` and the various `origin`
 fields use a small vocabulary: `manifest` (cross-checked against
