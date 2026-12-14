@@ -78,6 +78,10 @@ from ai_librarian.logging_setup import FailureTally, setup_logging
 from ai_librarian.models import LANGUAGE_TAGS
 from ai_librarian.parsing.cpp.clang_session import ClangSession
 from ai_librarian.parsing.pool import ParseWorkerPool
+from ai_librarian.storage.base import (
+    UnsupportedCapabilityError,
+    parse_index_store_uri,
+)
 
 _LOG = logging.getLogger("ai_librarian.cli")
 
@@ -278,12 +282,13 @@ def _cmake_stub_prefix(config):
   store URI is not a sqlite path (the stub lever then stays off).
   """
   uri = getattr(config, "index_store_uri", "") or ""
-  for scheme in ("sqlite://", "sqlite:", "sqlite:/"):
-    if uri.startswith(scheme):
-      path = os.path.expanduser(uri[len(scheme):])
-      break
-  else:
+  try:
+    scheme, path = parse_index_store_uri(uri)
+  except UnsupportedCapabilityError:
     return ""
+  if scheme != "sqlite" or not path:
+    return ""
+  path = os.path.expanduser(path)
   # Absolute: the configure subprocess runs with cwd=<workspace>, so a
   # relative prefix would silently miss (probe-caught live).
   return os.path.abspath(os.path.join(os.path.dirname(path), "cmake-stub-prefix"))

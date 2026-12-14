@@ -74,6 +74,7 @@ from ai_librarian.storage.base import (
     EmbeddingDimensionError,
     IndexStore,
     UnsupportedCapabilityError,
+    parse_index_store_uri,
 )
 
 __all__ = ["SQLiteIndexStore"]
@@ -211,9 +212,18 @@ class SQLiteIndexStore(IndexStore):
     a brand-new store), so store-only opens (tests, tooling) never
     poison a store with placeholder values.
     """
-    if uri.startswith("sqlite:"):
-      uri = uri[len("sqlite:"):]
-    path = uri[2:] if uri.startswith("//") else uri
+    # A bare path may itself contain a colon (`:memory:`, `a:b.db`);
+    # only a genuine `sqlite:` scheme is stripped, everything else is
+    # a literal path (with the legacy leading `//` strip).
+    scheme, parsed = None, None
+    try:
+      scheme, parsed = parse_index_store_uri(uri)
+    except UnsupportedCapabilityError:
+      pass
+    if scheme == "sqlite":
+      path = parsed
+    else:
+      path = uri[2:] if uri.startswith("//") else uri
     self.path = _expand_user_path(path)
     if not self.path:
       raise UnsupportedCapabilityError(

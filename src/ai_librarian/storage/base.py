@@ -19,6 +19,7 @@ __all__ = [
     "IndexStore",
     "UnsupportedCapabilityError",
     "open_index_store",
+    "parse_index_store_uri",
 ]
 
 CAP_TEXT_SEARCH = "text_search"
@@ -170,6 +171,25 @@ def _require_capability(store, name):
         f"The backend {type(store).__name__} does not support {name}")
 
 
+def parse_index_store_uri(uri):
+  """Split an `index_store_uri` into `(scheme, path)`.
+
+  One leading `//` is stripped from the path, so `sqlite:<path>`,
+  `sqlite://<path>` and `sqlite:///<path>` all yield the same path.
+  Raises `UnsupportedCapabilityError` when `uri` has no `<scheme>:`
+  prefix. The scheme is not validated and `~` is not expanded here —
+  dispatch (`open_index_store`) and the consumers own those, as
+  before.
+  """
+  scheme, sep, path = uri.partition(":")
+  if not sep:
+    raise UnsupportedCapabilityError(
+        f"The index_store_uri {uri!r} lacks a scheme (expected `sqlite:...`)")
+  if path.startswith("//"):
+    path = path[2:]
+  return scheme, path
+
+
 def open_index_store(uri, **kwargs):
   """Open a store from `index_store_uri`.
 
@@ -177,13 +197,10 @@ def open_index_store(uri, **kwargs):
   home directory). Unknown schemes raise `UnsupportedCapabilityError`
   with a loud diagnostic naming the scheme.
   """
-  scheme, sep, rest = uri.partition(":")
-  if not sep:
-    raise UnsupportedCapabilityError(
-        f"The index_store_uri {uri!r} lacks a scheme (expected `sqlite:...`)")
+  scheme, _ = parse_index_store_uri(uri)
   if scheme == "sqlite":
     from ai_librarian.storage.sqlite_store import SQLiteIndexStore
-    return SQLiteIndexStore(uri=rest, **kwargs)
+    return SQLiteIndexStore(uri=uri, **kwargs)
   raise UnsupportedCapabilityError(
       f"Unknown index_store_uri scheme {scheme!r} (supported: 'sqlite')")
 
