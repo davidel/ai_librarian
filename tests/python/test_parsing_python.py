@@ -336,3 +336,57 @@ def expensive(x):
 """)
   by_name = {s.qualified_name: s for s in result.symbols}
   assert by_name["pkg.mod.expensive"].leading_comments == "Cached computation."
+
+
+def test_src_layout_names_drop_the_container_directory():
+  adapter = PythonAdapter(import_roots=("pkg",))
+  result = adapter.extract_file("src/pkg/mod.py", "def f():\n  return 1\n")
+  names = {s.qualified_name for s in result.symbols}
+  assert names == {"pkg.mod.f"}
+
+
+def test_src_layout_package_init_names_the_root_itself():
+  adapter = PythonAdapter(import_roots=("pkg",))
+  result = adapter.extract_file("src/pkg/__init__.py", "def f():\n  return 1\n")
+  names = {s.qualified_name for s in result.symbols}
+  assert names == {"pkg.f"}
+
+
+def test_no_roots_keeps_verbatim_path_naming():
+  result = PythonAdapter().extract_file("src/pkg/mod.py", "def f():\n  return 1\n")
+  names = {s.qualified_name for s in result.symbols}
+  assert names == {"src.pkg.mod.f"}
+
+
+def test_flat_layout_names_unchanged_by_roots():
+  adapter = PythonAdapter(import_roots=("pkg",))
+  result = adapter.extract_file("pkg/mod.py", "def f():\n  return 1\n")
+  names = {s.qualified_name for s in result.symbols}
+  assert names == {"pkg.mod.f"}
+
+
+def test_segment_prefix_is_not_a_root_match():
+  adapter = PythonAdapter(import_roots=("pkg",))
+  result = adapter.extract_file("src/pkgx/mod.py", "def f():\n  return 1\n")
+  names = {s.qualified_name for s in result.symbols}
+  assert names == {"src.pkgx.mod.f"}
+
+
+def test_local_module_names_are_phrased_against_roots():
+  adapter = PythonAdapter(import_roots=("pkg",))
+  names = adapter.local_module_names("src/pkg/sub/mod.py", "pkg")
+  assert names == {"pkg", "pkg.sub", "pkg.sub.mod"}
+  assert "src" not in names
+  assert "src.pkg" not in names
+
+
+def test_derive_import_roots_ladder():
+  derive = PythonAdapter.derive_import_roots
+  assert derive([], ()) == ((), "unknown")
+  assert derive(["pkg/mod.py"], ()) == (("pkg",), "derived")
+  assert derive(["src/pkg/mod.py"], ()) == (("pkg",), "derived")
+  assert derive(["mod.py"], ()) == (("mod",), "derived")
+  assert derive(["tests/test_x.py"], ()) == ((), "unknown")
+  assert derive(["pkg/mod.py"], ("pkg",)) == (("pkg",), "manifest")
+  assert derive(["src/pkg/mod.py"], ("src/pkg",)) == (("pkg",), "manifest")
+  assert derive(["other/mod.py"], ("pkg",)) == (("other",), "derived")

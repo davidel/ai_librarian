@@ -36,11 +36,20 @@ class GateStage:
     attributed_calls, websearch_lanes.
   """
 
-  def __init__(self, store, package, source_lookup_paths=(), websearch_config=None):
+  def __init__(self,
+               store,
+               package,
+               source_lookup_paths=(),
+               websearch_config=None,
+               adapters=None):
     self._store = store
     self._package = package
     self._source_lookup_paths = list(source_lookup_paths or ())
     self._websearch_config = websearch_config
+    #: Per-package adapter instances ({language: adapter}) carrying
+    #: the package's import roots; the gate's local view is phrased
+    #: through them so verdicts match the parse's minted names.
+    self._adapters = dict(adapters or {})
 
   def run(self, state, parse_results):
     """Run the import gate stage.
@@ -66,7 +75,10 @@ class GateStage:
     gate = ImportGate(
         indexed_names,
         system_include_dirs=state.parse.system_include_dirs,
-        local_modules=ImportGate.local_view(parse_results, package),
+        local_modules=ImportGate.local_view(parse_results,
+                                            package,
+                                            adapters=self._adapters),
+        adapters=self._adapters,
     )
     externals = []
     unresolvables = []

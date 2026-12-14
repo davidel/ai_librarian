@@ -186,11 +186,18 @@ class IndexPipeline:
         parse_idle_timeout_s=parse_idle_timeout_s,
         env_include_dirs=env_include_dirs,
         env_cmake_env=env_cmake_env)
+    # Per-package adapter instances (one per language, carrying this
+    # package's import roots) are built by the parse stage and
+    # shared with the gate and graph stages, so every naming
+    # decision for this package — parse, local view, call
+    # resolution — is phrased against the same roots.
+    package_adapters = self._parse_stage.adapters()
     self._gate_stage = GateStage(store,
                                  package,
                                  source_lookup_paths=source_lookup_paths,
-                                 websearch_config=websearch_config)
-    self._graph_stage = GraphStage(package)
+                                 websearch_config=websearch_config,
+                                 adapters=package_adapters)
+    self._graph_stage = GraphStage(package, adapters=package_adapters)
     self._gc_stage = GCStage(store, package, self._deferred)
     self._bookkeeping_stage = BookkeepingStage(store, package, self._deferred)
     self._websearch_stage = WebSearchStage(package,

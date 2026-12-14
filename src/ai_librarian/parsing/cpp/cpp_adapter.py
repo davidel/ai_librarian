@@ -233,8 +233,7 @@ class CppAdapter(_CppScanMixin, _CppWalkMixin, LanguageAdapter):
       candidates.append(segments[1])
     return tuple(candidates)
 
-  @staticmethod
-  def local_module_names(rel_path, package_root):
+  def local_module_names(self, rel_path, package_root):
     """Case-1 anchors: every include-root-relative chain one file lives at.
 
     An include whose target exists in the package's own tree is LOCAL

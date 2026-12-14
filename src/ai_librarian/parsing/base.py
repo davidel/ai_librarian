@@ -77,10 +77,17 @@ class LanguageAdapter:
   """Base class for per-language symbol extractors.
 
   Subclasses implement `extract_file`; they must also set `LANGUAGE_NAME`
-  and `EXTENSIONS` (used by `get_adapter` dispatch). Instances carry one
-  optional backend dependency (``clang_session``) that only the C++
-  rescue cascade consumes; structural adapters ignore it. Callers
-  construct adapters with the session explicitly — no module lookups.
+  and `EXTENSIONS` (used by `get_adapter` dispatch). Instances carry
+  per-package context — the package's derived import roots and one
+  optional backend dependency (``rescue_fn``) that only the C++ rescue
+  cascade consumes; structural adapters ignore it. An instance is
+  bound to exactly one package: the pipeline builds one instance per
+  language per package and reuses it for that package's parse and for
+  the downstream naming hooks (call graph, import gate). Instances
+  hold no per-file state and are cheap to duplicate, so parallel
+  workers may each construct their own copy with the same roots.
+  Callers construct adapters with the session explicitly — no module
+  lookups.
 
   Attributes:
     LANGUAGE_NAME: Lowercase language tag, e.g. ``python``, ``cpp``.
@@ -124,13 +131,24 @@ class LanguageAdapter:
   SESSION_BACKEND = None
   DECLARED_FILE_ATTRIBUTION = False
 
-  def __init__(self, rescue_fn=None):
+  def __init__(self, rescue_fn=None, import_roots=()):
     #: Optional semantic-rescue hook: ``(file_path, content,
     #: package_root) -> ParseResult | None``. Only backends with a
     #: suspect-result cascade use it; ``None`` degrades silently to
     #: the structural result. Injected by the pipeline so no adapter
     #: ever links libclang itself (the parsing isolation rule).
     self.rescue_fn = rescue_fn
+    #: The owning package's importable roots, as derived by
+    #: :meth:`derive_import_roots` at load time and persisted on the
+    #: package record. Naming hooks (``module_prefix``,
+    #: ``local_module_names``) are phrased against these roots: a
+    #: ``src/``-layout package named ``pkg`` mints ``pkg.…`` from
+    #: ``src/pkg/…`` paths. Languages without a root concept ignore
+    #: the value. Immutable for the instance's lifetime. Named
+    #: ``package_roots``, not ``import_roots``: the latter is the
+    #: :meth:`import_roots` grammar hook (roots of ONE raw import),
+    #: and an instance attribute would shadow it.
+    self.package_roots = tuple(import_roots or ())
 
   def extract_file(self, file_path, content, package_root=None):
     """Extract symbols + module imports from one file.
@@ -153,8 +171,7 @@ class LanguageAdapter:
     """
     raise NotImplementedError
 
-  @staticmethod
-  def module_prefix(file_path):
+  def module_prefix(self, file_path):
     """Dotted module prefix for one file's qualified names, or ``""``.
 
     Python names symbols ``mod.fn``/``mod.Class.method``; C++ names
@@ -163,6 +180,12 @@ class LanguageAdapter:
     the adapters' symbol naming share this one convention, so a
     language whose qualified names carry no module component returns
     the empty string and the graph falls back to namespace scope.
+
+    Instance method (not static): prefix minting is phrased against
+    the owning package's ``import_roots`` — ``src/pkg/mod.py`` in a
+    package rooted at ``pkg`` prefixes ``pkg.mod``, never
+    ``src.pkg.mod``. Callers that hold no instance (unit contexts)
+    construct ``AdapterClass()`` for the rootless convention.
     """
     del file_path
     return ""
@@ -215,9 +238,14 @@ class LanguageAdapter:
     """
     return root.lower().replace("-", "_")
 
-  @staticmethod
-  def local_module_names(rel_path, package_root):
+  def local_module_names(self, rel_path, package_root):
     """Importable names one *inside* file contributes to a package.
+
+    Instance method (not static): the names a file creates are
+    phrased against the owning package's ``import_roots``, so
+    ``src/pkg/mod.py`` contributes ``pkg``/``pkg.mod``, never
+    ``src.…``. Callers that hold no instance (unit contexts)
+    construct ``AdapterClass()`` for the rootless convention.
 
     Args:
       rel_path: File path relative to the workspace root, POSIX
@@ -232,6 +260,39 @@ class LanguageAdapter:
     """
     del package_root
     return (rel_path,)
+
+  @classmethod
+  def derive_import_roots(cls, rel_paths, manifest_hints):
+    """Derive a package's importable roots from its tree and manifests.
+
+    This is the detection half of the naming contract: the loader
+    walks the tree (gitignore-aware) and reads the manifests, then
+    delegates the language-specific ladder — declared roots first,
+    then layout conventions, then tree anchors — to the adapter,
+    which owns the language's import semantics. The derived roots
+    are stored on the package record and handed to every adapter
+    instance built for the package, so detection and naming cannot
+    drift apart.
+
+    Pure function of its arguments: no filesystem access (the
+    loader has already enumerated ``rel_paths``).
+
+    Args:
+      rel_paths: Package-root-relative POSIX paths of the files the
+        loader attributed to this language.
+      manifest_hints: Manifest-declared root spellings (``"<root>"``
+        at the tree root or ``"<prefix>/<root>"`` under a
+        ``package-dir`` prefix), as read from the manifests.
+
+    Returns:
+      tuple[tuple[str, ...], str]: ``(roots, origin)`` where
+      ``origin`` is ``"manifest"``, ``"derived"``, or ``"unknown"``
+      — the provenance recorded on the package. Languages without
+      an import-root concept inherit the empty ``"unknown"``
+      result.
+    """
+    del rel_paths, manifest_hints
+    return (), "unknown"
 
   @staticmethod
   def resolve_file_relative(raw_import, including_rel):

@@ -75,7 +75,8 @@ def _package(package_id="local:pkg",
              name="pkg",
              language="python",
              languages=None,
-             version="v1"):
+             version="v1",
+             import_roots=()):
   return PackageRecord(
       package_id=package_id,
       name=name,
@@ -84,6 +85,7 @@ def _package(package_id="local:pkg",
       languages=languages,
       origin_type="local",
       root_folder_name=name,
+      import_roots=import_roots,
   )
 
 
@@ -596,6 +598,36 @@ def test_static_call_edges_persisted(store, tmp_path):
   _queue_summaries(transport, 12)
   IndexPipeline(store, gateway, _package(), workspace).run()
   # caller -> helper is a static edge (same-package sibling binding).
+  deps = store.get("symbol", "local:pkg|pkg.mod_b.caller")
+  assert deps is not None
+
+
+def test_src_layout_mints_rooted_names_and_resolves_sibling_import(store, tmp_path):
+  root = os.path.join(str(tmp_path), "srcpkg")
+  _write(root, "src/pkg/mod_a.py", """
+def helper(x):
+    return x + 1
+""")
+  _write(root, "src/pkg/mod_b.py", """
+import pkg.mod_a
+
+def caller(x):
+    return pkg.mod_a.helper(x)
+""")
+  transport = FakeLLM(model="m1")
+  _queue_summaries(transport, 8)
+  gateway = _gateway(transport)
+  package = _package(import_roots=("pkg",))
+  workspace = os.path.join(str(tmp_path), "srcpkg")
+  stats = IndexPipeline(store, gateway, package, workspace).run()
+  assert stats["symbols"] == 2  # helper + caller
+  stored = store.get("symbol", "local:pkg|pkg.mod_a.helper")
+  assert stored is not None, "symbols must be minted under the import root"
+  assert store.get("symbol", "local:pkg|src.pkg.mod_a.helper") is None
+  assert stored["coordinates"]["relative_path"] == "src/pkg/mod_a.py"
+  # The sibling `import pkg.mod_a` resolved INTERNAL (no external
+  # verdict, no missing-dependencies failure) and the call edge
+  # landed on the rooted name.
   deps = store.get("symbol", "local:pkg|pkg.mod_b.caller")
   assert deps is not None
 

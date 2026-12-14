@@ -79,7 +79,11 @@ class ImportGate:
   docstring explains why) and returned in the run stats.
   """
 
-  def __init__(self, indexed_names, system_include_dirs=None, local_modules=None):
+  def __init__(self,
+               indexed_names,
+               system_include_dirs=None,
+               local_modules=None,
+               adapters=None):
     self._index = {normalized_name(name): name for name in indexed_names}
     #: Case-2 directories of the three-case include rule: bracket
     #: includes whose target exists under one of these are SYSTEM
@@ -92,21 +96,34 @@ class ImportGate:
     #: Run-scoped, so it arrives at construction with the other run
     #: inputs instead of being threaded through every classify() call.
     self._local_modules = local_modules or frozenset()
+    #: Per-package adapter instances ({language: adapter}) carrying
+    #: this package's import roots, supplied by the pipeline so the
+    #: gate's local view is phrased in the same names the parse
+    #: minted (``src/pkg/mod.py`` → ``pkg.mod``). ``None`` degrades
+    #: to rootless class-level naming.
+    self._adapters = dict(adapters or {})
     self._adapter_for = {}
     self.mapping = {}
 
   def _adapter(self, language):
-    """Resolve (and cache) the adapter owning one language tag."""
+    """Resolve (and cache) the adapter owning one language tag.
+
+    Prefers the per-package instance (carrying this package's
+    import roots); falls back to the registered class, whose
+    static hooks serve languages without a roots concept.
+    """
     adapter = self._adapter_for.get(language)
     if adapter is None:
-      adapter = adapter_for_language(language)
+      adapter = self._adapters.get(language)
+      if adapter is None:
+        adapter = adapter_for_language(language)
       if adapter is None:
         raise ValueError(f"No adapter registered for language {language!r}")
       self._adapter_for[language] = adapter
     return adapter
 
   @staticmethod
-  def local_view(parse_results, package):
+  def local_view(parse_results, package, adapters=None):
     """Names importable from inside the package being indexed.
 
     Sibling files at the package root (``import mod_a``) and nested
@@ -116,11 +133,13 @@ class ImportGate:
     flat root layouts (``mod.py`` with ``import mod``) resolve.
     """
     modules = set()
+    instances = adapters or {}
     for rel in parse_results:
       adapter_cls = get_adapter(rel)
       if adapter_cls is None:
         continue  # non-source extensions never contribute anchors
-      modules.update(adapter_cls.local_module_names(rel, package.name))
+      adapter = instances.get(adapter_cls.LANGUAGE_NAME) or adapter_cls()
+      modules.update(adapter.local_module_names(rel, package.name))
     # The package's own root name is importable from within it (a
     # sibling module may import ``<name>.other_module`` from a *flat*
     # layout where the workspace root IS the package), in both its

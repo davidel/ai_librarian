@@ -65,7 +65,14 @@ class SymbolGraph:
       and used as the deterministic root order for traversal.
   """
 
-  def __init__(self):
+  def __init__(self, adapters=None):
+    #: Per-package adapter instances ({language: adapter}) naming
+    #: this package's symbols; ``None`` (bare-graph contexts) falls
+    #: back to rootless class-level naming, the pre-root-aware
+    #: convention. Naming and resolution must consume the SAME
+    #: instances, or module-scope call candidates drift from the
+    #: qualified names the adapters minted.
+    self._adapters = dict(adapters or {})
     self.symbols = {}
     # qualified_name -> [symbols] lookup built by add_symbols; see
     # _by_name.
@@ -268,9 +275,12 @@ class SymbolGraph:
     the empty string, which this method surfaces as None: the plain-call
     candidate list then simply skips the module-scope candidate.
     """
-    adapter = get_adapter(symbol.relative_path)
-    if adapter is None:
+    adapter_cls = get_adapter(symbol.relative_path)
+    if adapter_cls is None:
       return None
+    adapter = self._adapters.get(adapter_cls.LANGUAGE_NAME)
+    if adapter is None:
+      adapter = adapter_cls()
     module = adapter.module_prefix(symbol.relative_path)
     return module or None
 

@@ -46,6 +46,7 @@ the class→method containment edges.
 """
 
 import ast
+import keyword
 import sys
 
 from ai_librarian.models import (
@@ -65,6 +66,70 @@ from ai_librarian.parsing.base import (
 from ai_librarian.parsing.comments import normalize_python_comment, preceding_block
 
 __all__ = ["PythonAdapter"]
+
+#: Top-level directory names that never contribute import roots: they
+#: hold tests, docs, or runnable scripts rather than importable code.
+#: Matched by name at the import-root level only. Part of the
+#: derivation ladder in :meth:`PythonAdapter.derive_import_roots`.
+_NON_IMPORT_ROOT_DIRS = frozenset([
+    "tests",
+    "test",
+    "examples",
+    "example",
+    "scripts",
+    "script",
+    "docs",
+    "doc",
+    "tools",
+    "tool",
+    "benchmarks",
+    "bench",
+])
+
+
+def _is_valid_import_root(name):
+  """Whether ``name`` can be the first segment of an import."""
+  return bool(name) and name.isidentifier() and not keyword.iskeyword(name)
+
+
+def _src_layout_roots(candidates):
+  """Roots from the ``src/`` layout: strip ``src/``, then anchor.
+
+  ``src`` is a container directory for importable code, never
+  itself importable, so the ladder simply re-anchors the stripped
+  paths — ``src/pkg/__init__.py`` anchors ``pkg`` exactly as a
+  flat ``pkg/__init__.py`` would.
+  """
+  stripped = [path[len("src/"):] for path in candidates if path.startswith("src/")]
+  if not stripped:
+    return ()
+  return _anchor_roots(stripped)
+
+
+def _anchor_roots(candidates):
+  """Top-level importable segments of the given relative paths.
+
+  A bare ``<name>.py`` at the root is itself importable; any file
+  under a top-level directory contributes that directory's name
+  when it is a valid import root (namespace packages without an
+  ``__init__.py`` anchor the same way). Non-import directories
+  (tests, docs, …) never contribute.
+  """
+  roots = set()
+  for path in candidates:
+    top = path.split("/", 1)[0]
+    if top in _NON_IMPORT_ROOT_DIRS:
+      continue
+    if "/" not in path:
+      # A bare `<name>.py` at the import root is itself importable;
+      # `<name>.py` elsewhere in the tree is a script, not a root.
+      candidate = path[:-3] if path.endswith(".py") else path
+      if _is_valid_import_root(candidate):
+        roots.add(candidate)
+      continue
+    if _is_valid_import_root(top):
+      roots.add(top)
+  return tuple(sorted(roots))
 
 
 class _ModuleHeaderData:
@@ -127,27 +192,27 @@ class PythonAdapter(LanguageAdapter):
     del raw_import, system_dirs
     return bool(roots) and roots[0] in PythonAdapter.BUILTIN_ROOTS
 
-  @staticmethod
-  def local_module_names(rel_path, package_root):
+  def local_module_names(self, rel_path, package_root):
     """Dotted module paths one workspace-relative ``.py`` file creates.
 
     ``a/b/c.py`` is importable as ``a.b.c`` (plus every enclosing
     package prefix), and ``a/b/__init__.py`` collapses to ``a.b`` —
     the package-marker convention that distinguishes Python module
-    paths from filesystem paths.
+    paths from filesystem paths. Paths are phrased against the
+    instance's ``import_roots``: in a ``src``-layout package rooted
+    at ``pkg``, ``src/pkg/mod.py`` contributes ``pkg``/``pkg.mod``,
+    never ``src.…`` — import statements resolve to the root, not
+    to the directory that happens to contain it.
 
     Args mirror :meth:`LanguageAdapter.local_module_names`; ``rel_path``
     is always ``.py``-suffixed here because anchors are contributed
     per routed adapter.
     """
     del package_root
-    parts = rel_path[:-3].split("/")
-    if parts[-1] == "__init__":
-      parts = parts[:-1]
-    return {"/".join(parts[:depth]) for depth in range(1, len(parts) + 1)}
+    parts = self._import_parts(rel_path)
+    return {".".join(parts[:depth]) for depth in range(1, len(parts) + 1)}
 
-  @staticmethod
-  def module_prefix(file_path):
+  def module_prefix(self, file_path):
     """Dotted module path from a package-root-relative ``.py`` path.
 
     ``pkg/mod.py`` → ``pkg.mod``; ``pkg/__init__.py`` → ``pkg``. Python
@@ -155,12 +220,86 @@ class PythonAdapter(LanguageAdapter):
     makes intra-package symbol ids unique across files
     both define ``helper``) and gives Phase 3's import gate the exact
     dotted names import statements resolve to.
+
+    Phrased against the instance's ``import_roots`` (see
+    :meth:`local_module_names`): path segments before the declared
+    root (the conventional ``src/`` layout directory above all) are
+    dropped. With no roots declared the path is taken verbatim —
+    the pre-root-awareness convention, kept for rootless contexts.
     """
-    base = file_path[:-3] if file_path.endswith(".py") else file_path
-    parts = [p for p in base.split("/") if p]
+    return ".".join(self._import_parts(file_path))
+
+  @classmethod
+  def derive_import_roots(cls, rel_paths, manifest_hints):
+    """Python root ladder: manifest declarations, then layout, then tree.
+
+    Precedence (unchanged from when this lived in the source loader):
+    manifest-declared hints that survive the tree check; then the
+    ``src/`` layout convention (any ``src/<root>/…`` path contributes
+    ``<root>``); then tree anchors (top-level packages and bare
+    modules, minus the non-import directories below). ``rel_paths``
+    are the loader's package-root-relative ``.py`` paths in POSIX
+    form; hints are the manifest spellings (``"<root>"`` or
+    ``"<prefix>/<root>"``).
+    """
+    candidates = list(rel_paths or ())
+    if not candidates:
+      return (), "unknown"
+    hints = []
+    for hint in manifest_hints or ():
+      parts = hint.rstrip("/").split("/")
+      if len(parts) == 2 and parts[0]:
+        hints.append((parts[1], parts[0] + "/"))
+      elif len(parts) == 1 and parts[0]:
+        hints.append((parts[0], ""))
+    if hints:
+      surviving = []
+      for name, prefix in hints:
+        if not _is_valid_import_root(name):
+          continue
+        if any(
+            path.startswith(prefix + name + "/") or path == prefix + name + ".py"
+            for path in candidates):
+          surviving.append(name)
+      if surviving:
+        return tuple(sorted(set(surviving))), "manifest"
+    src_roots = _src_layout_roots(candidates)
+    if src_roots:
+      return src_roots, "derived"
+    anchors = _anchor_roots(candidates)
+    if anchors:
+      return anchors, "derived"
+    return (), "unknown"
+
+  def _import_parts(self, rel_path):
+    """Path segments of ``rel_path`` from its best-matching root on.
+
+    Segment-wise matching (``pkg`` does not match ``pkgx/mod.py``).
+    The best match is the longest declared root occurring in the
+    path, at the shallowest position; segments above it are
+    dropped — that is the whole point: ``src/pkg/mod.py`` under
+    root ``pkg`` is the module ``pkg.mod``, however the tree above
+    ``pkg/`` is laid out. With no roots declared (or no root
+    occurring in the path) the path's own segments are returned
+    unchanged; ``__init__`` collapses last, after stripping.
+    """
+    stripped = rel_path[:-3] if rel_path.endswith(".py") else rel_path
+    parts = [part for part in stripped.split("/") if part]
+    best_start = None
+    best_len = 0
+    for root in self.package_roots:
+      root_parts = root.split(".")
+      for start in range(0, len(parts) - len(root_parts) + 1):
+        if parts[start:start + len(root_parts)] == root_parts:
+          if len(root_parts) > best_len:
+            best_start = start
+            best_len = len(root_parts)
+          break
+    if best_start is not None:
+      parts = parts[best_start:]
     if parts and parts[-1] == "__init__":
       parts = parts[:-1]
-    return ".".join(parts)
+    return parts
 
   @staticmethod
   def interpretation(record, package):

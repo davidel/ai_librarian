@@ -370,7 +370,7 @@ def test_local_module_names_register_include_root_relative_chains():
   # The include root is the include-form evidence: files below an
   # ``include/`` segment are included as everything below that
   # segment, so those chains must be registered as case-1 anchors.
-  anchors = CppAdapter.local_module_names("fubar/include/foo/baz/bar.h", "fubar")
+  anchors = CppAdapter().local_module_names("fubar/include/foo/baz/bar.h", "fubar")
   assert "foo/baz/bar.h" in anchors
   assert "foo/baz" in anchors
   assert "foo" in anchors
@@ -381,7 +381,7 @@ def test_local_module_names_register_include_root_relative_chains():
 
 def test_local_module_names_flat_layout_unchanged():
   # Workspace root IS the include root (fmt, pybind11 fixtures).
-  anchors = CppAdapter.local_module_names("detail/common.h", "pybind11")
+  anchors = CppAdapter().local_module_names("detail/common.h", "pybind11")
   assert anchors == {"detail", "detail/common.h"}
 
 

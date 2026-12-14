@@ -14,6 +14,7 @@ from ai_librarian.indexer.errors import IndexingError
 from ai_librarian.indexer.source_loader import STORED_MANIFEST_PATHS
 from ai_librarian.indexer.sources import file_stamp, walk_source_files
 from ai_librarian.models import ModuleImports
+from ai_librarian.parsing.adapters import ensure_adapters_registered
 from ai_librarian.parsing.base import ParseResult, adapter_for_language, get_adapter
 from ai_librarian.parsing.cpp.compile_db import (
     DEFAULT_GENERATE_TIMEOUT_S,
@@ -82,6 +83,40 @@ class ParseStage:
     self._flag_groups = None
     self._flag_source = None
     self._compile_db_fallbacks = []
+    #: Per-package adapter instances ({language: adapter}), built
+    #: once by :meth:`adapters` and reused for every file of this
+    #: package and by the downstream naming stages. Each instance
+    #: carries this package's derived ``import_roots`` so symbol
+    #: naming is phrased against the package's importable roots —
+    #: a ``src/``-layout package named ``pkg`` mints ``pkg.…``
+    #: names, never ``src.pkg.…``.
+    self._adapters = None
+
+  def adapters(self):
+    """The per-package adapter instances: ``{language: adapter}``.
+
+    One instance per language the package participates in, each
+    constructed with the package's ``import_roots`` (only the C++
+    instance additionally receives the rescue hook). Memoized:
+    instances hold no per-file state, so one map serves the whole
+    run; parallel workers that need their own copies construct
+    fresh instances with the same roots.
+    """
+    if self._adapters is None:
+      ensure_adapters_registered()
+      roots = tuple(getattr(self._package, "import_roots", ()) or ())
+      built = {}
+      for language in self._package.languages or ():
+        adapter_cls = adapter_for_language(language)
+        if adapter_cls is None:
+          continue
+        if adapter_cls.REQUIRES_SESSION_PARSE:
+          built[language] = adapter_cls(rescue_fn=self._rescue_parse,
+                                        import_roots=roots)
+        else:
+          built[language] = adapter_cls(import_roots=roots)
+      self._adapters = built
+    return self._adapters
 
   def _probed_system_include_dirs(self):
     """Case-2 system dirs: toolchain probe ∪ environment headers.
@@ -368,7 +403,11 @@ class ParseStage:
                                module_header=None,
                                backend="clang-session")
         else:
-          adapter = adapter_cls(rescue_fn=self._rescue_parse)
+          adapter = self.adapters().get(adapter_cls.LANGUAGE_NAME)
+          if adapter is None:
+            adapter = adapter_cls(rescue_fn=self._rescue_parse,
+                                  import_roots=tuple(
+                                      getattr(self._package, "import_roots", ()) or ()))
           result = adapter.extract_file(rel, source_text, package_root=self._workspace)
       except Exception as error:  # parse failure never kills the run
         parse_exceptions[rel] = str(error)

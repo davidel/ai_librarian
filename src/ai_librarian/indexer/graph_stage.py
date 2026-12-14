@@ -20,14 +20,19 @@ class GraphStage:
   its statically-resolvable CallEdges into a SymbolGraph.
   """
 
-  def __init__(self, package):
+  def __init__(self, package, adapters=None):
     """Bind the stage to the package being indexed.
 
     Args:
       package: PackageRecord of the package under index; its
         package_id fills the adapter-prefilled empty symbol prefix.
+      adapters: Per-package adapter instances ({language:
+        adapter}) carrying the package's import roots; module-scope
+        call candidates are phrased through them so resolution
+        matches the parse's minted qualified names.
     """
     self._package = package
+    self._adapters = dict(adapters or {})
 
   def run(self, parse_results):
     """Run the graph stage.
@@ -47,6 +52,6 @@ class GraphStage:
     symbols = disambiguate_overloads(symbols)
     package_id = self._package.package_id
     symbols = [s.with_package_id(package_id) for s in symbols]
-    graph = SymbolGraph()
+    graph = SymbolGraph(adapters=self._adapters)
     graph.add_symbols(symbols)
     return graph

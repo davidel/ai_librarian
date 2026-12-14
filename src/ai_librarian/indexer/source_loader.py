@@ -72,7 +72,6 @@ import ast
 import fnmatch
 import hashlib
 import json
-import keyword as python_keyword
 import os
 import re
 import shutil
@@ -1012,28 +1011,6 @@ _MANIFEST_READERS = {
     "readme": _read_unparsed,
 }
 
-#: Top-level directory names that never contribute import roots: they
-#: hold tests, docs, or runnable scripts rather than importable code.
-#: Matched by name at the import-root level only.
-_NON_IMPORT_ROOT_DIRS = frozenset([
-    "tests",
-    "test",
-    "examples",
-    "example",
-    "scripts",
-    "script",
-    "docs",
-    "doc",
-    "tools",
-    "tool",
-    "benchmarks",
-    "bench",
-])
-
-
-def _is_valid_import_root(name):
-  return bool(name) and name.isidentifier() and not python_keyword.iskeyword(name)
-
 
 def _derive_package_facts(package_root, manifests, languages):
   """Deterministic package facts for the PackageRecord, by language."""
@@ -1052,96 +1029,52 @@ def _derive_package_facts(package_root, manifests, languages):
       facts["cmake_origin"] = "manifest"
   if scripts:
     facts["script_names"] = scripts
-  if "python" in languages:
-    roots, origin = _derive_import_roots(package_root, manifests)
-    facts["import_roots"] = roots
-    facts["import_origin"] = origin
+  roots, origin = _derive_import_roots(package_root, manifests, languages)
+  facts["import_roots"] = roots
+  facts["import_origin"] = origin
   return facts
 
 
-def _python_files(package_root):
+def _files_for_language(package_root, extension):
+  """All files with ``extension`` under the root, POSIX-relative, sorted."""
   gitignore = gitignore_dirs(package_root)
   found = []
   for current, dirs, files in os.walk(package_root):
     dirs[:] = [d for d in dirs if not is_ignored_dir(d, gitignore)]
     for filename in files:
-      if filename.endswith(".py"):
+      if filename.endswith(extension):
         relative = os.path.relpath(os.path.join(current, filename), package_root)
         found.append(relative.replace(os.sep, "/"))
   return sorted(found)
 
 
-def _derive_import_roots(package_root, manifests):
-  """Return (roots, origin): manifest-declared, else tree-derived.
+def _derive_import_roots(package_root, manifests, languages):
+  """Return (roots, origin) by delegating to the language adapters.
 
-  Precedence: manifest declarations that survive the tree check,
-  then the ``src/`` layout convention, then the tree root. Roots
-  from the manifest ladder are ``(name, prefix)`` hint pairs.
+  The loader enumerates the tree and reads the manifests; *which*
+  roots those facts imply is language semantics, so each
+  participating language's adapter derives from the same evidence
+  via :meth:`LanguageAdapter.derive_import_roots` and the first
+  non-empty result wins (manifest-declared ladders are decisive;
+  tree-derived ladders agree across languages by construction —
+  they read the same tree). Languages without an import-root
+  concept contribute nothing.
   """
-  candidates = _python_files(package_root)
-  if not candidates:
-    return (), "unknown"
+  ensure_adapters_registered()
   hints = []
   for manifest in manifests:
-    for hint in manifest.import_hints:
-      parts = hint.rstrip("/").split("/")
-      if len(parts) == 2 and parts[0]:
-        hints.append((parts[1], parts[0] + "/"))
-      elif len(parts) == 1 and parts[0]:
-        hints.append((parts[0], ""))
-  if hints:
-    surviving = []
-    for name, prefix in hints:
-      if not _is_valid_import_root(name):
-        continue
-      if any(
-          path.startswith(prefix + name + "/") or path == prefix + name + ".py"
-          for path in candidates):
-        surviving.append(name)
-    survivors = tuple(sorted(set(surviving)))
-    if survivors:
-      return survivors, "manifest"
-  return _derive_import_roots_from_tree(package_root, candidates)
-
-
-def _derive_import_roots_from_tree(package_root, candidates):
-  if any(path.startswith("src/") for path in candidates):
-    stripped = [path[len("src/"):] for path in candidates if path.startswith("src/")]
-    roots = _anchor_roots(package_root, stripped)
+    hints.extend(manifest.import_hints or ())
+  for language in languages:
+    adapter_cls = adapter_for_language(language)
+    if adapter_cls is None:
+      continue
+    candidates = []
+    for extension in adapter_cls.EXTENSIONS:
+      candidates.extend(_files_for_language(package_root, extension))
+    roots, origin = adapter_cls.derive_import_roots(sorted(candidates), hints)
     if roots:
-      return roots, "derived"
-  roots = _anchor_roots(package_root, candidates)
-  if roots:
-    return roots, "derived"
+      return roots, origin
   return (), "unknown"
-
-
-def _anchor_roots(package_root, paths):
-  """Top-level importable segments of the given relative paths."""
-  roots = set()
-  for path in paths:
-    top = path.split("/", 1)[0]
-    if top in _NON_IMPORT_ROOT_DIRS:
-      continue
-    if "/" not in path:
-      # A bare `<name>.py` at the import root is itself importable;
-      # `<name>.py` elsewhere in the tree is a script, not a root.
-      candidate = path[:-3] if path.endswith(".py") else path
-      if _is_valid_import_root(candidate):
-        roots.add(candidate)
-      continue
-    if not _is_valid_import_root(top):
-      continue
-    ensure_adapters_registered()
-    python_adapter = adapter_for_language("python")
-    if python_adapter is None:
-      continue
-    names = python_adapter.local_module_names(path, package_root)
-    for name in names:
-      first = name.split(".")[0]
-      if _is_valid_import_root(first):
-        roots.add(first)
-  return tuple(sorted(roots))
 
 
 def _detect_languages(package_root, manifests):

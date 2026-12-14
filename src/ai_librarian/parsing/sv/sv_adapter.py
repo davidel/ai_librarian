@@ -250,8 +250,7 @@ class SvAdapter(LanguageAdapter):
       return (root,) if root else ()
     return (raw_import,) if raw_import else ()
 
-  @staticmethod
-  def local_module_names(rel_path, package_root):
+  def local_module_names(self, rel_path, package_root):
     """Directory-prefix chains one SV file contributes as anchors.
 
     `` `include `` resolution is path-based, so a file at
