@@ -87,6 +87,7 @@ and re-run; snapshots regenerated `--fresh` for the Python set.
 | requests      | 35/35  | Python; unaffected. | 021dc729f |
 | httpx         | 36/36  | Python; unaffected. | 26d48e067 |
 | pydantic      | 41/41  | Python; unaffected. | 63bb6f491 |
+| ama-riscv     | 29/29  | First SV fixture (tree-sitter-systemverilog): 366 symbols / 160 edges, `connects=0`. TEMPORARY `workspace: "."` + gate unique-basename fallback for the `` `ifndef SYNT ``-guarded `ama_riscv_tb_defines.svh` include — proper adapter-owned roots designed in `docs/PROPER_MODULE_NAMESPACING.md`. | acbb8a4d9 |
 
 ## Blessed baselines (2026-12-04, walker-fix commit)
 

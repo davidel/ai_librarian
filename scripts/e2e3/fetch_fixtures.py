@@ -86,6 +86,22 @@ FIXTURES = {
         "sha": "255c84dadd029fd8ad25c5efb5933e47beaa00c7",
         "workspace": ".",
     },
+    # SystemVerilog RISC-V core — the first SV fixture; exercises the
+    # tree-sitter-systemverilog adapter end to end (modules,
+    # interfaces, instantiations as call edges).
+    # TEMPORARY (see docs/PROPER_MODULE_NAMESPACING.md): workspace is
+    # the repo root because RTL files under src/ carry
+    # `ifndef SYNT-guarded `include "ama_riscv_tb_defines.svh" whose
+    # header lives in verif/; a src/-scoped workspace makes the gate
+    # verdict it EXTERNAL_UNRESOLVABLE and refuse the run. Root scope
+    # plus the temporary gate fallback (gate_stage.py) keeps every
+    # include intra-package until the SV adapter gains proper
+    # namespaced root detection.
+    "ama-riscv": {
+        "url": "https://github.com/AleksandarLilic/ama-riscv.git",
+        "sha": "acbb8a4d925419f229bec667dc1abd16df314784",
+        "workspace": ".",
+    },
     # C++ microbenchmarking library: mixed header/source layout with
     # heavy templates and macro-heavy registration (BENCHMARK_REGISTER
     # etc.) — a different shape from fmt/nlohmann-json/pybind11.

@@ -1,0 +1,64 @@
+# Fixture: ama-riscv — SystemVerilog RISC-V core.
+# First SV fixture: exercises the tree-sitter-systemverilog adapter
+# end to end (modules/interfaces as symbols, module instantiations
+# as call edges). The *_defines.svh headers below are pure `define
+# files (no module/package/interface declarations), so zero symbols
+# there is correct.
+#
+# TEMPORARY workspace="." (see docs/PROPER_MODULE_NAMESPACING.md):
+# RTL files include "ama_riscv_tb_defines.svh" under `ifndef SYNT
+# guards, and that header lives in verif/. Scoping the workspace to
+# src/ makes the import gate verdict it EXTERNAL_UNRESOLVABLE and
+# refuse the run, so the whole repo is the package root until the SV
+# adapter gains proper namespaced include-root detection. Revisit
+# (and re-curate counts below) when that lands.
+sha: acbb8a4d925419f229bec667dc1abd16df314784
+language: sv
+workspace: .
+
+expected_files_present:
+  - src/ama_riscv_top.sv
+  - src/ama_riscv_core.sv
+  - src/ama_riscv_core_top.sv
+  - src/ama_riscv_alu.sv
+  - src/ama_riscv_decoder.sv
+  - src/ama_riscv_defines.svh
+  - src/common/fifo.sv
+  - src/common/uart.sv
+  - verif/unit_test/fifo_tb.sv
+
+# Four declaration-free headers (pure `define / typedef / parameter
+# files): zero symbols is the correct parse outcome for each.
+# Paths are workspace-relative, matching `zero_symbol_files` keys.
+parse_error_threshold: 4
+allowed_zero_symbols:
+  - src/ama_riscv_defines.svh
+  - src/fpga/ama_riscv_fpga_defines.svh
+  - verif/direct_tb/ama_riscv_tb_defines.svh
+  - verif/direct_tb/ama_riscv_tb_types.svh
+
+headline_symbols:
+  - local:ama-riscv|ama_riscv_top
+  - local:ama-riscv|ama_riscv_core
+  - local:ama-riscv|ama_riscv_core_top
+  - local:ama-riscv|ama_riscv_alu
+  - local:ama-riscv|fifo
+
+anchor_edges:
+  - ["local:ama-riscv|ama_riscv_top", "local:ama-riscv|ama_riscv_core_top"]
+  - ["local:ama-riscv|ama_riscv_core_top", "local:ama-riscv|ama_riscv_core"]
+  - ["local:ama-riscv|ama_riscv_core", "local:ama-riscv|ama_riscv_alu"]
+  - ["local:ama-riscv|ama_riscv_core", "local:ama-riscv|ama_riscv_decoder"]
+  - ["local:ama-riscv|ama_riscv_core", "local:ama-riscv|ama_riscv_div"]
+
+import_verdicts:
+  "sv:ama_riscv_defines.svh": INTERNAL
+  "sv:ama_riscv_types.svh": INTERNAL
+  "sv:ama_riscv_tb_defines.svh": INTERNAL
+
+store:
+  symbols_min: 100
+  edges_min: 50
+  completion_markers: true
+
+dep_tree_hash_stable: true

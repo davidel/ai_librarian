@@ -52,7 +52,7 @@ class TestGroundTruthSchema:
                 "headline_symbols", "store", "dep_tree_hash_stable"):
       assert key in gt, f"{path} missing required key {key!r}"
     assert isinstance(gt["sha"], str) and len(gt["sha"]) == 40
-    assert gt["language"] in ("python", "cpp")
+    assert gt["language"] in ("python", "cpp", "sv")
     assert isinstance(gt["expected_files_present"], list)
     assert all(isinstance(f, str) for f in gt["expected_files_present"])
     assert isinstance(gt["dep_tree_hash_stable"], bool)
@@ -93,8 +93,8 @@ class TestGroundTruthSchema:
     with open(path) as fh:
       gt = yaml.safe_load(fh)
     for rel in gt.get("allowed_zero_symbols", []):
-      assert rel.endswith((".py", ".h", ".hpp", ".cpp", ".cc",
-                           ".cxx")), f"{rel!r} must be a source file"
+      assert rel.endswith((".py", ".h", ".hpp", ".cpp", ".cc", ".cxx", ".sv", ".svh",
+                           ".v", ".vh")), (f"{rel!r} must be a source file")
       assert not rel.startswith("/") and ".." not in rel.split("/"), (
           f"{rel!r} must be a relative store path")
 
