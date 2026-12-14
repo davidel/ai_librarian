@@ -11,6 +11,7 @@ import json
 import os
 
 import pytest
+from tests.python.conftest import rootless_adapter
 
 from ai_librarian.indexer.pipeline import IndexPipeline
 from ai_librarian.llm.transport import FakeLLM
@@ -145,7 +146,7 @@ def test_cpp_dir_anchor_resolves_nested_quoted_include(store, clang, tmp_path):
 def test_function_pointer_survives_extraction():
   """Fix 2 (public seam): function pointer decls don't crash."""
   source = "typedef int (*handler_t)(int);\nhandler_t table[2] = {0, 0};\n"
-  result = CppAdapter().extract_file("fp.h", source)
+  result = rootless_adapter(CppAdapter).extract_file("fp.h", source)
   names = [s.qualified_name for s in result.symbols]
   assert all(names), "no symbol may carry an empty qualified_name"
 
@@ -155,7 +156,7 @@ def test_function_pointer_mixed_with_real_function():
   source = ("typedef int (*handler_t)(int);\n"
             "handler_t table[2] = {0, 0};\n"
             "int real_function(int v) { return v; }\n")
-  result = CppAdapter().extract_file("fp.h", source)
+  result = rootless_adapter(CppAdapter).extract_file("fp.h", source)
   names = [s.qualified_name for s in result.symbols]
   assert "real_function" in names
 
@@ -174,7 +175,7 @@ def test_template_class_members_extracted():
             " private:\n"
             "  T items_[4];\n"
             "};\n")
-  result = CppAdapter().extract_file("buf.h", source)
+  result = rootless_adapter(CppAdapter).extract_file("buf.h", source)
   names = [s.qualified_name for s in result.symbols]
   assert "buffer" in names
   assert "buffer.push_back" in names
@@ -190,7 +191,7 @@ def test_namespaced_template_class_members_extracted():
             "  void push_back(char c);\n"
             "};\n"
             "}  // namespace detail\n")
-  result = CppAdapter().extract_file("cb.h", source)
+  result = rootless_adapter(CppAdapter).extract_file("cb.h", source)
   names = [s.qualified_name for s in result.symbols]
   assert "detail::container_buffer" in names
   assert "detail::container_buffer.push_back" in names
@@ -208,7 +209,7 @@ def test_include_guard_does_not_hide_symbols():
             "int answer(void) { return 42; }\n"
             "}  // namespace guarded\n"
             "#endif\n")
-  result = CppAdapter().extract_file("guard.h", source)
+  result = rootless_adapter(CppAdapter).extract_file("guard.h", source)
   names = [s.qualified_name for s in result.symbols]
   assert "guarded::answer" in names
 
@@ -218,7 +219,7 @@ def test_ifdef_branch_descent_finds_classes():
   source = (
       "#ifdef ENABLE_CODEC\nclass sep_codec {\n public:\n  int parse(void);\n};\n#endif\n"
   )
-  result = CppAdapter().extract_file("cond.h", source)
+  result = rootless_adapter(CppAdapter).extract_file("cond.h", source)
   names = [s.qualified_name for s in result.symbols]
   assert "sep_codec" in names
   assert "sep_codec.parse" in names
@@ -276,7 +277,7 @@ def test_friend_operator_long_class_name_no_crash():
             "  friend testxxxxxx12 operator/(const testxxxxxx12& l,"
             " const testxxxxxx12& r) { return l; }\n"
             "};\n")
-  result = CppAdapter().extract_file("t.hpp", source)
+  result = rootless_adapter(CppAdapter).extract_file("t.hpp", source)
   names = [s.qualified_name for s in result.symbols]
   assert "operator/" in names
   assert "operator/=" in names
@@ -298,14 +299,14 @@ def test_friend_operator_namespaced_return_type():
             " { return l; }\n"
             "};\n"
             "}\n")
-  result = CppAdapter().extract_file("t.hpp", source)
+  result = rootless_adapter(CppAdapter).extract_file("t.hpp", source)
   names = [s.qualified_name for s in result.symbols]
   assert "n::operator+" in names
 
 
 def test_out_of_line_member_still_method():
   """True out-of-line definitions keep their member classification."""
-  result = CppAdapter().extract_file(
+  result = rootless_adapter(CppAdapter).extract_file(
       "shape.hpp",
       "class Shape {\n public:\n  void helper(void);\n};\nvoid Shape::helper(void) { }\n",
   )

@@ -9,14 +9,20 @@ so all ids below look like ``::mod.Class.method``.
 """
 
 import pytest
+from tests.python.conftest import rootless_adapter
 
 from ai_librarian.indexer.graph import SymbolGraph
 from ai_librarian.parsing.python.python_adapter import PythonAdapter
 
 
+def _adapter():
+  return rootless_adapter(PythonAdapter)
+
+
 def _graph(source, path="mod.py"):
-  graph = SymbolGraph()
-  graph.add_symbols(PythonAdapter().extract_file(path, source).symbols)
+  adapter = _adapter()
+  graph = SymbolGraph(adapters={"python": adapter})
+  graph.add_symbols(adapter.extract_file(path, source).symbols)
   return graph
 
 
@@ -127,13 +133,15 @@ def test_ambiguous_same_name_in_two_modules_does_not_resolve():
   """Same-named symbols from two modules: a bare ``helper()`` call is
   ambiguous *by qualified-name matching*, so it resolves to neither.
   This is the graph-level ambiguity contract (no guessing)."""
-  graph = SymbolGraph()
-  graph.add_symbols(PythonAdapter().extract_file(
-      "mod_a.py", "def helper(x):\n    return 1\n").symbols)
-  graph.add_symbols(PythonAdapter().extract_file(
-      "mod_b.py", "def helper(x):\n    return 9\n").symbols)
-  graph.add_symbols(PythonAdapter().extract_file(
-      "mod_caller.py", "def caller():\n    return helper(1)\n").symbols)
+  adapter = _adapter()
+  graph = SymbolGraph(adapters={"python": adapter})
+  graph.add_symbols(
+      adapter.extract_file("mod_a.py", "def helper(x):\n    return 1\n").symbols)
+  graph.add_symbols(
+      adapter.extract_file("mod_b.py", "def helper(x):\n    return 9\n").symbols)
+  graph.add_symbols(
+      adapter.extract_file("mod_caller.py",
+                           "def caller():\n    return helper(1)\n").symbols)
   assert ("|mod_caller.caller", "|mod_a.helper") not in set(graph.edges())
   assert ("|mod_caller.caller", "|mod_b.helper") not in set(graph.edges())
 
@@ -141,15 +149,16 @@ def test_ambiguous_same_name_in_two_modules_does_not_resolve():
 def test_duplicate_symbol_id_guard_rejects_overload_collision():
   """Exact-qualified-name duplicates (C++ overload shape) raise: the
   graph contract refuses ambiguous node identity rather than guessing."""
-  graph = SymbolGraph()
-  graph.add_symbols(PythonAdapter().extract_file(
-      "m.py", "def helper(x):\n    return 1\n").symbols)
+  adapter = _adapter()
+  graph = SymbolGraph(adapters={"python": adapter})
+  graph.add_symbols(
+      adapter.extract_file("m.py", "def helper(x):\n    return 1\n").symbols)
   with pytest.raises(ValueError):
-    graph.add_symbols(PythonAdapter().extract_file(
-        "m.py", "def helper(x, y):\n    return 2\n").symbols)
+    graph.add_symbols(
+        adapter.extract_file("m.py", "def helper(x, y):\n    return 2\n").symbols)
   # Identical re-adds stay idempotent (Phase 3 re-indexing).
-  graph.add_symbols(PythonAdapter().extract_file(
-      "m.py", "def helper(x):\n    return 1\n").symbols)
+  graph.add_symbols(
+      adapter.extract_file("m.py", "def helper(x):\n    return 1\n").symbols)
 
 
 def test_dependency_tree_hash_stable_and_sensitive():

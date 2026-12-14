@@ -33,7 +33,7 @@ Public surface:
 """
 
 from ai_librarian.parsing.adapters import ensure_adapters_registered
-from ai_librarian.parsing.base import adapter_for_language
+from ai_librarian.parsing.base import adapter_for_language, languages
 
 # Central registration bootstrap: importing the adapter modules
 # performs their `register_adapter` side effect; `verdict_root`
@@ -101,17 +101,18 @@ def lane_root(raw_import, language):
 def lane_language(root):
   """Inverse of `lane_root`: the language tag encoded in a lane key.
 
-  The only lane-key *decoder* in the codebase: matches the ``"cpp:"``
-  lane-key prefix convention declared by the C++ adapter's
-  ``lane_key`` hook and the ``"sv:"`` convention of the SystemVerilog
-  adapter's. Adding a language with a distinct lane-key prefix means
-  extending this one mapping — every lane consumer (search, web
-  context) keeps asking this hook.
+  The only lane-key *decoder* in the codebase. Asks every registered
+  adapter whether it owns ``root``'s lane-key prefix — the prefix
+  convention lives on each adapter's ``lane_key`` hook (``"cpp:"``,
+  ``"sv:"``, …), so adding a language needs no change here. Keys no
+  registered adapter claims are the default bare-root convention
+  (Python's dotted name).
   """
-  if root.startswith("cpp:"):
-    return "cpp"
-  if root.startswith("sv:"):
-    return "sv"
+  ensure_adapters_registered()
+  for language in languages():
+    adapter_cls = adapter_for_language(language)
+    if adapter_cls is not None and adapter_cls.owns_lane_key(root):
+      return language
   return "python"
 
 

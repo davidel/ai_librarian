@@ -97,10 +97,13 @@ class ImportGate:
     #: inputs instead of being threaded through every classify() call.
     self._local_modules = local_modules or frozenset()
     #: Per-package adapter instances ({language: adapter}) carrying
-    #: this package's import roots, supplied by the pipeline so the
+    #: this package's detected roots, supplied by the pipeline so the
     #: gate's local view is phrased in the same names the parse
-    #: minted (``src/pkg/mod.py`` → ``pkg.mod``). ``None`` degrades
-    #: to rootless class-level naming.
+    #: minted (``src/pkg/mod.py`` → ``pkg.mod``). Adapters are
+    #: path-bound — every instance names against a real package
+    #: root — so without an injected instance the gate can only use
+    #: the class's path-free grammar hooks (root extraction,
+    #: builtin sets), never instance naming.
     self._adapters = dict(adapters or {})
     self._adapter_for = {}
     self.mapping = {}
@@ -138,7 +141,13 @@ class ImportGate:
       adapter_cls = get_adapter(rel)
       if adapter_cls is None:
         continue  # non-source extensions never contribute anchors
-      adapter = instances.get(adapter_cls.LANGUAGE_NAME) or adapter_cls()
+      adapter = instances.get(adapter_cls.LANGUAGE_NAME)
+      if adapter is None:
+        # Path-bound naming requires the package's own adapter
+        # instance (its detected roots phrase the local view);
+        # without an injected instance there is no honest rootless
+        # convention, so this file contributes no anchors.
+        continue
       modules.update(adapter.local_module_names(rel, package.name))
     # The package's own root name is importable from within it (a
     # sibling module may import ``<name>.other_module`` from a *flat*

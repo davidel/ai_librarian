@@ -1,11 +1,13 @@
 """Tests for the C++ tree-sitter adapter and header/impl merge."""
 
+from tests.python.conftest import rootless_adapter
+
 from ai_librarian.parsing.base import get_adapter
 from ai_librarian.parsing.cpp.cpp_adapter import CppAdapter, merge_header_and_impl
 
 
 def _extract(source, path="pkg/mod.cpp"):
-  return CppAdapter().extract_file(path, source)
+  return rootless_adapter(CppAdapter).extract_file(path, source)
 
 
 def test_get_adapter_routes_cpp_files():
@@ -171,7 +173,7 @@ int W::m() { return 1; }
 
 
 def test_merge_pairs_header_decl_with_impl_def():
-  header = CppAdapter().extract_file(
+  header = rootless_adapter(CppAdapter).extract_file(
       "geometry/shape.hpp",
       """
 #pragma once
@@ -185,7 +187,7 @@ class Shape {
 }
 """,
   )
-  impl = CppAdapter().extract_file(
+  impl = rootless_adapter(CppAdapter).extract_file(
       "geometry/shape.cpp",
       """
 #include "geometry/shape.hpp"
@@ -210,7 +212,7 @@ double geometry::Shape::area() { return 1.0; }
 
 
 def test_merge_keeps_unpaired_declaration():
-  header = CppAdapter().extract_file(
+  header = rootless_adapter(CppAdapter).extract_file(
       "a.hpp",
       "class A {\n  int never_defined();\n};\n",
   )
@@ -222,8 +224,10 @@ def test_merge_keeps_unpaired_declaration():
 
 
 def test_merge_is_order_independent():
-  header = CppAdapter().extract_file("a.hpp", "class A {\n  int m();\n};\n")
-  impl = CppAdapter().extract_file("a.cpp", "int A::m() { return 1; }\n")
+  header = rootless_adapter(CppAdapter).extract_file("a.hpp",
+                                                     "class A {\n  int m();\n};\n")
+  impl = rootless_adapter(CppAdapter).extract_file("a.cpp",
+                                                   "int A::m() { return 1; }\n")
   forward = merge_header_and_impl([header, impl])
   backward = merge_header_and_impl([impl, header])
   assert {
@@ -295,7 +299,7 @@ T twice(T v) { return v * 2; }
 
 
 def test_merge_pairs_free_function_and_folds_header_comments():
-  header = CppAdapter().extract_file(
+  header = rootless_adapter(CppAdapter).extract_file(
       "geo/shape.hpp",
       """
 #pragma once
@@ -303,7 +307,7 @@ def test_merge_pairs_free_function_and_folds_header_comments():
 double area(double r);
 """,
   )
-  impl = CppAdapter().extract_file(
+  impl = rootless_adapter(CppAdapter).extract_file(
       "geo/shape.cpp",
       """
 #include "geo/shape.hpp"
@@ -319,7 +323,7 @@ double area(double r) { return 3.14 * r * r; }
 
 
 def test_merge_definition_comments_beat_header_comments():
-  header = CppAdapter().extract_file(
+  header = rootless_adapter(CppAdapter).extract_file(
       "geo/shape.hpp",
       """
 #pragma once
@@ -327,7 +331,7 @@ def test_merge_definition_comments_beat_header_comments():
 double area(double r);
 """,
   )
-  impl = CppAdapter().extract_file(
+  impl = rootless_adapter(CppAdapter).extract_file(
       "geo/shape.cpp",
       """
 // Definition docs win.
@@ -339,7 +343,7 @@ double area(double r) { return 3.14 * r * r; }
 
 
 def test_merge_never_pairs_ambiguous_overloads():
-  header = CppAdapter().extract_file(
+  header = rootless_adapter(CppAdapter).extract_file(
       "geo/shape.hpp",
       """
 #pragma once
@@ -349,7 +353,7 @@ int convert(int x);
 double convert(double x);
 """,
   )
-  impl = CppAdapter().extract_file(
+  impl = rootless_adapter(CppAdapter).extract_file(
       "geo/shape.cpp",
       """
 #include "geo/shape.hpp"
@@ -370,7 +374,8 @@ def test_local_module_names_register_include_root_relative_chains():
   # The include root is the include-form evidence: files below an
   # ``include/`` segment are included as everything below that
   # segment, so those chains must be registered as case-1 anchors.
-  anchors = CppAdapter().local_module_names("fubar/include/foo/baz/bar.h", "fubar")
+  anchors = rootless_adapter(CppAdapter).local_module_names(
+      "fubar/include/foo/baz/bar.h", "fubar")
   assert "foo/baz/bar.h" in anchors
   assert "foo/baz" in anchors
   assert "foo" in anchors
@@ -381,7 +386,8 @@ def test_local_module_names_register_include_root_relative_chains():
 
 def test_local_module_names_flat_layout_unchanged():
   # Workspace root IS the include root (fmt, pybind11 fixtures).
-  anchors = CppAdapter().local_module_names("detail/common.h", "pybind11")
+  anchors = rootless_adapter(CppAdapter).local_module_names("detail/common.h",
+                                                            "pybind11")
   assert anchors == {"detail", "detail/common.h"}
 
 

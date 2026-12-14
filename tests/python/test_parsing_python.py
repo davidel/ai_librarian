@@ -1,10 +1,14 @@
 """Tests for the Python tree-sitter adapter.
 
 Everything runs offline: sources are strings fed straight to the
-adapter, no filesystem, no LLM.
+adapter, no LLM. Adapters are path-bound (construction requires a
+package-root directory), so the helpers below bind one shared empty
+temp root per module — empty trees detect no roots, which is exactly
+the rootless-naming convention these extraction tests pin.
 """
 
 import pytest
+from tests.python.conftest import rootless_adapter
 
 from ai_librarian.models import ExtractedSymbol
 from ai_librarian.parsing.base import get_adapter
@@ -12,7 +16,16 @@ from ai_librarian.parsing.python.python_adapter import PythonAdapter
 
 
 def _extract(source):
-  return PythonAdapter().extract_file("pkg/mod.py", source)
+  return rootless_adapter(PythonAdapter).extract_file("pkg/mod.py", source)
+
+
+def _src_adapter(tmp_path):
+  """A PythonAdapter bound to a real ``src/pkg`` tree (root ``pkg``)."""
+  package = tmp_path / "src" / "pkg"
+  package.mkdir(parents=True)
+  (package / "mod.py").write_text("def f():\n  return 1\n")
+  (package / "__init__.py").write_text("")
+  return PythonAdapter(str(tmp_path))
 
 
 def test_get_adapter_routes_python_files():
@@ -338,55 +351,46 @@ def expensive(x):
   assert by_name["pkg.mod.expensive"].leading_comments == "Cached computation."
 
 
-def test_src_layout_names_drop_the_container_directory():
-  adapter = PythonAdapter(import_roots=("pkg",))
+def test_src_layout_names_drop_the_container_directory(tmp_path):
+  adapter = _src_adapter(tmp_path)
   result = adapter.extract_file("src/pkg/mod.py", "def f():\n  return 1\n")
   names = {s.qualified_name for s in result.symbols}
   assert names == {"pkg.mod.f"}
 
 
-def test_src_layout_package_init_names_the_root_itself():
-  adapter = PythonAdapter(import_roots=("pkg",))
+def test_src_layout_package_init_names_the_root_itself(tmp_path):
+  adapter = _src_adapter(tmp_path)
   result = adapter.extract_file("src/pkg/__init__.py", "def f():\n  return 1\n")
   names = {s.qualified_name for s in result.symbols}
   assert names == {"pkg.f"}
 
 
-def test_no_roots_keeps_verbatim_path_naming():
-  result = PythonAdapter().extract_file("src/pkg/mod.py", "def f():\n  return 1\n")
+def test_no_roots_keeps_verbatim_path_naming(tmp_path):
+  result = PythonAdapter(str(tmp_path)).extract_file("src/pkg/mod.py",
+                                                     "def f():\n  return 1\n")
   names = {s.qualified_name for s in result.symbols}
   assert names == {"src.pkg.mod.f"}
 
 
-def test_flat_layout_names_unchanged_by_roots():
-  adapter = PythonAdapter(import_roots=("pkg",))
+def test_flat_layout_names_unchanged_by_roots(tmp_path):
+  (tmp_path / "pkg").mkdir()
+  (tmp_path / "pkg" / "mod.py").write_text("def f():\n  return 1\n")
+  adapter = PythonAdapter(str(tmp_path))
   result = adapter.extract_file("pkg/mod.py", "def f():\n  return 1\n")
   names = {s.qualified_name for s in result.symbols}
   assert names == {"pkg.mod.f"}
 
 
-def test_segment_prefix_is_not_a_root_match():
-  adapter = PythonAdapter(import_roots=("pkg",))
+def test_segment_prefix_is_not_a_root_match(tmp_path):
+  adapter = _src_adapter(tmp_path)
   result = adapter.extract_file("src/pkgx/mod.py", "def f():\n  return 1\n")
   names = {s.qualified_name for s in result.symbols}
   assert names == {"src.pkgx.mod.f"}
 
 
-def test_local_module_names_are_phrased_against_roots():
-  adapter = PythonAdapter(import_roots=("pkg",))
+def test_local_module_names_are_phrased_against_roots(tmp_path):
+  adapter = _src_adapter(tmp_path)
   names = adapter.local_module_names("src/pkg/sub/mod.py", "pkg")
   assert names == {"pkg", "pkg.sub", "pkg.sub.mod"}
   assert "src" not in names
   assert "src.pkg" not in names
-
-
-def test_derive_import_roots_ladder():
-  derive = PythonAdapter.derive_import_roots
-  assert derive([], ()) == ((), "unknown")
-  assert derive(["pkg/mod.py"], ()) == (("pkg",), "derived")
-  assert derive(["src/pkg/mod.py"], ()) == (("pkg",), "derived")
-  assert derive(["mod.py"], ()) == (("mod",), "derived")
-  assert derive(["tests/test_x.py"], ()) == ((), "unknown")
-  assert derive(["pkg/mod.py"], ("pkg",)) == (("pkg",), "manifest")
-  assert derive(["src/pkg/mod.py"], ("src/pkg",)) == (("pkg",), "manifest")
-  assert derive(["other/mod.py"], ("pkg",)) == (("other",), "derived")

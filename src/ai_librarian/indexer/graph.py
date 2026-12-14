@@ -280,7 +280,13 @@ class SymbolGraph:
       return None
     adapter = self._adapters.get(adapter_cls.LANGUAGE_NAME)
     if adapter is None:
-      adapter = adapter_cls()
+      # No injected (path-bound) adapter for this symbol's language:
+      # module naming is phrased against a package root, so there is
+      # no honest rootless convention to fall back to — the graph
+      # cannot guess a prefix, and call resolution simply skips the
+      # module-scope candidate (same contract as the empty-string
+      # adapter above).
+      return None
     module = adapter.module_prefix(symbol.relative_path)
     return module or None
 

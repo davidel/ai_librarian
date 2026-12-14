@@ -567,44 +567,27 @@ def _load_pkg(roots, pkg, blob_store):
   return load_source(str(pkg), source_roots=[str(roots)], store=blob_store)
 
 
-def test_import_roots_flat_layout(roots, blob_store):
+def test_loader_publishes_no_import_roots_flat_layout(roots, blob_store):
+  # Demotion contract: the generic loader does NOT interpret roots;
+  # the owning adapter detects them at parse time (see
+  # test_python_root_detection.py). At load time the record is
+  # honestly empty/unknown.
   pkg = roots / "flatpkg"
   _write(pkg, "pkg/mod.py", "def f():\n    return 1\n")
   loaded = _load_pkg(roots, pkg, blob_store)
-  assert loaded.package.import_roots == ("pkg",)
-  assert loaded.package.import_origin == "derived"
+  assert loaded.package.import_roots == ()
+  assert loaded.package.import_origin == "unknown"
 
 
-def test_import_roots_src_layout(roots, blob_store):
+def test_loader_publishes_no_import_roots_src_layout(roots, blob_store):
   pkg = roots / "srcpkg"
   _write(pkg, "src/pkg/mod.py", "def f():\n    return 1\n")
   loaded = _load_pkg(roots, pkg, blob_store)
-  assert loaded.package.import_roots == ("pkg",)
-  assert loaded.package.import_origin == "derived"
+  assert loaded.package.import_roots == ()
+  assert loaded.package.import_origin == "unknown"
 
 
-def test_import_roots_single_module(roots, blob_store):
-  pkg = roots / "modpkg"
-  _write(pkg, "retrykit.py", "def f():\n    return 1\n")
-  loaded = _load_pkg(roots, pkg, blob_store)
-  assert loaded.package.import_roots == ("retrykit",)
-  assert loaded.package.import_origin == "derived"
-
-
-def test_import_roots_namespace_multiple(roots, blob_store):
-  pkg = roots / "nspkg"
-  _write(pkg, "google/cloud/x.py", "X = 1\n")
-  _write(pkg, "google/auth/y.py", "Y = 1\n")
-  loaded = _load_pkg(roots, pkg, blob_store)
-  assert loaded.package.import_roots == ("google",)
-  pkg_two = roots / "twopkg"
-  _write(pkg_two, "alpha/mod.py", "A = 1\n")
-  _write(pkg_two, "beta/mod.py", "B = 1\n")
-  loaded_two = _load_pkg(roots, pkg_two, blob_store)
-  assert loaded_two.package.import_roots == ("alpha", "beta")
-
-
-def test_import_roots_manifest_declared_wins(roots, blob_store):
+def test_loader_publishes_no_import_roots_manifest_declared(roots, blob_store):
   pkg = roots / "declaredpkg"
   _write(pkg, "src/pkg/mod.py", "def f():\n    return 1\n")
   _write(
@@ -612,38 +595,11 @@ def test_import_roots_manifest_declared_wins(roots, blob_store):
       '[tool.setuptools]\npackages = ["pkg"]\n'
       'package-dir = {"" = "src"}\n')
   loaded = _load_pkg(roots, pkg, blob_store)
-  assert loaded.package.import_roots == ("pkg",)
-  assert loaded.package.import_origin == "manifest"
-
-
-def test_import_roots_stale_decl_dropped(roots, blob_store):
-  pkg = roots / "stalepkg"
-  _write(pkg, "real/mod.py", "def f():\n    return 1\n")
-  _write(pkg, "pyproject.toml", '[project]\nname = "stalepkg"\n\n'
-         '[tool.setuptools]\npackages = ["ghost"]\n')
-  loaded = _load_pkg(roots, pkg, blob_store)
-  assert loaded.package.import_roots == ("real",)
-  assert loaded.package.import_origin == "derived"
-
-
-def test_import_roots_excludes_tests_and_scripts(roots, blob_store):
-  pkg = roots / "exclpkg"
-  _write(pkg, "tests/test_x.py", "def test_x():\n    pass\n")
-  _write(pkg, "scripts/tool.py", "print('hi')\n")
-  loaded = _load_pkg(roots, pkg, blob_store)
   assert loaded.package.import_roots == ()
   assert loaded.package.import_origin == "unknown"
 
 
-def test_import_roots_invalid_identifier_dropped(roots, blob_store):
-  pkg = roots / "dashpkg"
-  _write(pkg, "my-lib/mod.py", "def f():\n    return 1\n")
-  loaded = _load_pkg(roots, pkg, blob_store)
-  assert loaded.package.import_roots == ()
-  assert loaded.package.import_origin == "unknown"
-
-
-def test_import_roots_unknown_when_no_python(roots, blob_store):
+def test_loader_publishes_no_import_roots_unknown_when_no_python(roots, blob_store):
   pkg = _make_cpp_package(roots, "cpppkg")
   loaded = _load_pkg(roots, pkg, blob_store)
   assert loaded.package.language == "cpp"

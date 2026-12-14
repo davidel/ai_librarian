@@ -85,36 +85,45 @@ class ParseStage:
     self._compile_db_fallbacks = []
     #: Per-package adapter instances ({language: adapter}), built
     #: once by :meth:`adapters` and reused for every file of this
-    #: package and by the downstream naming stages. Each instance
-    #: carries this package's derived ``import_roots`` so symbol
-    #: naming is phrased against the package's importable roots —
-    #: a ``src/``-layout package named ``pkg`` mints ``pkg.…``
-    #: names, never ``src.pkg.…``.
+    #: package and by the downstream naming stages. Each instance is
+    #: bound to this package's root directory and detects its own
+    #: import roots from the on-disk tree (see
+    #: ``LanguageAdapter.detect_import_roots``), so symbol naming is
+    #: phrased against the package's importable roots — a
+    #: ``src/``-layout package named ``pkg`` mints ``pkg.…`` names,
+    #: never ``src.pkg.…``.
     self._adapters = None
 
   def adapters(self):
     """The per-package adapter instances: ``{language: adapter}``.
 
-    One instance per language the package participates in, each
-    constructed with the package's ``import_roots`` (only the C++
-    instance additionally receives the rescue hook). Memoized:
-    instances hold no per-file state, so one map serves the whole
-    run; parallel workers that need their own copies construct
-    fresh instances with the same roots.
+    One instance per language the package participates in, each bound
+    to the package root (only the session-backed instance additionally
+    receives the rescue hook). Construction runs each adapter's
+    on-disk root detection; the first non-empty finding is published
+    onto the package record (``import_roots``/``import_origin``)
+    before any persistence, so what is stored is exactly what naming
+    used. Memoized: instances hold no per-file state, so one map
+    serves the whole run; parallel workers that need their own copies
+    construct fresh instances against the same root.
     """
     if self._adapters is None:
       ensure_adapters_registered()
-      roots = tuple(getattr(self._package, "import_roots", ()) or ())
       built = {}
       for language in self._package.languages or ():
         adapter_cls = adapter_for_language(language)
         if adapter_cls is None:
           continue
         if adapter_cls.REQUIRES_SESSION_PARSE:
-          built[language] = adapter_cls(rescue_fn=self._rescue_parse,
-                                        import_roots=roots)
+          built[language] = adapter_cls(self._workspace, rescue_fn=self._rescue_parse)
         else:
-          built[language] = adapter_cls(import_roots=roots)
+          built[language] = adapter_cls(self._workspace)
+      for adapter in built.values():
+        roots, origin = adapter.detected_roots
+        if roots and not tuple(getattr(self._package, "import_roots", ()) or ()):
+          self._package.import_roots = roots
+          self._package.import_origin = origin
+          break
       self._adapters = built
     return self._adapters
 
@@ -405,9 +414,7 @@ class ParseStage:
         else:
           adapter = self.adapters().get(adapter_cls.LANGUAGE_NAME)
           if adapter is None:
-            adapter = adapter_cls(rescue_fn=self._rescue_parse,
-                                  import_roots=tuple(
-                                      getattr(self._package, "import_roots", ()) or ()))
+            adapter = adapter_cls(self._workspace, rescue_fn=self._rescue_parse)
           result = adapter.extract_file(rel, source_text, package_root=self._workspace)
       except Exception as error:  # parse failure never kills the run
         parse_exceptions[rel] = str(error)

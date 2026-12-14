@@ -10,6 +10,7 @@ invisible, token edits are not).
 """
 
 import pytest
+from tests.python.conftest import rootless_adapter
 
 from ai_librarian.indexer.lanes import lane_language, lane_root
 from ai_librarian.parsing.adapters import ensure_adapters_registered
@@ -23,7 +24,7 @@ def _registered():
 
 
 def _extract(source, path="rtl/top.sv"):
-  return SvAdapter().extract_file(path, source)
+  return rootless_adapter(SvAdapter).extract_file(path, source)
 
 
 def _by_name(result):
@@ -38,7 +39,8 @@ def test_registry_routes_sv_extensions():
 
 def test_adapter_declares_structural_backend_only():
   assert SvAdapter.REQUIRES_SESSION_PARSE is False
-  assert SvAdapter().resolve_backend("top.sv", "module m; endmodule") == "tree_sitter"
+  assert rootless_adapter(SvAdapter).resolve_backend(
+      "top.sv", "module m; endmodule") == "tree_sitter"
   result = _extract("module m; endmodule\n")
   assert result.backend == "tree_sitter"
 

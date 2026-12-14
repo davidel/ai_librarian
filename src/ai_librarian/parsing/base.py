@@ -55,6 +55,7 @@ Design notes:
 """
 
 import hashlib
+import os
 
 from ai_librarian.models import LANGUAGE_TAGS
 
@@ -71,6 +72,37 @@ __all__ = [
 
 class ParseError(Exception):
   """Raised when a language grammar cannot parse or a walker is confused."""
+
+
+def _require_package_root(package_root):
+  """Validate the adapter-defining ``package_root`` argument.
+
+  Every adapter instance is bound to one package root directory:
+  root detection reads that tree and naming is phrased against the
+  detected roots, so a missing, empty, nonexistent, or non-directory
+  root is a programming error — hard-fail here rather than minting
+  rootless names no import can spell. Returns the absolute path.
+
+  Raises:
+    ValueError: The root is missing/empty, not a string-like path,
+      does not exist, or is not a directory.
+  """
+  if package_root is None or (isinstance(package_root, str) and
+                              not package_root.strip()):
+    raise ValueError("LanguageAdapter requires a non-empty package_root directory")
+  try:
+    candidate = os.fspath(package_root)
+  except TypeError as error:
+    raise ValueError(
+        f"LanguageAdapter package_root must be a path, got {package_root!r}") from error
+  if not isinstance(candidate, str) or not candidate.strip():
+    raise ValueError("LanguageAdapter requires a non-empty package_root directory")
+  absolute = os.path.abspath(candidate)
+  if not os.path.exists(absolute):
+    raise ValueError(f"LanguageAdapter package_root does not exist: {absolute!r}")
+  if not os.path.isdir(absolute):
+    raise ValueError(f"LanguageAdapter package_root is not a directory: {absolute!r}")
+  return absolute
 
 
 class LanguageAdapter:
@@ -131,24 +163,63 @@ class LanguageAdapter:
   SESSION_BACKEND = None
   DECLARED_FILE_ATTRIBUTION = False
 
-  def __init__(self, rescue_fn=None, import_roots=()):
+  def __init__(self, package_root, rescue_fn=None):
     #: Optional semantic-rescue hook: ``(file_path, content,
     #: package_root) -> ParseResult | None``. Only backends with a
     #: suspect-result cascade use it; ``None`` degrades silently to
     #: the structural result. Injected by the pipeline so no adapter
     #: ever links libclang itself (the parsing isolation rule).
     self.rescue_fn = rescue_fn
-    #: The owning package's importable roots, as derived by
-    #: :meth:`derive_import_roots` at load time and persisted on the
-    #: package record. Naming hooks (``module_prefix``,
-    #: ``local_module_names``) are phrased against these roots: a
-    #: ``src/``-layout package named ``pkg`` mints ``pkg.…`` from
-    #: ``src/pkg/…`` paths. Languages without a root concept ignore
-    #: the value. Immutable for the instance's lifetime. Named
-    #: ``package_roots``, not ``import_roots``: the latter is the
-    #: :meth:`import_roots` grammar hook (roots of ONE raw import),
-    #: and an instance attribute would shadow it.
-    self.package_roots = tuple(import_roots or ())
+    #: Absolute path of the owning package's root directory. Every
+    #: adapter instance is *path-bound*: root detection reads the
+    #: tree and manifests under this directory, and the naming hooks
+    #: (``module_prefix``, ``local_module_names``) are phrased
+    #: against the detected roots. There is deliberately no rootless
+    #: convention — an instance without a real package root would
+    #: mint names (``src.pkg.mod``) that no import can ever spell.
+    self.package_root = _require_package_root(package_root)
+    #: `(roots, origin)` as detected by :meth:`detect_import_roots`
+    #: from the bound tree in ``__init__``. ``roots`` are the
+    #: package's importable top-level names; ``origin`` is the
+    #: provenance vocabulary of `PackageRecord.FACT_ORIGINS`
+    #: (``"manifest"`` / ``"observed"`` / ``"derived"`` /
+    #: ``"unknown"``). Languages without a root concept keep
+    #: ``((), "unknown")``. The parse stage publishes this finding
+    #: onto the package record, so detection (adapter) and naming
+    #: (adapter) share one source of truth.
+    self.detected_roots = self.detect_import_roots(self.package_root)
+    #: The owning package's importable roots (see ``detected_roots``).
+    #: Naming hooks are phrased against these roots: a ``src/``-layout
+    #: package named ``pkg`` mints ``pkg.…`` from ``src/pkg/…``
+    #: paths. Named ``package_roots``, not ``import_roots``: the
+    #: latter is the :meth:`import_roots` grammar hook (roots of ONE
+    #: raw import), and an instance attribute would shadow it.
+    self.package_roots = self.detected_roots[0]
+
+  @staticmethod
+  def detect_import_roots(package_root):
+    """Detect a package's importable roots from its on-disk tree.
+
+    Runs once, in ``__init__``, against the bound ``package_root``:
+    the adapter that owns the language's import semantics reads its
+    own manifests and source tree (self-import evidence, layout
+    conventions) and reports the roots its naming hooks will mint
+    against. Detection is the adapter's job — never the generic
+    loader's, which does not interpret any language's roots.
+
+    Args:
+      package_root: Absolute existing directory (validated by
+        ``__init__`` before this hook runs).
+
+    Returns:
+      tuple[tuple[str, ...], str]: ``(roots, origin)`` where
+      ``origin`` is one of ``"manifest"``, ``"observed"``,
+      ``"derived"``, ``"unknown"`` — the provenance recorded on the
+      package. Languages without an import-root concept inherit
+      the empty ``"unknown"`` result.
+    """
+    del package_root
+    return (), "unknown"
 
   def extract_file(self, file_path, content, package_root=None):
     """Extract symbols + module imports from one file.
@@ -261,39 +332,6 @@ class LanguageAdapter:
     del package_root
     return (rel_path,)
 
-  @classmethod
-  def derive_import_roots(cls, rel_paths, manifest_hints):
-    """Derive a package's importable roots from its tree and manifests.
-
-    This is the detection half of the naming contract: the loader
-    walks the tree (gitignore-aware) and reads the manifests, then
-    delegates the language-specific ladder — declared roots first,
-    then layout conventions, then tree anchors — to the adapter,
-    which owns the language's import semantics. The derived roots
-    are stored on the package record and handed to every adapter
-    instance built for the package, so detection and naming cannot
-    drift apart.
-
-    Pure function of its arguments: no filesystem access (the
-    loader has already enumerated ``rel_paths``).
-
-    Args:
-      rel_paths: Package-root-relative POSIX paths of the files the
-        loader attributed to this language.
-      manifest_hints: Manifest-declared root spellings (``"<root>"``
-        at the tree root or ``"<prefix>/<root>"`` under a
-        ``package-dir`` prefix), as read from the manifests.
-
-    Returns:
-      tuple[tuple[str, ...], str]: ``(roots, origin)`` where
-      ``origin`` is ``"manifest"``, ``"derived"``, or ``"unknown"``
-      — the provenance recorded on the package. Languages without
-      an import-root concept inherit the empty ``"unknown"``
-      result.
-    """
-    del rel_paths, manifest_hints
-    return (), "unknown"
-
   @staticmethod
   def resolve_file_relative(raw_import, including_rel):
     """File-relative resolution for one import, or ``None``.
@@ -328,6 +366,22 @@ class LanguageAdapter:
     keys stay dotted names.
     """
     return raw_import.split(".")[0]
+
+  @staticmethod
+  def owns_lane_key(root):
+    """Whether this adapter's ``lane_key`` convention produced ``root``.
+
+    The inverse of :meth:`lane_key`: the lanes module asks every
+    registered adapter instead of hardcoding prefix spellings, so a
+    language with a distinct lane-key prefix registers its claim
+    here and the decoder needs no change. The default (bare dotted
+    root) claims nothing — unprefixed keys are the fallback.
+
+    Args:
+      root: A lane key (or verdict key) whose language is in question.
+    """
+    del root
+    return False
 
   @staticmethod
   def search_query(root, apis):

@@ -97,7 +97,8 @@ def test_macro_namespace_openers_rescue_with_correct_names(clang, tmp_path):
   with open(os.path.join(root, "widget.h"), "w", encoding="utf-8") as fh:
     fh.write(MACRO_HEADER)
 
-  result = CppAdapter(rescue_fn=_real_rescue(clang)).extract_file("widget.h",
+  result = CppAdapter(str(tmp_path),
+                      rescue_fn=_real_rescue(clang)).extract_file("widget.h",
                                                                   MACRO_HEADER,
                                                                   package_root=root)
 
@@ -117,7 +118,7 @@ def test_structural_parse_is_suspect_but_rescued(clang, tmp_path):
   with open(os.path.join(root, "widget.h"), "w", encoding="utf-8") as fh:
     fh.write(MACRO_HEADER)
 
-  adapter = CppAdapter(rescue_fn=_real_rescue(clang))
+  adapter = CppAdapter(str(tmp_path), rescue_fn=_real_rescue(clang))
   structural, _tree, _bytes = adapter._extract_structural("widget.h", MACRO_HEADER)
   # Partial-loss shape: gadget recovers WITHOUT its namespace; pump
   # (inside the mis-read region) is lost entirely.
@@ -138,7 +139,7 @@ def test_plausible_files_never_route_to_libclang(tmp_path):
   with open(os.path.join(root, "simple.h"), "w", encoding="utf-8") as fh:
     fh.write(PLAIN_HEADER)
 
-  result = CppAdapter(rescue_fn=_real_rescue(clang)).extract_file(
+  result = CppAdapter(str(tmp_path), rescue_fn=_real_rescue(clang)).extract_file(
       "simple.h", PLAIN_HEADER)
   assert result.backend == "tree_sitter"
   assert [s.qualified_name for s in result.symbols] == ["simple", "simple.do_it"]
@@ -151,7 +152,7 @@ def test_resolve_backend_tags_route_without_extracting(clang, tmp_path):
   with open(os.path.join(root, "simple.h"), "w", encoding="utf-8") as fh:
     fh.write(PLAIN_HEADER)
 
-  adapter = CppAdapter(rescue_fn=_real_rescue(clang))
+  adapter = CppAdapter(str(tmp_path), rescue_fn=_real_rescue(clang))
   assert adapter.resolve_backend("widget.h", MACRO_HEADER) == "libclang"
   assert adapter.resolve_backend("simple.h", PLAIN_HEADER) == "tree_sitter"
 
@@ -162,7 +163,8 @@ def test_pure_include_shim_stays_unrescued(tmp_path):
   with open(os.path.join(root, "simple.h"), "w", encoding="utf-8") as fh:
     fh.write(PLAIN_HEADER)
 
-  result = CppAdapter(rescue_fn=_real_rescue(clang)).extract_file("shim.h", SHIM_HEADER)
+  result = CppAdapter(str(tmp_path), rescue_fn=_real_rescue(clang)).extract_file(
+      "shim.h", SHIM_HEADER)
   assert result.backend == "tree_sitter"
   assert result.symbols == []
 
@@ -253,10 +255,12 @@ def test_libclang_imports_match_structural_spelling(tmp_path):
   with open(os.path.join(root, "suspect.h"), "w", encoding="utf-8") as fh:
     fh.write(macro_probe)
 
-  rescue = CppAdapter(rescue_fn=_real_rescue(clang)).extract_file("suspect.h",
+  rescue = CppAdapter(str(tmp_path),
+                      rescue_fn=_real_rescue(clang)).extract_file("suspect.h",
                                                                   macro_probe,
                                                                   package_root=root)
-  structural = CppAdapter(rescue_fn=_real_rescue(clang)).extract_file("reader.h",
+  structural = CppAdapter(str(tmp_path),
+                          rescue_fn=_real_rescue(clang)).extract_file("reader.h",
                                                                       source,
                                                                       package_root=root)
   got = rescue.module_imports.to_dict()
@@ -317,7 +321,7 @@ def test_parse_result_backend_tag_default(tmp_path):
     LANGUAGE_NAME = "dummy"
     EXTENSIONS = (".x",)
 
-  assert _Adapter().resolve_backend("f.x", "int x;\n") == "tree_sitter"
+  assert _Adapter(str(tmp_path)).resolve_backend("f.x", "int x;\n") == "tree_sitter"
   result = ParseResult(symbols=[], module_imports=None)
   assert result.backend == "tree_sitter"
   del tmp_path

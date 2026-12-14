@@ -250,7 +250,7 @@ class PackageRecord(_Record):
 
   ORIGIN_TYPES = ("local", "github", "git_url")
   LANGUAGES = LANGUAGE_TAGS
-  FACT_ORIGINS = ("derived", "manifest", "unverified", "unknown")
+  FACT_ORIGINS = ("derived", "manifest", "observed", "unverified", "unknown")
 
   _NESTED_RECORDS = (("install_spec", InstallSpec),)
   _TUPLE_LISTS = ("import_roots", "cmake_targets", "languages")

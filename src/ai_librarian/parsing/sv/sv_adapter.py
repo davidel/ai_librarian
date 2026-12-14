@@ -307,6 +307,11 @@ class SvAdapter(LanguageAdapter):
     return "sv:" + raw_import.split("::", 1)[0]
 
   @staticmethod
+  def owns_lane_key(root):
+    """Whether ``root`` is an ``"sv:"``-prefixed lane key (see `lane_key`)."""
+    return root.startswith("sv:")
+
+  @staticmethod
   def search_query(root):
     """Web-search query describing one external SV dependency root."""
     return f"{root} SystemVerilog library package"

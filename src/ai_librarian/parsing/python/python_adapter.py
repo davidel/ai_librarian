@@ -47,6 +47,8 @@ the class→method containment edges.
 
 import ast
 import keyword
+import os
+import re
 import sys
 
 from ai_librarian.models import (
@@ -70,7 +72,7 @@ __all__ = ["PythonAdapter"]
 #: Top-level directory names that never contribute import roots: they
 #: hold tests, docs, or runnable scripts rather than importable code.
 #: Matched by name at the import-root level only. Part of the
-#: derivation ladder in :meth:`PythonAdapter.derive_import_roots`.
+#: detection ladder in :meth:`PythonAdapter.detect_import_roots`.
 _NON_IMPORT_ROOT_DIRS = frozenset([
     "tests",
     "test",
@@ -130,6 +132,315 @@ def _anchor_roots(candidates):
     if _is_valid_import_root(top):
       roots.add(top)
   return tuple(sorted(roots))
+
+
+def _resolve_module(relative_path, roots):
+  """Dotted module for a ``.py`` path under the best-matching root.
+
+  The single resolver shared by naming (``module_prefix`` /
+  ``local_module_names``) and resolution (``interpretation``), so
+  the three can never drift apart. Segment-wise matching anywhere
+  in the path (``pkg`` does not match ``pkgx/mod.py``); the longest
+  matching root wins, ties broken by shallowest position — so
+  ``src/pkg/mod.py`` under root ``pkg`` resolves to ``pkg.mod``
+  however the tree above ``pkg/`` is laid out, and a bare
+  ``__init__.py`` at the root names the (first) root itself.
+  Returns ``None`` when the path sits under no declared root.
+  """
+  if not relative_path:
+    return None
+  stripped = relative_path[:-3] if relative_path.endswith(".py") else relative_path
+  parts = [part for part in stripped.split("/") if part]
+  if parts and parts[-1] == "__init__":
+    parts = parts[:-1]
+  if not parts:
+    return roots[0] if roots else None
+  best_start = None
+  best_len = 0
+  for root in roots or ():
+    root_parts = root.split(".")
+    if not root_parts or len(root_parts) > len(parts):
+      continue
+    for start in range(0, len(parts) - len(root_parts) + 1):
+      if parts[start:start + len(root_parts)] == root_parts:
+        if len(root_parts) > best_len:
+          best_start = start
+          best_len = len(root_parts)
+        break
+  if best_start is None:
+    return None
+  # Duplicated container (`httpx/httpx/_client.py` under root
+  # `httpx`): the same-named outer directory is a container, not a
+  # module segment — collapse consecutive repetitions of a
+  # single-segment root so naming mints `httpx._client`, never
+  # `httpx.httpx._client`.
+  if best_len == 1:
+    while (best_start + 1 < len(parts) and parts[best_start + 1] == parts[best_start]):
+      best_start += 1
+  return ".".join(parts[best_start:])
+
+
+def _python_rel_paths(package_root):
+  """Sorted package-root-relative ``.py`` paths under ``package_root``.
+
+  Walks only the directories detection needs — the tree root and a
+  ``src/`` container when present — with the conventional
+  never-importable directories (``.git``, ``venv``, caches, …)
+  pruned. Filesystem failures degrade to "no evidence" rather than
+  crashing adapter construction on a foreign tree.
+  """
+  found = []
+  for container in (package_root,):
+    if not os.path.isdir(container):
+      continue
+    for dirpath, dirnames, filenames in os.walk(container):
+      dirnames[:] = [
+          name for name in dirnames
+          if name not in _SKIP_DIRS and not name.startswith(".")
+      ]
+      for filename in filenames:
+        if filename.endswith(".py"):
+          relative = os.path.relpath(os.path.join(dirpath, filename), package_root)
+          found.append(relative.replace(os.sep, "/"))
+  return sorted(found)
+
+
+#: Directory names detection never descends into: VCS metadata,
+#: virtualenvs, caches, and build output — their ``.py`` files are
+#: not this package's importable code.
+_SKIP_DIRS = frozenset([
+    ".git",
+    ".hg",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".tox",
+    "node_modules",
+    "build",
+    "dist",
+])
+
+
+def _declared_roots(package_root, rel_paths):
+  """Manifest-declared roots the tree actually backs.
+
+  Reads the package's own build manifests — hatchling
+  ``packages``, setuptools ``packages``/``package-dir``, poetry
+  ``packages.include`` — and keeps spellings of the form ``<root>``
+  (at the tree root) or ``<prefix>/<root>`` (under a ``package-dir``
+  prefix) that have files backing them. Detection owns manifest
+  reading for its language; the generic loader no longer
+  interprets Python roots.
+  """
+  spellings = []
+  spellings.extend(_pyproject_declared(package_root))
+  spellings.extend(_setup_py_declared(package_root))
+  hints = []
+  for spelling in spellings:
+    parts = [part for part in spelling.strip().strip("/").split("/") if part]
+    if len(parts) == 1:
+      hints.append((parts[0], ""))
+    elif len(parts) == 2:
+      hints.append((parts[1], parts[0] + "/"))
+  surviving = []
+  for name, prefix in hints:
+    if not _is_valid_import_root(name):
+      continue
+    if any(
+        path.startswith(prefix + name + "/") or path == prefix + name + ".py"
+        for path in rel_paths):
+      surviving.append(name)
+  return tuple(sorted(set(surviving)))
+
+
+def _pyproject_declared(package_root):
+  """``packages`` spellings declared in the root ``pyproject.toml``."""
+  path = os.path.join(package_root, "pyproject.toml")
+  if not os.path.isfile(path):
+    return ()
+  try:
+    with open(path, "rb") as handle:
+      import tomllib
+      document = tomllib.load(handle)
+  except Exception:
+    return ()
+  if not isinstance(document, dict):
+    return ()
+  spellings = []
+  tool = document.get("tool")
+  if isinstance(tool, dict):
+    hatch = tool.get("hatch")
+    if isinstance(hatch, dict):
+      build = hatch.get("build")
+      targets = build.get("targets") if isinstance(build, dict) else None
+      wheel = targets.get("wheel") if isinstance(targets, dict) else None
+      packages = wheel.get("packages") if isinstance(wheel, dict) else None
+      if isinstance(packages, list):
+        spellings.extend(item for item in packages if isinstance(item, str))
+    setuptools = tool.get("setuptools")
+    if isinstance(setuptools, dict):
+      package_dir = setuptools.get("package-dir")
+      if not isinstance(package_dir, dict):
+        package_dir = {}
+      # `package-dir` maps package names to source directories and
+      # the "" key is the default prefix for every listed package —
+      # so `packages = ["pkg"]` + `package-dir = {"" = "src"}` names
+      # the on-disk `src/pkg`, not the root `src`.
+      default_prefix = package_dir.get("")
+      if not isinstance(default_prefix, str):
+        default_prefix = ""
+      default_prefix = default_prefix.strip().strip("/")
+      packages = setuptools.get("packages")
+      if isinstance(packages, list):
+        for item in packages:
+          if not isinstance(item, str):
+            continue
+          explicit = package_dir.get(item)
+          if isinstance(explicit, str) and explicit.strip().strip("/"):
+            spellings.append(f"{explicit.strip().strip('/')}/{item}")
+          elif default_prefix:
+            spellings.append(f"{default_prefix}/{item}")
+          else:
+            spellings.append(item)
+      for name, directory in package_dir.items():
+        if not name or not isinstance(directory, str):
+          continue
+        directory = directory.strip().strip("/")
+        if directory:
+          spellings.append(f"{directory}/{name}")
+  poetry = tool.get("poetry") if isinstance(tool, dict) else None
+  if isinstance(poetry, dict):
+    packages = poetry.get("packages")
+    if isinstance(packages, list):
+      for entry in packages:
+        if isinstance(entry, dict) and isinstance(entry.get("include"), str):
+          spellings.append(entry["include"])
+        elif isinstance(entry, str):
+          spellings.append(entry)
+  return tuple(spellings)
+
+
+def _setup_py_declared(package_root):
+  """``package_dir``/``packages`` spellings declared in ``setup.py``."""
+  path = os.path.join(package_root, "setup.py")
+  if not os.path.isfile(path):
+    return ()
+  try:
+    with open(path, "rb") as handle:
+      source = handle.read().decode("utf-8", errors="replace")
+    tree = ast.parse(source)
+  except Exception:
+    return ()
+  packages = []
+  package_dir = {}
+  for node in ast.walk(tree):
+    if not isinstance(node, ast.Assign):
+      continue
+    for target in node.targets:
+      if not (isinstance(target, ast.Name) and
+              target.id in ("package_dir", "packages")):
+        continue
+      try:
+        value = ast.literal_eval(node.value)
+      except Exception:
+        continue
+      if target.id == "packages" and isinstance(value, (list, tuple)):
+        packages.extend(item for item in value if isinstance(item, str))
+      elif target.id == "package_dir" and isinstance(value, dict):
+        package_dir.update({
+            name: directory
+            for name, directory in value.items()
+            if isinstance(name, str) and isinstance(directory, str)
+        })
+  # Same combination as the pyproject reader: listed packages take
+  # the `package_dir` default ("") prefix when they have no explicit
+  # entry; explicit entries name their own on-disk location.
+  default_prefix = package_dir.get("")
+  default_prefix = (default_prefix.strip().strip("/") if isinstance(
+      default_prefix, str) else "")
+  spellings = []
+  for item in packages:
+    explicit = package_dir.get(item)
+    if isinstance(explicit, str) and explicit.strip().strip("/"):
+      spellings.append(f"{explicit.strip().strip('/')}/{item}")
+    elif default_prefix:
+      spellings.append(f"{default_prefix}/{item}")
+    else:
+      spellings.append(item)
+  for name, directory in package_dir.items():
+    if not name:
+      continue
+    directory = directory.strip().strip("/")
+    if directory:
+      spellings.append(f"{directory}/{name}")
+  return tuple(spellings)
+
+
+def _observed_roots(package_root, rel_paths):
+  """Roots evidenced by the package importing itself.
+
+  Every top-level name the package's own sources import that also
+  exists on disk — a directory (file-backed) at the tree root or
+  under ``src/``, or a bare module — is observed import evidence.
+  A candidate whose directory sits directly under a single
+  container directory shared by all candidates collapses that
+  container: ``httpx/httpx/…`` makes ``httpx`` the root, never
+  ``httpx.httpx`` (duplication is a detection outcome here, not a
+  special case in naming). Names that are stdlib or third-party
+  spellings without on-disk backing never count.
+  """
+  present = set()
+  for path in rel_paths:
+    parts = path.split("/")
+    if len(parts) == 1:
+      candidate = parts[0][:-3]
+      if _is_valid_import_root(candidate):
+        present.add(candidate)
+      continue
+    present.add(parts[0])
+    if parts[0] == "src" and len(parts) >= 2:
+      present.add(parts[1])
+  stdlib = set(sys.stdlib_module_names) if hasattr(sys,
+                                                   "stdlib_module_names") else set()
+  imported = _self_import_names(package_root, rel_paths)
+  observed = sorted(name for name in imported
+                    if name in present and _is_valid_import_root(name) and
+                    name not in stdlib and name not in _NON_IMPORT_ROOT_DIRS)
+  if not observed:
+    return ()
+  # Duplication as a detection outcome: a candidate whose package
+  # directory is nested inside a same-named container directory
+  # (`httpx/httpx/...`) is still just root `httpx` — detection
+  # reports the name once, and `_resolve_module` collapses the
+  # duplicated segment when naming. (`src/<root>/` containers need
+  # no collapse: resolution already starts at the root segment.)
+  return tuple(observed)
+
+
+def _self_import_names(package_root, rel_paths):
+  """Top-level names imported by the package's own ``.py`` sources.
+
+  Reads absolute ``import x[.y]`` / ``from x[.y] import …`` spellings
+  from every collected source (relative imports carry no root
+  evidence). Unreadable files contribute nothing. This is evidence
+  gathering only — the caller cross-checks each name against the
+  on-disk tree, so third-party spellings never become roots.
+  """
+  names = set()
+  pattern = re.compile(r"^\s*(?:import|from)\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
+  for rel_path in rel_paths:
+    path = os.path.join(package_root, *rel_path.split("/"))
+    try:
+      with open(path, "rb") as handle:
+        text = handle.read().decode("utf-8", errors="replace")
+    except OSError:
+      continue
+    for match in pattern.finditer(text):
+      names.add(match.group(1))
+  return names
 
 
 class _ModuleHeaderData:
@@ -199,107 +510,92 @@ class PythonAdapter(LanguageAdapter):
     package prefix), and ``a/b/__init__.py`` collapses to ``a.b`` —
     the package-marker convention that distinguishes Python module
     paths from filesystem paths. Paths are phrased against the
-    instance's ``import_roots``: in a ``src``-layout package rooted
-    at ``pkg``, ``src/pkg/mod.py`` contributes ``pkg``/``pkg.mod``,
-    never ``src.…`` — import statements resolve to the root, not
-    to the directory that happens to contain it.
+    instance's detected ``package_roots``: in a ``src``-layout
+    package rooted at ``pkg``, ``src/pkg/mod.py`` contributes
+    ``pkg``/``pkg.mod``, never ``src.…`` — import statements resolve
+    to the root, not to the directory that happens to contain it.
+    A file under no detected root contributes nothing (the honest
+    answer: no import can spell it). ``package_root`` is accepted
+    for interface parity; the instance is already path-bound.
 
-    Args mirror :meth:`LanguageAdapter.local_module_names`; ``rel_path``
-    is always ``.py``-suffixed here because anchors are contributed
-    per routed adapter.
+    ``rel_path`` is always ``.py``-suffixed here because anchors are
+    contributed per routed adapter.
     """
     del package_root
-    parts = self._import_parts(rel_path)
+    module = _resolve_module(rel_path, self.package_roots)
+    if module is None:
+      return set()
+    parts = module.split(".")
     return {".".join(parts[:depth]) for depth in range(1, len(parts) + 1)}
 
   def module_prefix(self, file_path):
     """Dotted module path from a package-root-relative ``.py`` path.
 
     ``pkg/mod.py`` → ``pkg.mod``; ``pkg/__init__.py`` → ``pkg``. Python
-    qualified names are ``mod.fn``: the module prefix
-    makes intra-package symbol ids unique across files
-    both define ``helper``) and gives Phase 3's import gate the exact
+    qualified names are ``mod.fn``: the module prefix makes
+    intra-package symbol ids unique across files (two modules both
+    defining ``helper``) and gives Phase 3's import gate the exact
     dotted names import statements resolve to.
 
-    Phrased against the instance's ``import_roots`` (see
-    :meth:`local_module_names`): path segments before the declared
-    root (the conventional ``src/`` layout directory above all) are
-    dropped. With no roots declared the path is taken verbatim —
-    the pre-root-awareness convention, kept for rootless contexts.
+    Phrased against the instance's detected roots (see
+    :meth:`local_module_names`) via the same resolver, so naming
+    and resolution cannot drift. A file under no detected root
+    keeps its path segments verbatim — extraction must still mint
+    stable names for script-style trees with no importable root;
+    :meth:`interpretation` remains the strict side (``None``).
     """
-    return ".".join(self._import_parts(file_path))
-
-  @classmethod
-  def derive_import_roots(cls, rel_paths, manifest_hints):
-    """Python root ladder: manifest declarations, then layout, then tree.
-
-    Precedence (unchanged from when this lived in the source loader):
-    manifest-declared hints that survive the tree check; then the
-    ``src/`` layout convention (any ``src/<root>/…`` path contributes
-    ``<root>``); then tree anchors (top-level packages and bare
-    modules, minus the non-import directories below). ``rel_paths``
-    are the loader's package-root-relative ``.py`` paths in POSIX
-    form; hints are the manifest spellings (``"<root>"`` or
-    ``"<prefix>/<root>"``).
-    """
-    candidates = list(rel_paths or ())
-    if not candidates:
-      return (), "unknown"
-    hints = []
-    for hint in manifest_hints or ():
-      parts = hint.rstrip("/").split("/")
-      if len(parts) == 2 and parts[0]:
-        hints.append((parts[1], parts[0] + "/"))
-      elif len(parts) == 1 and parts[0]:
-        hints.append((parts[0], ""))
-    if hints:
-      surviving = []
-      for name, prefix in hints:
-        if not _is_valid_import_root(name):
-          continue
-        if any(
-            path.startswith(prefix + name + "/") or path == prefix + name + ".py"
-            for path in candidates):
-          surviving.append(name)
-      if surviving:
-        return tuple(sorted(set(surviving))), "manifest"
-    src_roots = _src_layout_roots(candidates)
-    if src_roots:
-      return src_roots, "derived"
-    anchors = _anchor_roots(candidates)
-    if anchors:
-      return anchors, "derived"
-    return (), "unknown"
-
-  def _import_parts(self, rel_path):
-    """Path segments of ``rel_path`` from its best-matching root on.
-
-    Segment-wise matching (``pkg`` does not match ``pkgx/mod.py``).
-    The best match is the longest declared root occurring in the
-    path, at the shallowest position; segments above it are
-    dropped — that is the whole point: ``src/pkg/mod.py`` under
-    root ``pkg`` is the module ``pkg.mod``, however the tree above
-    ``pkg/`` is laid out. With no roots declared (or no root
-    occurring in the path) the path's own segments are returned
-    unchanged; ``__init__`` collapses last, after stripping.
-    """
-    stripped = rel_path[:-3] if rel_path.endswith(".py") else rel_path
+    module = _resolve_module(file_path, self.package_roots)
+    if module is not None:
+      return module
+    stripped = file_path[:-3] if file_path.endswith(".py") else file_path
     parts = [part for part in stripped.split("/") if part]
-    best_start = None
-    best_len = 0
-    for root in self.package_roots:
-      root_parts = root.split(".")
-      for start in range(0, len(parts) - len(root_parts) + 1):
-        if parts[start:start + len(root_parts)] == root_parts:
-          if len(root_parts) > best_len:
-            best_start = start
-            best_len = len(root_parts)
-          break
-    if best_start is not None:
-      parts = parts[best_start:]
     if parts and parts[-1] == "__init__":
       parts = parts[:-1]
-    return parts
+    return ".".join(parts)
+
+  @staticmethod
+  def detect_import_roots(package_root):
+    """Detect this package's import roots from its on-disk tree.
+
+    Runs in ``__init__`` (via the base-class hook) against the bound
+    package root — the adapter owns detection because only it knows
+    Python's import semantics. The ladder, in precedence order:
+
+    1. *Manifest-declared* (``"manifest"``): hatchling
+       ``packages``, setuptools ``packages``/``package-dir``, poetry
+       ``packages.include`` in ``pyproject.toml``/``setup.py``,
+       keeping only spellings the tree actually backs.
+    2. *Observed* (``"observed"``): top-level names the package's
+       own sources actually import (``import httpx`` /
+       ``from httpx import …``) that exist on disk at the tree root
+       or under ``src/`` — the package importing itself is the
+       strongest evidence a name is a root. A name whose directory
+       sits under a single container directory collapses that
+       container (``httpx/httpx/…`` → root ``httpx``):
+       duplication is a detection outcome, not a special case in
+       naming.
+    3. *Layout/anchor* (``"derived"``): the ``src/`` convention,
+       then top-level packages/bare modules minus the
+       non-import directories.
+
+    Returns ``((), "unknown")`` when nothing is found (e.g. the
+    Python adapter bound to a non-Python tree such as a C++ repo):
+    detection never invents roots and never crashes on foreign
+    trees.
+    """
+    rel_paths = _python_rel_paths(package_root)
+    if not rel_paths:
+      return (), "unknown"
+    declared = _declared_roots(package_root, rel_paths)
+    if declared:
+      return declared, "manifest"
+    observed = _observed_roots(package_root, rel_paths)
+    if observed:
+      return observed, "observed"
+    derived = _src_layout_roots(rel_paths) or _anchor_roots(rel_paths)
+    if derived:
+      return derived, "derived"
+    return (), "unknown"
 
   @staticmethod
   def interpretation(record, package):
@@ -311,12 +607,15 @@ class PythonAdapter(LanguageAdapter):
     the leaf (a top-level module defining a same-named symbol),
     where a plain import is the honest form. ``None`` when the path
     sits under no declared root — the honest answer, since imports
-    under other roots would not resolve.
+    under other roots would not resolve. Resolution uses the same
+    segment resolver as naming (longest matching root segment
+    anywhere in the path), so a ``src/``-layout file resolves
+    exactly the module ``extract_file`` minted.
     """
     coordinates = record.get("coordinates") or {}
     relative_path = coordinates.get("relative_path") or ""
     roots = list(package.get("import_roots") or [])
-    module = PythonAdapter._module_path(relative_path, roots)
+    module = _resolve_module(relative_path, roots)
     if module is None:
       return None
     qualified_name = record.get("qualified_name") or ""
@@ -343,32 +642,11 @@ class PythonAdapter(LanguageAdapter):
   def _module_path(relative_path, roots):
     """Dotted module for a `.py` path under the best-matching root.
 
-    Matching is segment-wise (``pkg`` does not match ``pkgx/mod.py``)
-    and the longest matching root wins, so nested roots resolve to
-    the most specific declared layout. Returns None when the path
-    sits under no declared root — the honest answer, since import
-    statements under other roots would not resolve to this file.
+    Kept as the resolver's public alias: segment-wise matching
+    (``pkg`` does not match ``pkgx/mod.py``), longest root wins,
+    ``None`` when the path sits under no declared root.
     """
-    if not relative_path:
-      return None
-    stripped = relative_path[:-3] if relative_path.endswith(".py") else relative_path
-    parts = [part for part in stripped.split("/") if part]
-    if parts and parts[-1] == "__init__":
-      parts = parts[:-1]
-    if not parts:
-      # A bare `__init__.py` at the import root names the root itself.
-      return roots[0] if roots else None
-    best = None
-    for root in roots:
-      root_parts = root.split(".")
-      if parts[:len(root_parts)] == root_parts and len(parts) >= len(root_parts):
-        if best is None or len(root_parts) > len(best):
-          best = root_parts
-    if best is None:
-      return None
-    if len(parts) == len(best):
-      return ".".join(best)
-    return ".".join(parts)
+    return _resolve_module(relative_path, roots)
 
   @staticmethod
   def _symbol_ref_path(module, qualified_name):

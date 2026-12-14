@@ -332,6 +332,11 @@ class CppAdapter(_CppScanMixin, _CppWalkMixin, LanguageAdapter):
     return f"cpp:{raw_import}"
 
   @staticmethod
+  def owns_lane_key(root):
+    """Whether ``root`` is a ``"cpp:"``-prefixed lane key (see `lane_key`)."""
+    return root.startswith("cpp:")
+
+  @staticmethod
   def search_query(root, apis):
     """Websearch query for one unresolvable external dependency.
 

@@ -1029,52 +1029,14 @@ def _derive_package_facts(package_root, manifests, languages):
       facts["cmake_origin"] = "manifest"
   if scripts:
     facts["script_names"] = scripts
-  roots, origin = _derive_import_roots(package_root, manifests, languages)
-  facts["import_roots"] = roots
-  facts["import_origin"] = origin
+  # Import roots are NOT derived here: root detection is the owning
+  # language adapter's job (it alone knows the language's import
+  # semantics — manifests, self-import evidence, layout). The parse
+  # stage constructs path-bound adapters and publishes each one's
+  # detected roots/origin onto the package record before any
+  # persistence, so the loader stays language-agnostic: it loads
+  # files and manifests, it does not interpret roots.
   return facts
-
-
-def _files_for_language(package_root, extension):
-  """All files with ``extension`` under the root, POSIX-relative, sorted."""
-  gitignore = gitignore_dirs(package_root)
-  found = []
-  for current, dirs, files in os.walk(package_root):
-    dirs[:] = [d for d in dirs if not is_ignored_dir(d, gitignore)]
-    for filename in files:
-      if filename.endswith(extension):
-        relative = os.path.relpath(os.path.join(current, filename), package_root)
-        found.append(relative.replace(os.sep, "/"))
-  return sorted(found)
-
-
-def _derive_import_roots(package_root, manifests, languages):
-  """Return (roots, origin) by delegating to the language adapters.
-
-  The loader enumerates the tree and reads the manifests; *which*
-  roots those facts imply is language semantics, so each
-  participating language's adapter derives from the same evidence
-  via :meth:`LanguageAdapter.derive_import_roots` and the first
-  non-empty result wins (manifest-declared ladders are decisive;
-  tree-derived ladders agree across languages by construction —
-  they read the same tree). Languages without an import-root
-  concept contribute nothing.
-  """
-  ensure_adapters_registered()
-  hints = []
-  for manifest in manifests:
-    hints.extend(manifest.import_hints or ())
-  for language in languages:
-    adapter_cls = adapter_for_language(language)
-    if adapter_cls is None:
-      continue
-    candidates = []
-    for extension in adapter_cls.EXTENSIONS:
-      candidates.extend(_files_for_language(package_root, extension))
-    roots, origin = adapter_cls.derive_import_roots(sorted(candidates), hints)
-    if roots:
-      return roots, origin
-  return (), "unknown"
 
 
 def _detect_languages(package_root, manifests):
@@ -1114,5 +1076,5 @@ def _detect_languages(package_root, manifests):
   if present:
     return present
   raise SourceLoadError(
-      f"Cannot determine the language of {package_root!r}: no Python or "
-      "C++ manifests and no .py/.cpp/.hpp sources")
+      f"Cannot determine the language of {package_root!r}: no Python, "
+      "C++, or SystemVerilog manifests and no .py/.cpp/.hpp/.sv sources")
