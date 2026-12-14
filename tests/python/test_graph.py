@@ -9,10 +9,11 @@ so all ids below look like ``::mod.Class.method``.
 """
 
 import pytest
-from tests.python.conftest import rootless_adapter
 
 from ai_librarian.indexer.graph import SymbolGraph
 from ai_librarian.parsing.python.python_adapter import PythonAdapter
+
+from .conftest import rootless_adapter
 
 
 def _adapter():

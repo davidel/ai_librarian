@@ -10,12 +10,13 @@ invisible, token edits are not).
 """
 
 import pytest
-from tests.python.conftest import rootless_adapter
 
 from ai_librarian.indexer.lanes import lane_language, lane_root
 from ai_librarian.parsing.adapters import ensure_adapters_registered
 from ai_librarian.parsing.base import adapter_for_language, get_adapter
 from ai_librarian.parsing.sv.sv_adapter import SvAdapter
+
+from .conftest import rootless_adapter
 
 
 @pytest.fixture(scope="module", autouse=True)

@@ -11,12 +11,13 @@ import json
 import os
 
 import pytest
-from tests.python.conftest import rootless_adapter
 
 from ai_librarian.indexer.pipeline import IndexPipeline
 from ai_librarian.llm.transport import FakeLLM
 from ai_librarian.models import PackageRecord
 from ai_librarian.parsing.cpp.cpp_adapter import CppAdapter
+
+from .conftest import rootless_adapter
 
 # C++ files must contribute directory and file-name anchors to the
 # gate's local-modules set, so quoted sibling includes ("core.h",

@@ -8,11 +8,12 @@ the rootless-naming convention these extraction tests pin.
 """
 
 import pytest
-from tests.python.conftest import rootless_adapter
 
 from ai_librarian.models import ExtractedSymbol
 from ai_librarian.parsing.base import get_adapter
 from ai_librarian.parsing.python.python_adapter import PythonAdapter
+
+from .conftest import rootless_adapter
 
 
 def _extract(source):
