@@ -10,6 +10,7 @@ import json
 import os
 
 import pytest
+import yaml
 
 from ai_librarian.cli import main
 from ai_librarian.config.errors import ConfigError
@@ -524,15 +525,72 @@ def _index_lib_for_queries(tmp_path, monkeypatch):
 
 def test_search_subcommand_json(tmp_path, monkeypatch, capsys):
   _index_lib_for_queries(tmp_path, monkeypatch)
+  out_path = str(tmp_path / "results.json")
   code = main([
       "--log_level", "error", "search", "helper", "--lang", "python", "--no-rewrite",
-      "--no-rerank", "--limit", "5", "--json"
+      "--no-rerank", "--limit", "5", "--output", out_path
   ])
   assert code == 0
-  results = json.loads(capsys.readouterr().out)
+  assert capsys.readouterr().out == ""
+  with open(out_path, encoding="utf-8") as handle:
+    results = json.load(handle)
   names = [r["qualified_name"] for r in results]
   assert any(n.endswith("helper") for n in names)
   assert "source_text" not in results[0]
+
+
+def test_search_subcommand_yaml(tmp_path, monkeypatch, capsys):
+  _index_lib_for_queries(tmp_path, monkeypatch)
+  json_path = str(tmp_path / "results.json")
+  yaml_path = str(tmp_path / "results.yaml")
+  search_args = [
+      "--log_level", "error", "search", "helper", "--lang", "python", "--no-rewrite",
+      "--no-rerank", "--limit", "5"
+  ]
+  assert main(search_args + ["--output", json_path]) == 0
+  assert main(search_args + ["--output", yaml_path]) == 0
+  assert capsys.readouterr().out == ""
+  with open(json_path, encoding="utf-8") as handle:
+    expected = json.load(handle)
+  with open(yaml_path, encoding="utf-8") as handle:
+    assert yaml.safe_load(handle.read()) == expected
+
+
+def test_search_subcommand_text_output(tmp_path, monkeypatch, capsys):
+  _index_lib_for_queries(tmp_path, monkeypatch)
+  out_path = str(tmp_path / "results.txt")
+  code = main([
+      "--log_level", "error", "search", "helper", "--lang", "python", "--no-rewrite",
+      "--no-rerank", "--limit", "5", "--output", out_path
+  ])
+  assert code == 0
+  assert capsys.readouterr().out == ""
+  with open(out_path, encoding="utf-8") as handle:
+    text = handle.read()
+  assert "helper" in text
+  assert "No matches" not in text
+
+
+def test_search_subcommand_output_extension_rejected(tmp_path, monkeypatch):
+  _index_lib_for_queries(tmp_path, monkeypatch)
+  out_path = str(tmp_path / "results.csv")
+  with pytest.raises(SystemExit) as excinfo:
+    main([
+        "--log_level", "error", "search", "helper", "--lang", "python", "--no-rewrite",
+        "--no-rerank", "--output", out_path
+    ])
+  assert excinfo.value.code == 2
+  assert not os.path.exists(out_path)
+
+
+def test_search_subcommand_json_flag_removed(tmp_path, monkeypatch):
+  _index_lib_for_queries(tmp_path, monkeypatch)
+  with pytest.raises(SystemExit) as excinfo:
+    main([
+        "--log_level", "error", "search", "helper", "--lang", "python", "--no-rewrite",
+        "--no-rerank", "--json"
+    ])
+  assert excinfo.value.code == 2
 
 
 def test_search_subcommand_table_output(tmp_path, monkeypatch, capsys):
@@ -589,21 +647,74 @@ def test_fetch_source_subcommand_local(tmp_path, monkeypatch, capsys):
                                                   ast_hash="ast-h")))
   store.put_file("local:mylib", "mod_a.py", "def helper(x):\n    return x + 1\n")
   store.close()
-  code = main(["--log_level", "error", "fetch-source", "local:mylib|helper", "--json"])
+  out_path = str(tmp_path / "fetch.json")
+  code = main([
+      "--log_level", "error", "fetch-source", "local:mylib|helper", "--output", out_path
+  ])
   captured = capsys.readouterr()
   assert code == 0
-  result = json.loads(captured.out)
+  assert captured.out == ""
+  with open(out_path, encoding="utf-8") as handle:
+    result = json.load(handle)
   assert result["source_text"] == "def helper(x):\n    return x + 1\n"
   assert result["source_location"] == "index"
+
+
+def test_fetch_source_yaml_output(tmp_path, monkeypatch, capsys):
+  db = str(tmp_path / "index.db")
+  _patch_cli(monkeypatch, FakeLLM(model="m1"), db)
+  store = SQLiteIndexStore(uri=db, embedding_dimension=FakeLLM.FAKE_DIM)
+  store.upsert_package(
+      PackageRecord(package_id="local:mylib",
+                    name="mylib",
+                    version="v1",
+                    language="python",
+                    origin_type="local",
+                    root_folder_name="mylib"))
+  store.upsert_symbol(
+      SymbolMetadata(symbol_id="local:mylib|helper",
+                     package_id="local:mylib",
+                     language="python",
+                     kind="function",
+                     qualified_name="helper",
+                     signature="def helper(x): ...",
+                     summary="adds one",
+                     parameters_desc={},
+                     coordinates=SourceCoordinate(package_id="local:mylib",
+                                                  version="v1",
+                                                  relative_path="mod_a.py",
+                                                  start_line=1,
+                                                  end_line=2,
+                                                  ast_hash="ast-h")))
+  store.put_file("local:mylib", "mod_a.py", "def helper(x):\n    return x + 1\n")
+  store.close()
+  yaml_path = str(tmp_path / "fetch.yaml")
+  json_path = str(tmp_path / "fetch.json")
+  fetch_args = ["--log_level", "error", "fetch-source", "local:mylib|helper"]
+  assert main(fetch_args + ["--output", json_path]) == 0
+  assert main(fetch_args + ["--output", yaml_path]) == 0
+  captured = capsys.readouterr()
+  assert captured.out == ""
+  with open(json_path, encoding="utf-8") as handle:
+    expected = json.load(handle)
+  with open(yaml_path, encoding="utf-8") as handle:
+    text = handle.read()
+  assert yaml.safe_load(text) == expected
+  assert "source_text: |" in text
+  assert "return x + 1" in text
 
 
 def test_fetch_source_unknown_id_exits_1(tmp_path, monkeypatch, capsys):
   db = str(tmp_path / "index.db")
   _patch_cli(monkeypatch, FakeLLM(model="m1"), db)
-  code = main(["--log_level", "error", "fetch-source", "local:mylib|nope", "--json"])
+  out_path = str(tmp_path / "fetch.json")
+  code = main([
+      "--log_level", "error", "fetch-source", "local:mylib|nope", "--output", out_path
+  ])
   captured = capsys.readouterr()
   assert code == 1
   assert "Unknown symbol_id" in captured.err
+  assert not os.path.exists(out_path)
 
 
 def test_mcp_subcommand_serves(monkeypatch, tmp_path):

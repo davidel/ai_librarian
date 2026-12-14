@@ -1,5 +1,6 @@
 """Tests for multi-profile configuration."""
 
+import json
 import logging
 import os
 
@@ -207,6 +208,24 @@ def test_yaml_config_file(tmp_path):
   config = load_config(path=str(config_file), environ={})
   profile = config.llm_profile("query_llm")
   assert profile.model == "qwen2.5:7b"
+  assert profile.max_tokens == 1024
+
+
+def test_json_config_file(tmp_path):
+  # JSON is a YAML subset, so .json configs load through the same
+  # path as .yaml; quoted JSON strings stay strings ("yes" does not
+  # become a YAML 1.1 boolean).
+  config_file = tmp_path / "cfg.json"
+  config_file.write_text(
+      json.dumps({"llm": {
+          "query_llm": {
+              "model": "yes",
+              "max_tokens": 1024,
+          }
+      }}))
+  config = load_config(path=str(config_file), environ={})
+  profile = config.llm_profile("query_llm")
+  assert profile.model == "yes"
   assert profile.max_tokens == 1024
 
 

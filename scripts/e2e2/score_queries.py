@@ -30,6 +30,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 
 # (query, expected full qualified name that must appear exactly among
 # the top-N hits). The golden set for the demo_repo fixture.
@@ -202,23 +203,26 @@ def _run_query(config, language, query, expected, limit, timeout):
   failures surface as ``error`` instead of a silent miss.
   """
   result = {"rank": None, "top_hit": None, "error": None}
-  proc = subprocess.run([
-      sys.executable, "-m", "ai_librarian.cli", "--config-file", config, "search",
-      query, "--lang", language, "--limit",
-      str(limit), "--json"
-  ],
-                        capture_output=True,
-                        text=True,
-                        timeout=timeout)
-  if proc.returncode != 0:
-    detail = (proc.stderr or proc.stdout or "").strip()
-    result["error"] = detail[-500:] if detail else f"cli exited {proc.returncode}"
-    return result
-  try:
-    payload = json.loads(proc.stdout)
-  except ValueError as error:
-    result["error"] = f"invalid JSON from cli search: {error}"
-    return result
+  with tempfile.TemporaryDirectory() as tmpdir:
+    out_path = os.path.join(tmpdir, "results.json")
+    proc = subprocess.run([
+        sys.executable, "-m", "ai_librarian.cli", "--config-file", config, "search",
+        query, "--lang", language, "--limit",
+        str(limit), "--output", out_path
+    ],
+                          capture_output=True,
+                          text=True,
+                          timeout=timeout)
+    if proc.returncode != 0:
+      detail = (proc.stderr or proc.stdout or "").strip()
+      result["error"] = detail[-500:] if detail else f"cli exited {proc.returncode}"
+      return result
+    try:
+      with open(out_path, encoding="utf-8") as handle:
+        payload = json.load(handle)
+    except (OSError, ValueError) as error:
+      result["error"] = f"invalid JSON from cli search: {error}"
+      return result
   if not isinstance(payload, list):
     result["error"] = "cli search payload is not a list"
     return result

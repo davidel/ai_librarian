@@ -92,7 +92,8 @@ profile's chat model unless you give the profile its own
 embedder, and once a store exists its dimension and model are
 pinned, so reopening it with different ones is refused.
 
-The CLI selects the config file with `--config-file`.
+The CLI selects the config file with `--config-file` (YAML,
+JSON, or TOML, detected by extension).
 `AI_LIBRARIAN_CONFIG` points at the same file for the MCP server
 (which takes no flags). Precedence overall: CLI flags and
 per-invocation `--config` overrides, then `AI_LIBRARIAN_*`
@@ -141,8 +142,10 @@ plus the package block and interpretation described below.
 Exit codes for search and fetch: `0` success (an empty search
 prints `No matches`), `1` refused (unknown `symbol_id`, or a
 search the engine rejects, e.g. against an empty index), `2`
-invalid query. Add `--json` to either command for
-machine-readable output.
+invalid query. Add `--output PATH` to either command to write
+the result to a file instead of stdout; the format is detected
+from the extension (`.json`, `.yaml`/`.yml`, or `.txt` for the
+human-readable listing above).
 
 ### 4. Let your agent use it (MCP)
 
@@ -186,18 +189,18 @@ prototypes, DPI imports, and module instantiations.
 
 A worked example against `scripts/e2e2/demo_repo` (the `pkglab`
 fixture), captured from a real index. The same shapes come back
-from the CLI (`search --json`, `fetch-source --json`) and from
-the MCP tools (`search_library`, `fetch_symbol_source`). The
-tools return JSON on the wire; the payloads are rendered as
-YAML here, as the same data, because the source reads better
-that way.
+from the CLI (`search`/`fetch-source` with `--output`, format
+detected from the file extension) and from the MCP tools
+(`search_library`, `fetch_symbol_source`). The tools return
+JSON on the wire; the payloads are rendered as YAML here, as
+the same data, because the source reads better that way.
 
 **1. Ask a natural-language question, get ranked candidates.**
 Search never returns source text — it returns identity plus the
 LLM-written summary, so an agent can pick what to read:
 
 ```Shell
-ai-librarian search "standard deviation of latency samples" --lang python --json
+ai-librarian search "standard deviation of latency samples" --lang python --output search.yaml
 # MCP: search_library(query="standard deviation of latency samples",
 #                      language="python")
 ```
@@ -227,7 +230,7 @@ targets, entry-point scripts) and an `interpretation` block (how
 to import or include the symbol). The complete payload:
 
 ```Shell
-ai-librarian fetch-source 'local:demo_repo|pkglab.stats.stddev' --json
+ai-librarian fetch-source 'local:demo_repo|pkglab.stats.stddev' --output fetch.yaml
 # MCP: fetch_symbol_source(symbol_id="local:demo_repo|pkglab.stats.stddev")
 ```
 

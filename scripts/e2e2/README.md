@@ -109,7 +109,7 @@ root-relative). The rig lives in `scripts/e2e2/`.
 
     # 4) optional: eyeball individual symbols through the CLI
     python3 -m ai_librarian.cli --config-file scripts/e2e2/config.yaml \
-        fetch-source "<symbol_id from search --json output>"
+        fetch-source "<symbol_id from search --output output>"
 
 ## External fixtures (httpx, attrs, fmt, nlohmann-json)
 

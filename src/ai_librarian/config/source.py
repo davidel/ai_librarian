@@ -12,10 +12,14 @@ from ai_librarian.config.errors import ConfigError
 
 
 def _read_config_file(path):
-  """Load a TOML/YAML config file into a dict; empty dict if missing."""
+  """Load a TOML/YAML/JSON config file into a dict.
+
+  JSON is a subset of YAML, so ``.json`` files go through the same
+  ``yaml.safe_load`` path as ``.yaml``/``.yml``.
+  """
   with open(path) as handle:
     text = handle.read()
-  if path.endswith((".yaml", ".yml")):
+  if path.endswith((".yaml", ".yml", ".json")):
     data = yaml.safe_load(text) or {}
     if not isinstance(data, dict):
       raise ConfigError("Config root must be a mapping")

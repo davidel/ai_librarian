@@ -21,8 +21,9 @@ Config file discovery order (first existing file wins):
      `~/.ai_librarian/config.yaml`, `/etc/ai_librarian/config.yaml`
   4. Built-in `DEFAULTS` (lowest precedence)
 
-Both YAML (`.yaml`/`.yml`) and TOML (`.toml`, via `tomllib` or `tomli`)
-parse into the same nested `dict` structure, so the rest of the config
+Both YAML (`.yaml`/`.yml`), JSON (`.json`, a subset of YAML read with
+the same loader), and TOML (`.toml`, via `tomllib` or `tomli`) parse
+into the same nested `dict` structure, so the rest of the config
 layer never needs to know which format was read.
 
 Why `load_config` returns a plain `Config` object rather than a raw dict:

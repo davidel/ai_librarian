@@ -55,6 +55,8 @@ import logging
 import os
 import sys
 
+import yaml
+
 from ai_librarian import service
 from ai_librarian.config.defaults import QUERY_SEARCH_LIMIT
 from ai_librarian.config.loader import load_config
@@ -684,49 +686,126 @@ def _run_wave(wave,
         queue.append(dep_target)
 
 
-def _print_search_results(results, as_json):
-  """One line per hit by default; full JSON documents with --json."""
-  if as_json:
-    print(json.dumps(results, indent=2))
-    return
+_OUTPUT_SUFFIXES = {
+    ".json": "json",
+    ".yaml": "yaml",
+    ".yml": "yaml",
+    ".txt": "text",
+}
+
+
+def _output_format(value):
+  """argparse type: validate --output by extension before any real work.
+
+  Returns ``(path, format)``; the format is detected from the path's
+  extension (``.json``, ``.yaml``/``.yml``, ``.txt``).
+  """
+  suffix = os.path.splitext(value)[1].lower()
+  fmt = _OUTPUT_SUFFIXES.get(suffix)
+  if fmt is None:
+    raise argparse.ArgumentTypeError(
+        f"--output {value!r}: supported extensions are .json, .yaml, .yml, .txt")
+  return (value, fmt)
+
+
+class _LiteralStr(str):
+  """A string rendered as a YAML literal block (values only, never keys)."""
+
+
+class _OutputDumper(yaml.SafeDumper):
+  pass
+
+
+_OutputDumper.add_representer(
+    _LiteralStr, lambda dumper, data: dumper.represent_scalar(
+        "tag:yaml.org,2002:str", data, style="|"))
+
+
+def _mark_literal(data):
+  """Wrap multiline string values so YAML renders them as literal blocks."""
+  if isinstance(data, str):
+    return _LiteralStr(data) if "\n" in data else data
+  if isinstance(data, list):
+    return [_mark_literal(item) for item in data]
+  if isinstance(data, dict):
+    return {key: _mark_literal(value) for key, value in data.items()}
+  return data
+
+
+def _dump_structured(data, fmt):
+  """Render structured query data as JSON or YAML text."""
+  if fmt == "json":
+    return json.dumps(data, indent=2) + "\n"
+  return yaml.dump(_mark_literal(data),
+                   Dumper=_OutputDumper,
+                   default_flow_style=False,
+                   sort_keys=False,
+                   allow_unicode=True)
+
+
+def _render_search_text(results):
+  """The human-readable search listing, as a string."""
   if not results:
-    print("No matches")
-    return
+    return "No matches\n"
+  lines = []
   width = max(len(r["symbol_id"] or "") for r in results)
   for result in results:
     summary = (result.get("summary") or "").splitlines()[0][:60]
-    print(f"{result['symbol_id']:<{width}}  "
-          f"{result.get('package_name') or '-':<12}  {summary}")
+    lines.append(f"{result['symbol_id']:<{width}}  "
+                 f"{result.get('package_name') or '-':<12}  {summary}")
+  return "\n".join(lines) + "\n"
 
 
-def _print_fetch_result(result, as_json):
-  """Labeled fields + source text by default; full JSON with --json."""
-  if as_json:
-    print(json.dumps(result, indent=2))
-    return
+def _render_fetch_text(result):
+  """The human-readable fetch listing, as a string."""
   coords = result.get("coordinates") or {}
-  print(f"symbol_id:      {result['symbol_id']}")
-  print(f"qualified_name: {result['qualified_name']}")
-  print(f"kind:           {result['kind']}")
-  print(f"package:        {result.get('package_name') or '-'} "
-        f"({result['package_id']})")
+  lines = [
+      f"symbol_id:      {result['symbol_id']}",
+      f"qualified_name: {result['qualified_name']}",
+      f"kind:           {result['kind']}",
+      f"package:        {result.get('package_name') or '-'} "
+      f"({result['package_id']})",
+  ]
   if result.get("signature"):
-    print(f"signature:      {result['signature']}")
+    lines.append(f"signature:      {result['signature']}")
   if coords:
-    print(f"location:       {coords.get('relative_path')}:"
-          f"{coords.get('start_line')}-{coords.get('end_line')}")
+    lines.append(f"location:       {coords.get('relative_path')}:"
+                 f"{coords.get('start_line')}-{coords.get('end_line')}")
   if result.get("source_location") == "index":
-    print("--- source (index) ---")
+    lines.append("--- source (index) ---")
   else:
-    print("source:         unavailable")
+    lines.append("source:         unavailable")
   if result.get("source_text"):
     text = result["source_text"]
-    print(text, end="" if text.endswith("\n") else "\n")
+    lines.append(text if text.endswith("\n") else text + "\n")
   for dep in result.get("internal_deps", ()):
     dep_loc = dep.get("source_location")
-    print(f"dep:            {dep['symbol_id']} "
-          f"[{dep.get('package_name') or '-'}] "
-          f"({dep_loc})")
+    lines.append(f"dep:            {dep['symbol_id']} "
+                 f"[{dep.get('package_name') or '-'}] ({dep_loc})")
+  return "\n".join(lines) + "\n"
+
+
+def _render_output(data, human_text, known):
+  """Write the --output file if given, else print the human listing.
+
+  Structured payloads are fully rendered before the file is opened,
+  so a failed render never creates or truncates the output file.
+  """
+  if known.output_format is None:
+    sys.stdout.write(human_text)
+    return
+  path, fmt = known.output_format
+  text = human_text if fmt == "text" else _dump_structured(data, fmt)
+  with open(path, "w", encoding="utf-8") as handle:
+    handle.write(text)
+
+
+def _emit_search_results(results, known):
+  _render_output(results, _render_search_text(results), known)
+
+
+def _emit_fetch_result(result, known):
+  _render_output(result, _render_fetch_text(result), known)
 
 
 def _count_deferred(store, package_ids):
@@ -758,7 +837,7 @@ def _run_search(known, config, store):
   except ValueError as exc:
     print(f"invalid query: {exc}", file=sys.stderr)
     return 2
-  _print_search_results(results, known.json)
+  _emit_search_results(results, known)
   return 0
 
 
@@ -770,7 +849,7 @@ def _run_fetch_source(known, config, store):
   except LookupError as exc:
     print(str(exc), file=sys.stderr)
     return 1
-  _print_fetch_result(result, known.json)
+  _emit_fetch_result(result, known)
   return 0
 
 
@@ -799,7 +878,7 @@ def _build_parsers():
       description="Index internal/private code libraries for AI agents.")
   parser.add_argument(
       "--config-file",
-      help="Path to the YAML config file (default: the "
+      help="Path to the config file (YAML, JSON, or TOML; default: the "
       "AI_LIBRARIAN_CONFIG environment variable, else built-in defaults)")
   parser.add_argument("--log_level",
                       default="info",
@@ -848,7 +927,13 @@ def _build_parsers():
   search.add_argument("--no-rerank",
                       action="store_true",
                       help="Skip the LLM rerank stage")
-  search.add_argument("--json", action="store_true", help="Machine-readable output")
+  search.add_argument("--output",
+                      metavar="PATH",
+                      type=_output_format,
+                      dest="output_format",
+                      help="Write results to PATH instead of stdout; the "
+                      "format is detected from the extension: .json, "
+                      ".yaml/.yml, or .txt (the human-readable listing)")
   _add_config_override_args(search)
   fetch = subparsers.add_parser("fetch-source",
                                 help="Fetch_symbol_source: text, URL, or neither")
@@ -857,7 +942,13 @@ def _build_parsers():
   fetch.add_argument("--with-deps",
                      action="store_true",
                      help="Attach depth-1 cross-package internal deps")
-  fetch.add_argument("--json", action="store_true", help="Machine-readable output")
+  fetch.add_argument("--output",
+                     metavar="PATH",
+                     type=_output_format,
+                     dest="output_format",
+                     help="Write the result to PATH instead of stdout; the "
+                     "format is detected from the extension: .json, "
+                     ".yaml/.yml, or .txt (the human-readable listing)")
   _add_config_override_args(fetch)
   mcp = subparsers.add_parser("mcp", help="Serve the MCP stdio server")
   _add_config_override_args(mcp)
