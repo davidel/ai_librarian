@@ -88,6 +88,28 @@ def test_open_index_store_sqlite_variants(tmp_path):
     store.close()
 
 
+def test_sqlite_store_strips_scheme_on_direct_construction(tmp_path, monkeypatch):
+  """A config-style URI passed straight to the constructor must open
+  the same file `open_index_store` would: scheme and `//` stripped,
+  never a `sqlite:...` directory on disk."""
+  monkeypatch.chdir(tmp_path)
+  relative = ".chatty/scratch/e2e2/build/index.db"
+  for uri in ("sqlite:" + relative, "sqlite://" + relative):
+    store = SQLiteIndexStore(uri)
+    assert store.path == relative
+    assert (tmp_path / relative).is_file()
+    assert not (tmp_path / "sqlite:.chatty").exists()
+    assert not store.get("package", "missing")
+    store.close()
+  absolute = "sqlite://%s" % (tmp_path / "abs.db")
+  store = SQLiteIndexStore(absolute)
+  assert store.path == str(tmp_path / "abs.db")
+  store.close()
+  store = SQLiteIndexStore("sqlite::memory:")
+  assert store.path == ":memory:"
+  store.close()
+
+
 def test_kv_roundtrip_and_kinds(store):
   store.set("package", "demo", {"name": "demo"})
   store.set("symbol", "demo::f", {"summary": "doubles x"})

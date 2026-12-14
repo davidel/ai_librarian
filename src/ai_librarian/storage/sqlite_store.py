@@ -197,8 +197,9 @@ class SQLiteIndexStore(IndexStore):
                **_ignored):
     """Open (creating if needed) a SQLite index store at `uri`.
 
-    `uri` may be a bare path, or `sqlite:///path` / `sqlite://path` form
-    where the leading `sqlite:` scheme is stripped. `embedding_dimension`
+    `uri` may be a bare path, or `sqlite:<path>` / `sqlite://<path>` /
+    `sqlite:///<path>` form where the leading `sqlite:` scheme and any
+    following `//` are stripped. `embedding_dimension`
     is required for vector search and must match every embedding width
     written into `symbols_vec`.
 
@@ -210,6 +211,8 @@ class SQLiteIndexStore(IndexStore):
     a brand-new store), so store-only opens (tests, tooling) never
     poison a store with placeholder values.
     """
+    if uri.startswith("sqlite:"):
+      uri = uri[len("sqlite:"):]
     path = uri[2:] if uri.startswith("//") else uri
     self.path = _expand_user_path(path)
     if not self.path:
