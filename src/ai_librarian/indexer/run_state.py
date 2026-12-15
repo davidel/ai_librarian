@@ -69,6 +69,18 @@ class ParseRunData:
     #: every on-disk relative path whose text belongs in the index for
     #: this package (parse stage; GC reconciliation keep-set).
     self.present_files = ()
+    #: scope provenance (parse stage; surfaced in run stats): where
+    #: the indexing surface came from, how many files it admitted,
+    #: and how many tree files it excluded. ``scope_source`` is
+    #: "manifest" when at least one adapter declared a surface and
+    #: "fallback" when the tree walk stood for every language.
+    self.scope_source = "fallback"
+    self.scope_files = 0
+    self.scope_excluded = 0
+    #: every tree-discovered source path (parse stage): the gate's
+    #: ambiguity evidence — a spelling with several in-tree homes is
+    #: recorded, never guessed.
+    self.scope_fallback_files = ()
 
 
 class GateRunData:
@@ -91,6 +103,10 @@ class GateRunData:
     #: under a flag-bearing session parse (gate stage; auditable
     #: non-fatal tolerance, surfaced in run stats).
     self.eliminated_includes = []
+    #: (includer rel, raw spelling) pairs whose spelling has several
+    #: in-tree homes: recorded as ambiguous, never guessed, never
+    #: fatal (gate stage; surfaced in run stats).
+    self.ambiguous_includes = []
 
 
 class WebSearchRunData:

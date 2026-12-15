@@ -11,6 +11,7 @@ import logging
 import os
 
 from ai_librarian.indexer.errors import IndexingError
+from ai_librarian.indexer.include_index import include_dirs_from_flags
 from ai_librarian.indexer.source_loader import STORED_MANIFEST_PATHS
 from ai_librarian.indexer.sources import file_stamp, walk_source_files
 from ai_librarian.models import ModuleImports
@@ -65,7 +66,8 @@ class ParseStage:
                compile_db_max_groups=None,
                parse_idle_timeout_s=120,
                env_include_dirs=(),
-               env_cmake_env=None):
+               env_cmake_env=None,
+               manifests=()):
     self._package = package
     self._workspace = workspace
     self._store = store
@@ -91,8 +93,13 @@ class ParseStage:
     #: ``LanguageAdapter.detect_import_roots``), so symbol naming is
     #: phrased against the package's importable roots — a
     #: ``src/``-layout package named ``pkg`` mints ``pkg.…`` names,
-    #: never ``src.pkg.…``.
+    #: ``src/pkg.…``.
     self._adapters = None
+    #: Package manifests (from the loader) handed to each adapter's
+    #: scope hook; empty when the caller supplied none.
+    self._manifests = tuple(manifests or ())
+    #: Memoized scope verdict: (declared set | None, fallback set).
+    self._scope_cache = None
 
   def adapters(self):
     """The per-package adapter instances: ``{language: adapter}``.
@@ -244,7 +251,8 @@ class ParseStage:
     files = []
     for rel, _full in walk_source_files(self._workspace):
       adapter_cls = get_adapter(rel)
-      if adapter_cls is not None and adapter_cls.REQUIRES_SESSION_PARSE:
+      if (adapter_cls is not None and adapter_cls.REQUIRES_SESSION_PARSE and
+          self._in_scope(rel)):
         files.append(rel)
     if not files:
       return None
@@ -338,6 +346,158 @@ class ParseStage:
                        module_header=None,
                        backend="libclang")
 
+  def _scope_sets(self):
+    """(declared, fallback) path sets from the adapters' scope hooks.
+
+    Each language adapter declares its surface from the package
+    manifests (``declared_source_files``); a language declaring
+    nothing falls back to the tree for that language. ``fallback``
+    holds every walk-discovered source path; ``declared`` is the
+    union of declarations, or ``None`` when no adapter declared
+    anything usable. Memoized — scope is computed once per stage.
+    """
+    if self._scope_cache is not None:
+      return self._scope_cache
+    fallback = set()
+    for rel, _full in walk_source_files(self._workspace):
+      if get_adapter(rel) is not None:
+        fallback.add(rel)
+    declared = set()
+    declared_any = False
+    for adapter in self.adapters().values():
+      declared_files = adapter.declared_source_files(self._manifests)
+      if declared_files is not None:
+        declared_any = True
+        declared.update(declared_files)
+    if not declared_any:
+      self._scope_cache = (None, fallback)
+    else:
+      self._scope_cache = (declared & fallback, fallback)
+    return self._scope_cache
+
+  def _in_scope(self, rel):
+    """Whether ``rel`` belongs to the declared surface (or fallback)."""
+    declared, fallback = self._scope_sets()
+    if declared is None:
+      return rel in fallback
+    return rel in declared
+
+  def _admit_reached(self, results, state):
+    """Admit include-reached files outside the declared surface.
+
+    Manifests that enumerate a partial surface (SV filelists naming
+    packages but not every transitively-included header) leave
+    declared files including undeclared ones. Each admitted file's
+    imports are re-resolved through its adapter's ``include_candidates``
+    (the gate ladder's own machinery, include dirs included); a
+    candidate landing on a tree file admits it, and the closure
+    repeats until no new file is admitted. Files are parsed now and
+    added to ``results``/state exactly like walk-discovered files.
+    Returns the set of files still excluded by the scope verdict.
+    """
+    declared, fallback = self._scope_sets()
+    if declared is None:
+      return set()
+    admitted = set(declared)
+    pending = list(declared)
+    adapters = self.adapters()
+    while pending:
+      includer = pending.pop()
+      result = results.get(includer)
+      if result is None or result.module_imports is None:
+        continue
+      adapter_cls = get_adapter(includer)
+      instance = adapters.get(adapter_cls.LANGUAGE_NAME) if adapter_cls else None
+      if instance is None:
+        continue
+      evidence_dirs = self._evidence_include_dirs(includer)
+      raws = [
+          raw for strings in result.module_imports.imports.values() for raw in strings
+      ]
+      for raw in raws:
+        for candidate in instance.include_candidates(raw, includer, evidence_dirs):
+          posix = candidate.replace(os.sep, "/")
+          if posix in fallback and posix not in admitted:
+            admitted.add(posix)
+            pending.append(posix)
+            self._parse_admitted(posix, results, state)
+        # Package-import reachability: an import naming a declared
+        # package/module admits the (unique) undeclared file whose
+        # anchor names match. Anchors come from the adapter hook, so
+        # the rule stays language-blind; ambiguity admits nothing.
+        roots = instance.import_roots(raw)
+        if roots and "::" in raw:
+          head = raw.split("::", 1)[0]
+          matches = [
+              rel for rel in fallback - admitted
+              if head in instance.local_module_names(rel, self._workspace)
+          ]
+          if len(matches) == 1:
+            admitted.add(matches[0])
+            pending.append(matches[0])
+            self._parse_admitted(matches[0], results, state)
+    return fallback - admitted
+
+  def _evidence_include_dirs(self, rel):
+    """Build-evidence include dirs for one file (gate parity).
+
+    Mirrors the gate stage: specific flag group wins, fallback
+    group covers the rest; directories are workspace-relativized and
+    contained. Generic path handling only — flag shapes are the
+    C++ evidence module's business, read here as plain values.
+    """
+    if not self._flag_groups:
+      return ()
+    workspace_root = os.path.realpath(self._workspace)
+    specific = {}
+    fallback_dirs = []
+    for flags, files in self._flag_groups:
+      dirs = []
+      for directory in include_dirs_from_flags(flags):
+        if workspace_root and not os.path.isabs(directory):
+          directory = os.path.join(workspace_root, directory)
+        try:
+          rel_dir = os.path.relpath(os.path.realpath(directory), workspace_root)
+        except (OSError, ValueError):
+          continue
+        if rel_dir.startswith(".." + os.sep) or rel_dir == "..":
+          continue
+        dirs.append(rel_dir.replace(os.sep, "/"))
+      if "" in files or rel in files:
+        fallback_dirs = dirs
+      for member in files:
+        specific[member] = dirs
+    if rel in specific:
+      return tuple(specific[rel])
+    return tuple(fallback_dirs)
+
+  def _parse_admitted(self, rel, results, state):
+    """Parse one reachability-admitted file into ``results``/state."""
+    full = os.path.join(self._workspace, *rel.split("/"))
+    adapter_cls = get_adapter(rel)
+    if adapter_cls is None:
+      return
+    try:
+      with open(full, "rb") as handle:
+        source_bytes = handle.read()
+      source_text = source_bytes.decode("utf-8", errors="replace")
+      adapter = self.adapters().get(adapter_cls.LANGUAGE_NAME)
+      if adapter is None:
+        return
+      result = adapter.extract_file(rel, source_text, package_root=self._workspace)
+    except Exception as error:  # parse failure never kills the run
+      _LOG.warning("Parse failed for %s: %s", rel, error)
+      return
+    results[rel] = result
+    state.parse.file_texts[rel] = source_text
+    self._store.put_file(self._package.package_id, rel, source_text)
+    self._store.set(
+        "filestamp", f"{self._package.package_id}:{rel}", {
+            **file_stamp(full),
+            "content_hash":
+                "sha256:" + hashlib.sha256(source_bytes).hexdigest(),
+        })
+
   def run(self, state):
     """Parse every dispatchable file; errors skip with a warning.
 
@@ -398,6 +558,8 @@ class ParseStage:
       adapter_cls = get_adapter(rel)
       if adapter_cls is None:
         continue  # non-source files (manifests, docs) are not errors
+      if not self._in_scope(rel):
+        continue  # outside the manifest-declared surface
       try:
         with open(full, "rb") as handle:
           source_bytes = handle.read()
@@ -439,6 +601,12 @@ class ParseStage:
                   "sha256:" + hashlib.sha256(source_bytes).hexdigest(),
           })
       parsed += 1
+    declared, fallback = self._scope_sets()
+    excluded = self._admit_reached(results, state)
+    state.parse.scope_fallback_files = tuple(sorted(fallback))
+    state.parse.scope_source = "manifest" if declared is not None else "fallback"
+    state.parse.scope_files = len(results)
+    state.parse.scope_excluded = len(excluded)
     state.parse.parse_errors = dict(parse_exceptions, **zero_symbol_files)
     state.parse.parse_exceptions = parse_exceptions
     state.parse.zero_symbol_files = zero_symbol_files

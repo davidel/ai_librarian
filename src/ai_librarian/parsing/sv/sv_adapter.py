@@ -365,6 +365,90 @@ class SvAdapter(LanguageAdapter):
         _add(matches[0])
     return tuple(ordered)
 
+  def declared_source_files(self, manifests):
+    """Filelist-declared members (``.sv``/``.svh`` paths) from ``.f`` files.
+
+    Each filelist under the package root contributes its non-directive
+    lines: ``+incdir+``/``+define+``/option lines and comments are
+    skipped, plain path lines (relative to the filelist's directory or
+    absolute under the root) are kept when they name an existing SV
+    ``None`` when no filelist declares any member — the tree
+    walk then stands. Include-reached headers (``.svh`` pulled in by
+    `` `include ``) are admitted later by the parse stage's
+    reachability pass, not here.
+
+    A filelist naming bare basenames (no directory part) declares
+    its own directory's SV surface: bare names only resolve against
+    a working directory, and the filelist's directory is that
+    directory (``rtl/ibex_core.f`` enumerates the ``rtl/`` design
+    surface this way). Path-qualified entries declare only
+    themselves.
+    """
+    del manifests
+    declared = set()
+    for rel in self._tree_files():
+      if not (rel.endswith(".f") or rel.endswith(".filelist")):
+        continue
+      try:
+        text = self._read(rel)
+      except OSError:
+        continue
+      base_dir = os.path.dirname(rel)
+      for line in text.splitlines():
+        entry = line.strip()
+        if not entry or entry.startswith("//") or entry.startswith("+"):
+          continue
+        if entry.startswith("-"):
+          continue
+        entry = entry.split()[0]
+        # Filelists in the wild anchor entries both ways: relative
+        # to the filelist's own directory, and relative to the
+        # package root. Try both; containment rejects escapes.
+        candidates = [
+            os.path.normpath(entry),
+            os.path.normpath(os.path.join(base_dir, entry)),
+        ]
+        for candidate in candidates:
+          posix = candidate.replace(os.sep, "/")
+          if posix.startswith("../") or posix == ".." or posix.startswith("/"):
+            continue
+          if posix.endswith(self.EXTENSIONS):
+            declared.add(posix)
+    if not declared:
+      return None
+    on_disk = set(self._tree_files())
+    declared &= on_disk
+    # Bare-basename members declare their filelist directory's whole
+    # SV surface (see docstring): re-scan for such filelists.
+    for rel in self._tree_files():
+      if not (rel.endswith(".f") or rel.endswith(".filelist")):
+        continue
+      try:
+        text = self._read(rel)
+      except OSError:
+        continue
+      bare = False
+      for line in text.splitlines():
+        entry = line.strip()
+        if not entry or entry.startswith("//") or entry.startswith("+"):
+          continue
+        if entry.startswith("-"):
+          continue
+        entry = entry.split()[0]
+        if "/" not in entry and "\\" not in entry and not entry.startswith("$"):
+          bare = True
+          break
+      if not bare:
+        continue
+      base_dir = os.path.dirname(rel)
+      for candidate in on_disk:
+        if os.path.dirname(candidate) == base_dir and candidate.endswith(
+            self.EXTENSIONS):
+          declared.add(candidate)
+    if not declared:
+      return None
+    return tuple(sorted(declared))
+
   def _declared_include_dirs(self):
     """Filelist-declared ``+incdir+`` dirs, in detection order (cached)."""
     cached = getattr(self, "_declared_include_dirs_cache", None)

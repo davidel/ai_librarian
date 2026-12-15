@@ -223,7 +223,8 @@ def _index_one(target,
         compile_db_max_groups=config.indexer["compile_db_max_groups"],
         parse_pool=parse_pool,
         env_include_dirs=_env_include_dirs(config),
-        env_cmake_env=_env_cmake_env(config, loaded.manifests))
+        env_cmake_env=_env_cmake_env(config, loaded.manifests),
+        manifests=loaded.manifests)
     stats = pipeline.run()
     # compile-db → heuristic degradations: warned at point of occurrence
     # by the pipeline; here they are

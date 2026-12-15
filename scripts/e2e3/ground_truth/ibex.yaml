@@ -4,64 +4,18 @@ language: sv
 workspace: .
 
 # lowRISC Ibex (SystemVerilog packages, filelists with +incdir+).
-# Workspace is the repo root with a pruned build copy: the rtl/
-# core includes prim_assert.sv (vendored under
-# vendor/lowrisc_ip/ip/prim/rtl), dv_fcov_macros.svh (vendored
-# under vendor/lowrisc_ip/dv/sv/dv_utils), and formal_tb_frag.svh
-# (two identical homes under formal/ — ambiguous for the SV
-# adapter's unique-basename rung, so its three includers are
-# pruned with it). Prune entries are BASENAME globs
-# (shutil.ignore_patterns semantics): UVM DV trees, formal
-# testbenches, example systems, and vendor test suites are out;
-# vendored prim files whose package closure (lc_ctrl_pkg,
-# top_racl_pkg) is absent from the pinned repo are pruned by glob.
-
-prune:
-  - uvm
-  - riscv-tests
-  - riscv-isa-sim
-  - riscv-arch-tests
-  - eembc_coremark
-  - google_riscv-dv
-  - riscv_compliance
-  - verilator
-  - cosim
-  - examples
-  - syn
-  - ci
-  - lint
-  - util
-  - cs_registers
-  - data_ind_timing
-  - formal
-  - pre_dv
-  - common_ifs
-  - push_pull_agent
-  - dv_base_agent
-  - dv_base_reg
-  - dv_lib
-  - csr_utils
-  - mem_bkdr_util
-  - prim_lc_*.sv
-  - prim_racl_*.sv
-  - prim_sdc_example.sv
-  - dv_utils_pkg.sv
-  - dv_macros.svh
-  - mem_model
-  - str_utils
-  - prim_alert
-  - prim_ascon
-  - prim_esc
-  - prim_lfsr
-  - prim_present
-  - prim_prince
-  - prim_ram_scr
-  - prim_secded
-  - formal_tb_frag.svh
-  - ibex_icache.sv
-  - ibex_multdiv_fast.sv
-  - ibex_multdiv_slow.sv
-  - encoding.h
+# Workspace is the pristine repo root: the SV scope is
+# manifest-declared. rtl/ibex_core.f names bare basenames, which
+# declare the whole rtl/ SV surface; include/import reachability
+# then admits what the rtl/ core pulls in (prim_assert.sv,
+# dv_fcov_macros.svh, prim_secded_pkg…). The DV, formal, example,
+# and uninstantiated vendor-prim trees are out by
+# non-declaration — no prune copy is materialized.
+# formal_tb_frag.svh has two different homes under formal/, so its
+# includers' include is recorded as ambiguous (never guessed) and
+# stays non-fatal. Counts below are the declared+reached surface;
+# the old pruned-copy numbers (717 symbols) included ~180 vendor
+# prim files nothing declares or reaches.
 
 expected_files_present:
   - rtl/ibex_pkg.sv
@@ -108,11 +62,13 @@ import_verdicts:
   sv:prim_assert.sv: INTERNAL
   sv:dv_fcov_macros.svh: INTERNAL
   sv:prim_secded_pkg::SecdedInv3932ZeroWord: INTERNAL
-  sv:prim_count_pkg::*: INTERNAL
+  # (prim_count_pkg was only imported by uninstantiated vendor prim
+  # files the pruned copy parsed; nothing in the declared+reached
+  # surface imports it, so no verdict is expected any more.)
 
 store:
-  symbols_min: 717
-  edges_min: 434
+  symbols_min: 170
+  edges_min: 60
   completion_markers: true
 
 dep_tree_hash_stable: true

@@ -1,8 +1,9 @@
-# Change Plan — Evidence-First Indexing (Phases 1–4)
+# Change Plan — Evidence-First Indexing (Phases 1–5)
 
 This plan implements four previously agreed design decisions, in four
-independently reviewable and committable phases. It is a plan document
-only; the code carries no references to it.
+independently reviewable and committable phases, plus a final
+proportion/readability verification phase (Phase 5). It is a plan
+document only; the code carries no references to it.
 
 ## Agreed principles (decided, not reopened here)
 
@@ -240,6 +241,15 @@ set[str] | None` — `None` means "no declaration from this adapter"
 non-executing, per the loader honesty rule — manifest files are
 parsed, never executed):
 
+**Standing constraints (apply to all phases, verified in Phase 5):**
+- No Python typing annotations and no dataclasses anywhere in new
+  code — values stay plain (`dict`/`list`/`tuple`/`set`, the
+  existing `namedtuple` style where a record is needed).
+- Language-specific logic lives only inside its language adapter
+  (`parsing/python/`, `parsing/cpp/`, `parsing/sv/`). Generic
+  stages (loader, parse, gate) call adapter hooks and consume plain
+  path sets; no `if language == ...` branching outside adapters.
+
 - **Python:** `pyproject.toml` (`[tool.setuptools] packages/py-modules`,
   `[build-system]`-driven layouts, src-layout) and `setup.py`/`setup.cfg`
   package declarations via the existing AST/text readers; expand to
@@ -366,8 +376,83 @@ manifest readers.
 
 ---
 
+## Phase 5 — Verification: proportion and readability (tail)
+
+Goal: verify the implementation did **not** grow function/file sizes
+out of proportion or prefer lazy (clever/terse/shortcut) code over
+readable code. Verification only — no new features; any finding is
+fixed by small, separately reviewable refactors (or reported as an
+accepted exception with reason). Runs last, after Phases 2–4.
+
+### 5.1 Size audit
+
+- Baseline (at Phase 1 commit `32b85b9`, `src/ai_librarian`): 80
+  files, 22,721 lines, 818 functions; largest file
+  `parsing/python/python_adapter.py` (1,152 lines); 8 files >750
+  lines; 10 functions >100 lines (worst: `GateStage.run` 278,
+  `clang_session.parse_package` 268, `_run_auto_index` 161,
+  `cpp_adapter.extract_file` 146, `_materialize_websearch` 192,
+  `graph._resolve_one` 111, `source_loader.parse_remote_target` 106,
+  `parse_stage.run` 120). Thresholds: no function >100 lines and
+  no file >750 lines without a recorded exception.
+- Per-phase deltas must be reported (lines added/removed, largest
+  new/changed function). Phase 1's estimate (~350 lines) grew to
+  +982/−60 — acceptable only because the growth was evidence-driven
+  (1.4 mechanism replacement); Phase 5 confirms no phase-by-phase
+  drift of that kind went unnoticed again.
+- Any function/file crossing a threshold during Phases 2–4 must be
+  split at a natural seam (extract helper with a clear contract),
+  not merely re-wrapped.
+
+### 5.2 Readability audit
+
+- No lazy shortcuts: no shortened idioms that obscure intent, no
+  duplicated logic across phases (reuse Phase 1 gate/evidence
+  machinery for Phases 2–4 instead of parallel copies), no
+  comments that restate code, no magic numbers without naming.
+- Naming: new symbols follow existing module vocabulary (e.g.
+  evidence/verdict/scope/provenance terms already in use); avoid
+  inventing a parallel vocabulary.
+- Error/evidence messages say what was checked and what evidence
+  was missing; silent tolerance is not acceptable anywhere
+  (eliminated/optional/deferred evidence is always counted).
+- Refactoring must be behavior-preserving: full suite (minus the
+  intentionally-red SV pin) + affected e2e3 fixtures stay green;
+  public test APIs unchanged.
+
+### 5.3 Exit criteria
+
+- Audit table (file/function sizes vs baseline + thresholds)
+  appended here (plan-internal; no code references to this doc).
+- Every threshold crossing either split or recorded as an accepted
+  exception with a one-line reason.
+- `git diff --stat` per phase reviewed for proportion: small
+  phases stay small; surprises explained in the Status section.
+
+---
+
 ## Status
 
+- **Phase 2: implemented, awaiting review** (uncommitted on `main`,
+  on top of committed Phase 1 `32b85b9`). Delivered: base
+  `declared_source_files` hook; Python reader (manifest spellings →
+  `.py` expansion), SV reader (filelist members + bare-basename
+  directory surface), C++ reader (compile-DB TUs); generic
+  `ParseStage` scope filtering at both walks + post-parse
+  reachability (include candidates with evidence dirs, package-import
+  unique-anchor admission); `scope_source`/`scope_files`/
+  `scope_excluded` stats provenance; gate ambiguous-in-tree rung
+  (recorded, non-fatal, manifest-scope only — preserves the
+  `test_r2` pin); ibex fixture migrated off `prune:` (GT now
+  25/25 with declared-surface counts); `include_dirs_from_flags`
+  moved to `include_index.py` (shared by gate + parse).
+  Verification: full suite green except the intentionally-red SV
+  pin; Ruff/yapf clean; e2e3 ibex 25/25, simdjson 11/11, spdlog
+  19/19, abseil-cpp 19/19, all offline (`connects=0`). Size delta:
+  +509/−99 across 13 files (+ new test module); no new function
+  >100 lines (largest new: SV `declared_source_files` 83);
+  pre-existing giants grew modestly (`GateStage.run` 278→298,
+  `ParseStage.run` 120→128) — Phase 5 audit territory.
 - **Phase 1: implemented, awaiting review** (uncommitted on `main`).
   Ships: gate build-evidence include dirs (1.1), adapter seam +
   C++ candidates (1.2), unique-suffix learned roots (1.3), clang

@@ -110,7 +110,8 @@ class IndexPipeline:
                parse_idle_timeout_s=120,
                parse_pool=None,
                env_include_dirs=(),
-               env_cmake_env=None):
+               env_cmake_env=None,
+               manifests=()):
     self._package = package
     #: Item-level deferral ledger (repair-pass bookkeeping). Key is the
     #: tuple of the item's member ids, value carries reason ("llm",
@@ -142,7 +143,8 @@ class IndexPipeline:
         parse_idle_timeout_s=float(parse_idle_timeout_s),
         parse_pool=parse_pool,
         env_include_dirs=list(env_include_dirs or ()),
-        env_cmake_env=dict(env_cmake_env or {}))
+        env_cmake_env=dict(env_cmake_env or {}),
+        manifests=tuple(manifests or ()))
 
   def _build_stages(self,
                     store,
@@ -164,7 +166,8 @@ class IndexPipeline:
                     parse_idle_timeout_s,
                     parse_pool,
                     env_include_dirs=(),
-                    env_cmake_env=None):
+                    env_cmake_env=None,
+                    manifests=()):
     # Stages are constructed once, with their collaborators named
     # explicitly: each constructor is the stage's whole contract, so a
     # wiring mistake is a TypeError here instead of an AttributeError
@@ -185,7 +188,8 @@ class IndexPipeline:
         compile_db_max_groups=compile_db_max_groups,
         parse_idle_timeout_s=parse_idle_timeout_s,
         env_include_dirs=env_include_dirs,
-        env_cmake_env=env_cmake_env)
+        env_cmake_env=env_cmake_env,
+        manifests=manifests)
     # Per-package adapter instances (one per language, carrying this
     # package's import roots) are built by the parse stage and
     # shared with the gate and graph stages, so every naming

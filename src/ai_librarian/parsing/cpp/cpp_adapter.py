@@ -53,6 +53,7 @@ Design notes:
 import os
 
 from ai_librarian.parsing.base import LanguageAdapter, register_adapter
+from ai_librarian.parsing.cpp.compile_db import _entry_rel, load_compile_db
 from ai_librarian.parsing.cpp.cpp_scan import _CppScanMixin
 from ai_librarian.parsing.cpp.cpp_walk import _CppWalkMixin
 
@@ -232,6 +233,34 @@ class CppAdapter(_CppScanMixin, _CppWalkMixin, LanguageAdapter):
     if raw_import.startswith("<") and len(segments) >= 2:
       candidates.append(segments[1])
     return tuple(candidates)
+
+  def declared_source_files(self, manifests):
+    """Compilation-database TUs, workspace-relative (or ``None``).
+
+    A ``compile_commands.json`` under the package root (or a
+    ``build/`` directory) names the translation units the build
+    actually compiles; those are the declared C++ surface. Entries
+    whose TU escapes the package root contribute nothing. ``None``
+    when no usable database exists — the tree walk then stands.
+    CMake/Meson/Bazel readings are future work; the database alone
+    is honest evidence today.
+    """
+    for candidate in ("compile_commands.json", "build/compile_commands.json"):
+      full = os.path.join(self.package_root, *candidate.split("/"))
+      if not os.path.isfile(full):
+        continue
+      entries = load_compile_db(full)
+      if not entries:
+        continue
+      declared = set()
+      for entry in entries:
+        rel = _entry_rel(entry, self.package_root)
+        if rel:
+          declared.add(rel)
+      if declared:
+        return tuple(sorted(declared))
+    del manifests
+    return None
 
   @staticmethod
   def detect_import_roots(package_root):

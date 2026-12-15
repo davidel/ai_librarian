@@ -419,6 +419,23 @@ class LanguageAdapter:
     """
     return f"{root} python library {' '.join(apis[:3])}".strip()
 
+  def declared_source_files(self, manifests):
+    """Manifest-declared source surface for scope enforcement.
+
+    Returns the workspace-relative paths of this language's files the
+    package's own declarations name, or ``None`` when the package
+    declares nothing usable (the caller then falls back to tree
+    discovery for this language). An empty tuple is a declaration of
+    an empty surface — distinct from ``None``. Readings are textual
+    and non-executing by contract: manifests are parsed, never run.
+
+    Args:
+      manifests: The package's ``ManifestInfo`` records; only the
+        kinds this adapter owns are consulted.
+    """
+    del manifests
+    return None
+
   @staticmethod
   def search_api_query(root, api_name):
     """Targeted websearch query for one used API of a root.

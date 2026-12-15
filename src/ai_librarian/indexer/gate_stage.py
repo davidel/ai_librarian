@@ -14,7 +14,10 @@ from ai_librarian.indexer.import_gate import (
     ImportGate,
     resolve_external_source,
 )
-from ai_librarian.indexer.include_index import build_reverse_index
+from ai_librarian.indexer.include_index import (
+    build_reverse_index,
+    include_dirs_from_flags,
+)
 from ai_librarian.indexer.lanes import (
     lane_for_root,
     lane_root,
@@ -25,31 +28,6 @@ from ai_librarian.indexer.usage import aggregate_usage
 from ai_librarian.parsing.base import adapter_for_language
 
 _LOG = logging.getLogger(__name__)
-
-#: Flag spellings whose value is an include directory, split and
-#: glued forms (mirrors the path-taking grammar in compile_db).
-_INCLUDE_FLAG_PREFIXES = ("-I", "-isystem", "-iquote")
-_INCLUDE_FLAG_TAKING = frozenset(["-I", "-isystem", "-iquote"])
-
-
-def _include_dirs_from_flags(flags):
-  """Include directories named by one flag group, in flag order."""
-  dirs = []
-  index = 0
-  while index < len(flags):
-    flag = flags[index]
-    if flag in _INCLUDE_FLAG_TAKING:
-      if index + 1 < len(flags):
-        dirs.append(flags[index + 1])
-        index += 2
-        continue
-    else:
-      for prefix in _INCLUDE_FLAG_PREFIXES:
-        if flag.startswith(prefix) and len(flag) > len(prefix):
-          dirs.append(flag[len(prefix):])
-          break
-    index += 1
-  return dirs
 
 
 class GateStage:
@@ -139,7 +117,7 @@ class GateStage:
       specific = {}
       for flags, files in state.parse.flag_groups:
         dirs = []
-        for directory in _include_dirs_from_flags(flags):
+        for directory in include_dirs_from_flags(flags):
           if workspace_root is None:
             rel_dir = directory.replace(os.sep, "/").strip("/")
           else:
@@ -158,6 +136,12 @@ class GateStage:
         else:
           fallback_include_dirs = tuple(dirs)
       include_dirs_by_file = specific
+    # Basename index over the full tree (scope fallback set): how
+    # many homes a bare spelling has, for the ambiguous rung.
+    basename_index = {}
+    for rel_path in state.parse.scope_fallback_files:
+      basename_index.setdefault(os.path.basename(rel_path), []).append(rel_path)
+    ambiguous = []
     # In-tree suffix index for the unique-path rung: suffix -> rels.
     suffix_index = {}
     for rel_path in parse_results:
@@ -272,6 +256,19 @@ class GateStage:
                       None,
                   )
                   continue
+            # Ambiguous in-tree tolerance: under a manifest-declared
+            # scope, a spelling with several homes in the full tree
+            # (scope fallback set) singles out none — the homes sit
+            # outside the declaration. Recorded, never guessed,
+            # never fatal; the includer's own declarations still
+            # index. Under fallback scope (no declaration) ambiguity
+            # stays an ordinary unresolvable external.
+            base = raw.strip("<>\"")
+            if "/" not in base and "\\" not in base:
+              homes = basename_index.get(base, ())
+              if (len(homes) > 1 and state.parse.scope_source == "manifest"):
+                ambiguous.append((rel, raw))
+                continue
             # Clang-eliminated tolerance: a spelling the session
             # only inferred from text (never diagnosed unresolved,
             # never resolved) was eliminated by preprocessing
@@ -294,6 +291,7 @@ class GateStage:
             else:
               externals.append((rel, raw, language))
     state.gate.eliminated_includes = eliminated
+    state.gate.ambiguous_includes = ambiguous
     if externals or unresolvables:
       # Verdicts are persisted even on the failure path: the CLI's
       # auto-index reads them to discover which providers to index

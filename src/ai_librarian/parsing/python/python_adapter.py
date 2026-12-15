@@ -606,6 +606,47 @@ class PythonAdapter(LanguageAdapter):
       return guessed, "observed" if observed else "derived"
     return (), "unknown"
 
+  def declared_source_files(self, manifests):
+    """``.py`` files under the manifest-declared package directories.
+
+    Spellings come from the same readers detection uses
+    (``_pyproject_declared`` / ``_setup_py_declared``): a one-segment
+    spelling names a top-level package or module, a two-segment
+    spelling a container directory plus package name. Each spelling
+    expands to every ``.py`` beneath its directory; a spelling the
+    tree does not back contributes nothing. ``None`` when no manifest
+    declared anything (or nothing survived) — the tree walk then
+    stands. ``manifests`` is consulted only to confirm a Python
+    manifest exists; the spelling readers re-read the authoritative
+    files themselves.
+    """
+    if not any(manifest.kind in self.MANIFEST_KINDS for manifest in manifests):
+      return None
+    package_root = self.package_root
+    rel_paths = _python_rel_paths(package_root)
+    spellings = []
+    spellings.extend(_pyproject_declared(package_root))
+    spellings.extend(_setup_py_declared(package_root))
+    declared = set()
+    for spelling in spellings:
+      parts = [part for part in spelling.strip().strip("/").split("/") if part]
+      if len(parts) == 1:
+        prefix = ""
+        name = parts[0]
+      elif len(parts) == 2:
+        prefix = parts[0] + "/"
+        name = parts[1]
+      else:
+        continue
+      if not _is_valid_import_root(name):
+        continue
+      for path in rel_paths:
+        if path == prefix + name + ".py" or path.startswith(prefix + name + "/"):
+          declared.add(path)
+    if not declared:
+      return None
+    return tuple(sorted(declared))
+
   @staticmethod
   def interpretation(record, package):
     """Import statement derived from the package's import roots.
