@@ -4,7 +4,6 @@ Owns the import-classify loop formerly living in IndexPipeline._gate_stage.
 """
 
 import logging
-import os
 
 from ai_librarian.indexer.errors import MissingDependenciesError
 from ai_librarian.indexer.import_gate import (
@@ -98,33 +97,25 @@ class GateStage:
             verdict = gate.classify(raw, language)
             if verdict[0] != IMPORT_EXTERNAL:
               continue
-            # File-relative rescue: a sibling module that parses in this
-            # run is intra-package wiring, not an external dependency.
-            resolved = adapter_cls.resolve_file_relative(raw, rel)
-            if resolved is not None and resolved in parse_results:
+            # File-relative ladder (adapter-owned, instance-phrased):
+            # a candidate that parses in this run is intra-package
+            # wiring, not an external dependency. The adapter answers
+            # the ordered candidates; the gate owns existence against
+            # parse_results. Generic code never guesses basenames —
+            # any unique-basename rescue is the adapter's last rung,
+            # scoped to its own language.
+            instance = self._adapters.get(language)
+            if instance is not None:
+              candidates = instance.include_candidates(raw, rel)
+            else:
+              resolved = adapter_cls.resolve_file_relative(raw, rel)
+              candidates = (resolved,) if resolved else ()
+            if any(path in parse_results for path in candidates):
               gate.mapping[verdict_key(language, raw)] = (
                   IMPORT_INTERNAL,
                   None,
               )
               continue
-            # TEMPORARY (see docs/PROPER_MODULE_NAMESPACING.md): a bare
-            # include spelling may name a file elsewhere in the tree
-            # (SV `include search paths / filelists routinely do).
-            # When exactly one parsed file carries that basename, the
-            # spelling is intra-package wiring too; ambiguity stays
-            # external. The proper fix is adapter-owned include-root
-            # detection — this fallback only stops the gate from
-            # refusing a package whose includes are all in-tree.
-            if "/" not in raw and "\\" not in raw:
-              matches = [
-                  path for path in parse_results if os.path.basename(path) == raw
-              ]
-              if len(matches) == 1:
-                gate.mapping[verdict_key(language, raw)] = (
-                    IMPORT_INTERNAL,
-                    None,
-                )
-                continue
             # Probe configured lookup paths for the importable source.
             roots = adapter_cls.import_roots(raw)
             if any(

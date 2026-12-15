@@ -332,6 +332,29 @@ class LanguageAdapter:
     del package_root
     return (rel_path,)
 
+  def include_candidates(self, raw_import, including_rel):
+    """Ordered file-relative candidates for one spelling (the ladder).
+
+    The gate tries each candidate, in order, against its parse
+    results; the first contained candidate that exists wins. This is
+    an *instance* hook — adapters phrase candidates against the
+    package they are bound to (detected include dirs, declared
+    filelists), which class-level state cannot see. The default
+    delegates to :meth:`resolve_file_relative` so existing adapters
+    (and the legacy class-callable shim) keep working unchanged.
+
+    Args:
+      raw_import: Import string exactly as the adapter recorded it.
+      including_rel: Workspace-relative path of the including file.
+
+    Returns:
+      tuple[str, ...]: Contained workspace-relative POSIX candidates
+        in try-order; empty when the spelling has no file-relative
+        grammar.
+    """
+    resolved = type(self).resolve_file_relative(raw_import, including_rel)
+    return (resolved,) if resolved else ()
+
   @staticmethod
   def resolve_file_relative(raw_import, including_rel):
     """File-relative resolution for one import, or ``None``.

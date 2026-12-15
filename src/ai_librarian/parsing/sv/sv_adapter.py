@@ -34,6 +34,7 @@ default and the graph falls back to namespace-scope candidates.
 """
 
 import os
+import re
 
 from ai_librarian.models import (
     CallEdge,
@@ -93,6 +94,19 @@ _SUBROUTINE_TERMINATORS = {
 #: Comment node types in the tree-sitter-systemverilog grammar (the
 #: base walker only skips the type literally named ``comment``).
 _COMMENT_NODES = frozenset(("one_line_comment", "block_comment"))
+
+#: Declared-name scan for root detection: ``package``/``module``/
+#: ``interface`` declarations' leading identifiers. A regex scan is
+#: honest here — detection only needs the *set of names*, and a full
+#: parse per file at adapter-init time would double parse cost; the
+#: grammar-level names come from extraction, this only seeds roots.
+_DECLARED_NAME_RE = re.compile(
+    r"(?m)^[ \t]*(?:package|module|interface)[ \t]+([A-Za-z_][A-Za-z0-9_$]*)")
+
+
+def _declared_names_in(text):
+  """Declared package/module/interface names in one source text."""
+  return tuple(sorted(set(_DECLARED_NAME_RE.findall(text))))
 
 
 def _decl_name(node, source):
@@ -206,9 +220,13 @@ class SvAdapter(LanguageAdapter):
     the including file's directory first (the C++ quoted-include
     rule), restricted to the workspace.
   * ``local_module_names`` — directory-prefix chains of the file
-    path (include anchors, mirroring the C++ adapter); declared-name
-    locality for ``import pkg::*`` resolves through the indexed rung
-    of the gate ladder once the package is indexed.
+    path (include anchors, mirroring the C++ adapter) *plus* the
+    declared package/module/interface names the file itself declares,
+    so ``import pkg::*`` resolves on the gate's local rung by name.
+    Trade-off: name-based locality returns ``(INTERNAL, None)`` where
+    the indexed rung would return ``(INTERNAL, package:<id>)`` — the
+    target pointer is lost for in-package declarations, which is the
+    price of resolving without indexing the provider first.
   * ``lane_key``/``search_query``/``search_api_query`` —
     SystemVerilog-flavored websearch lanes (the base defaults speak
     of a "python library" and must never leak into SV lanes).
@@ -250,22 +268,145 @@ class SvAdapter(LanguageAdapter):
       return (root,) if root else ()
     return (raw_import,) if raw_import else ()
 
+  @staticmethod
+  def detect_import_roots(package_root):
+    """Declared package/module/interface names in the tree.
+
+    SV names are *declared*, never derived from paths: every
+    ``package`` name (plus ``module``/``interface`` names, for
+    instantiation locality) found in the package's SV sources is a
+    root. Include search directories are *not* roots (they are ladder
+    state — see ``include_candidates``); origin is ``"observed"`` for
+    declaration-derived names, ``"unknown"`` for a tree with no SV
+    declarations. Sorted for determinism.
+    """
+    names = set()
+    for dirpath, dirnames, filenames in os.walk(package_root):
+      dirnames.sort()
+      for name in sorted(filenames):
+        if not name.endswith(SvAdapter.EXTENSIONS):
+          continue
+        try:
+          with open(os.path.join(dirpath, name), encoding="utf-8",
+                    errors="replace") as handle:
+            text = handle.read()
+        except OSError:
+          continue
+        names.update(_DECLARED_NAME_RE.findall(text))
+    if not names:
+      return (), "unknown"
+    return tuple(sorted(names)), "observed"
+
   def local_module_names(self, rel_path, package_root):
-    """Directory-prefix chains one SV file contributes as anchors.
+    """Anchors one SV file contributes: path chains + declared names.
 
     `` `include `` resolution is path-based, so a file at
     ``rtl/pkg/defs.svh`` anchors the chain ``rtl/pkg/defs.svh`` plus
-    its directory prefixes (mirroring the C++ adapter). Declared
-    package/module names are *not* contributed here: this hook sees
-    paths only, and name-based locality (``import pkg::*``) resolves
-    through the gate's indexed rung once the package is indexed.
+    its directory prefixes (mirroring the C++ adapter). The names the
+    file itself declares (``package core_pkg;``, ``module top;`` …)
+    are contributed too, so ``import core_pkg::*`` and module
+    instantiations resolve on the gate's local rung by *name*.
     """
     del package_root
     names = []
     parts = [p for p in rel_path.split("/") if p]
     for i in range(len(parts), 0, -1):
       names.append("/".join(parts[:i]))
-    return tuple(names)
+    declared = _declared_names_in(self._read(rel_path))\
+      if rel_path.endswith(self.EXTENSIONS) else ()
+    return tuple(dict.fromkeys([*names, *declared]))
+
+  def include_candidates(self, raw_import, including_rel):
+    """Ordered candidates for one `` `include `` spelling (the ladder).
+
+    Rungs, in try-order:
+
+    1. includer-directory-relative (the C-preprocessor quote form);
+    2. package-root-relative spelling;
+    3. each declared include root (filelist ``+incdir+`` dirs, in
+       detection order — trusted, first match wins);
+    4. unique-basename search, bare spellings only — the single
+       same-basename file anywhere in the tree (this is where the
+       gate's former TEMPORARY fallback lives now, scoped to this
+       adapter). Ambiguous basenames never resolve on this rung.
+
+    All candidates are containment-checked against the package root;
+    a candidate escaping via ``..`` is dropped. Existence is *not*
+    consulted here beyond tree enumeration for rung 4 — the gate
+    owns existence against its parse results.
+
+    Returns:
+      tuple[str, ...]: Contained workspace-relative POSIX paths.
+    """
+    if "::" in raw_import or not raw_import:
+      return ()
+    ordered = []
+    seen = set()
+
+    def _add(candidate):
+      posix = candidate.replace(os.sep, "/")
+      if (posix.startswith("../") or posix == ".." or posix.startswith("/") or
+          posix in seen):
+        return
+      seen.add(posix)
+      ordered.append(posix)
+
+    base_dir = os.path.dirname(including_rel)
+    if base_dir:
+      _add(os.path.normpath(os.path.join(base_dir, raw_import)))
+    _add(os.path.normpath(raw_import))
+    for include_dir in self._declared_include_dirs():
+      _add(os.path.normpath(os.path.join(include_dir, raw_import)))
+    if "/" not in raw_import and "\\" not in raw_import:
+      matches = [
+          rel for rel in self._tree_files() if os.path.basename(rel) == raw_import
+      ]
+      if len(matches) == 1:
+        _add(matches[0])
+    return tuple(ordered)
+
+  def _declared_include_dirs(self):
+    """Filelist-declared ``+incdir+`` dirs, in detection order (cached)."""
+    cached = getattr(self, "_declared_include_dirs_cache", None)
+    if cached is not None:
+      return cached
+    declared = []
+    for rel in self._tree_files():
+      if rel.endswith(".f") or rel.endswith(".filelist"):
+        try:
+          text = self._read(rel)
+        except OSError:
+          continue
+        for line in text.splitlines():
+          line = line.strip()
+          if line.startswith("+incdir+"):
+            declared.append(line[len("+incdir+"):].strip())
+    declared = [d for d in declared if d and not os.path.isabs(d)]
+    declared.sort(key=lambda d: (d.count("/"), d))
+    dirs = tuple(dict.fromkeys(declared))
+    self._declared_include_dirs_cache = dirs
+    return dirs
+
+  def _tree_files(self):
+    """All files under the bound package root, POSIX-relative, sorted."""
+    cached = getattr(self, "_tree_files_cache", None)
+    if cached is not None:
+      return cached
+    files = []
+    for dirpath, dirnames, filenames in os.walk(self.package_root):
+      dirnames.sort()
+      for name in sorted(filenames):
+        full = os.path.join(dirpath, name)
+        files.append(os.path.relpath(full, self.package_root).replace(os.sep, "/"))
+    files.sort()
+    self._tree_files_cache = tuple(files)
+    return self._tree_files_cache
+
+  def _read(self, rel):
+    with open(os.path.join(self.package_root, *rel.split("/")),
+              encoding="utf-8",
+              errors="replace") as handle:
+      return handle.read()
 
   @staticmethod
   def resolve_file_relative(raw_import, including_rel):
@@ -422,7 +563,8 @@ class SvAdapter(LanguageAdapter):
                 "sv_include": collector.includes,
                 "sv_import": collector.package_imports,
             },
-            bindings=tuple(collector.bindings),
+            bindings=collector.bindings,
+            guarded=collector.guarded_includes,
         ),
         module_header=header,
         backend="tree_sitter",
@@ -454,6 +596,8 @@ class _Collector:
     self.comments = comments
     self.symbols = []
     self.includes = []
+    self.guarded_includes = []
+    self._guard_depth = 0
     self.package_imports = []
     self.import_lines = []
     self.bindings = []
@@ -465,6 +609,17 @@ class _Collector:
       self._visit(child, scope, parent_symbol_id, in_class)
 
   def _visit(self, node, scope, parent_symbol_id, in_class):
+    # Guard annotation: `ifndef/`ifdef opens a guarded region,
+    # `elsif/`else keeps the current depth, `endif` closes it. The
+    # annotation records *that* an include sat under a guard; no
+    # semantics (which macro, which branch) are evaluated.
+    if node.type == "conditional_compilation_directive":
+      text = _node_text(node, self.source).strip()
+      head = text.split(None, 1)[0] if text else ""
+      if head in ("`ifdef", "`ifndef"):
+        self._guard_depth += 1
+      elif head == "`endif" and self._guard_depth > 0:
+        self._guard_depth -= 1
     kind = _DECL_KINDS.get(node.type)
     if kind is not None:
       self._declaration(node, kind, scope, in_class)
@@ -661,6 +816,9 @@ class _Collector:
           spelling = spelling[1:-1]
         if spelling and spelling not in self.includes:
           self.includes.append(spelling)
+        if spelling and self._guard_depth > 0 and \
+            spelling not in self.guarded_includes:
+          self.guarded_includes.append(spelling)
         self.import_lines.append(_node_text(node, self.source).strip())
         return
 

@@ -505,17 +505,22 @@ class ModuleImports(_Record):
   both): the Python adapter emits aliases *and* roots, and the
   usage-surface aggregator joins ``CallEdge.receiver`` against this
   map.
+  ``guarded`` is an optional annotation: spellings recorded inside a
+  preprocessor guard (`` `ifndef SYNT `` / ``#ifdef`` …). It is
+  carried for provenance only — no stage changes verdicts because of
+  it.
   """
 
-  def __init__(self, imports=None, bindings=()):
+  def __init__(self, imports=None, bindings=(), guarded=()):
     self.imports = {
         group: tuple(_validate_string_list(group, list(strings)))
         for group, strings in dict(imports or {}).items()
     }
     self.bindings = tuple(_validate_string_list("bindings", list(bindings)))
+    self.guarded = frozenset(_validate_string_list("guarded", list(guarded)))
 
   @classmethod
-  def build(cls, imports=None, bindings=()):
+  def build(cls, imports=None, bindings=(), guarded=()):
     """Deduplicate and sort; call this instead of the raw constructor.
 
     Args:
@@ -525,6 +530,7 @@ class ModuleImports(_Record):
         normalized: groups sort by name, strings dedupe and sort
         within a group, so identical import sets hash identically.
       bindings: ``name=dotted.path`` alias strings.
+      guarded: Spellings recorded under a preprocessor guard.
     """
     return cls(
         imports={
@@ -532,6 +538,7 @@ class ModuleImports(_Record):
             for group, strings in sorted((imports or {}).items())
         },
         bindings=sorted(set(bindings)),
+        guarded=sorted(set(guarded)),
     )
 
   def to_dict(self):
@@ -541,13 +548,16 @@ class ModuleImports(_Record):
             group: list(strings) for group, strings in self.imports.items()
         },
         "bindings": list(self.bindings),
+        "guarded": sorted(self.guarded),
     }
 
   @classmethod
   def from_dict(cls, raw):
     if not isinstance(raw, dict):
       raise TypeError("ModuleImports.from_dict expects a dict")
-    return cls(imports=raw.get("imports", {}), bindings=raw.get("bindings", ()))
+    return cls(imports=raw.get("imports", {}),
+               bindings=raw.get("bindings", ()),
+               guarded=raw.get("guarded", ()))
 
 
 class ExtractedSymbol(_Record):

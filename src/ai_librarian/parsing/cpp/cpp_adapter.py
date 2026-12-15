@@ -233,6 +233,36 @@ class CppAdapter(_CppScanMixin, _CppWalkMixin, LanguageAdapter):
       candidates.append(segments[1])
     return tuple(candidates)
 
+  @staticmethod
+  def detect_import_roots(package_root):
+    """Persisted derived anchors: below-``include/`` and ``src/`` segments.
+
+    C++ detection is record honesty only: the
+    gate's locality already comes from :meth:`local_module_names`
+    (workspace chains + below-``include/`` chains), and the libclang
+    session backend resolves real search paths semantically — there
+    is no ``compile_commands`` harvesting and no namespace-name roots.
+    The roots persisted here are the *first segments* includes anchor
+    at: every directory directly below an ``include`` segment, plus a
+    leading ``src`` when sources live under it. Origin ``"derived"``
+    (layout convention, not a manifest claim); empty tree →
+    ``((), "unknown")``.
+    """
+    roots = set()
+    for dirpath, dirnames, filenames in os.walk(package_root):
+      dirnames.sort()
+      rel_dir = os.path.relpath(dirpath, package_root)
+      parts = [] if rel_dir == "." else rel_dir.split(os.sep)
+      for index, segment in enumerate(parts):
+        if segment == "include" and index + 1 < len(parts):
+          roots.add(parts[index + 1])
+      if parts and parts[0] == "src" and len(parts) > 1:
+        roots.add(parts[1])
+      del filenames
+    if not roots:
+      return (), "unknown"
+    return tuple(sorted(roots)), "derived"
+
   def local_module_names(self, rel_path, package_root):
     """Case-1 anchors: every include-root-relative chain one file lives at.
 
