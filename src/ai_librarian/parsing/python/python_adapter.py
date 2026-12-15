@@ -163,7 +163,12 @@ def _resolve_module(relative_path, roots):
       continue
     for start in range(0, len(parts) - len(root_parts) + 1):
       if parts[start:start + len(root_parts)] == root_parts:
-        if len(root_parts) > best_len:
+        # Longest match wins; equal-length ties break to the
+        # shallowest position in the path (`sql/schema.py` under
+        # roots {schema, sql} is `sql.schema`, whichever root the
+        # detection order lists first).
+        if (len(root_parts) > best_len or (len(root_parts) == best_len and
+                                           (best_start is None or start < best_start))):
           best_start = start
           best_len = len(root_parts)
         break
@@ -559,24 +564,29 @@ class PythonAdapter(LanguageAdapter):
 
     Runs in ``__init__`` (via the base-class hook) against the bound
     package root — the adapter owns detection because only it knows
-    Python's import semantics. The ladder, in precedence order:
+    Python's import semantics. Evidence is gathered in strength
+    order, strongest first, and every source is consulted:
 
     1. *Manifest-declared* (``"manifest"``): hatchling
        ``packages``, setuptools ``packages``/``package-dir``, poetry
        ``packages.include`` in ``pyproject.toml``/``setup.py``,
-       keeping only spellings the tree actually backs.
-    2. *Observed* (``"observed"``): top-level names the package's
-       own sources actually import (``import httpx`` /
-       ``from httpx import …``) that exist on disk at the tree root
-       or under ``src/`` — the package importing itself is the
-       strongest evidence a name is a root. A name whose directory
-       sits under a single container directory collapses that
-       container (``httpx/httpx/…`` → root ``httpx``):
-       duplication is a detection outcome, not a special case in
-       naming.
-    3. *Layout/anchor* (``"derived"``): the ``src/`` convention,
-       then top-level packages/bare modules minus the
-       non-import directories.
+       keeping only spellings the tree actually backs. A backed
+       declaration is authoritative and rules exclusively — guesses
+       beyond it are never consulted.
+    2. *Guesses* (``"observed"`` when the package imports itself,
+       else ``"derived"``), merged rather than taken first-found:
+       top-level names the package's own sources actually import
+       (``import httpx`` / ``from httpx import …``) that exist on
+       disk at the tree root or under ``src/`` — the package
+       importing itself is strong evidence a name is a root, and a
+       name whose directory sits under a single container directory
+       collapses that container (``httpx/httpx/…`` → root
+       ``httpx``): duplication is a detection outcome, not a
+       special case in naming — unioned with the layout anchors:
+       the ``src/`` convention, then top-level packages/bare
+       modules minus the non-import directories. A thin observed
+       clue (one coincidental self-import) must never suppress the
+       layout anchors; a guess only ever adds roots.
 
     Returns ``((), "unknown")`` when nothing is found (e.g. the
     Python adapter bound to a non-Python tree such as a C++ repo):
@@ -590,11 +600,10 @@ class PythonAdapter(LanguageAdapter):
     if declared:
       return declared, "manifest"
     observed = _observed_roots(package_root, rel_paths)
-    if observed:
-      return observed, "observed"
     derived = _src_layout_roots(rel_paths) or _anchor_roots(rel_paths)
-    if derived:
-      return derived, "derived"
+    guessed = tuple(sorted(set(observed) | set(derived)))
+    if guessed:
+      return guessed, "observed" if observed else "derived"
     return (), "unknown"
 
   @staticmethod

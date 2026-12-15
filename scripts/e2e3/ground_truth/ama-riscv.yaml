@@ -5,13 +5,11 @@
 # files (no module/package/interface declarations), so zero symbols
 # there is correct.
 #
-# TEMPORARY workspace="." (see docs/PROPER_MODULE_NAMESPACING.md):
-# RTL files include "ama_riscv_tb_defines.svh" under `ifndef SYNT
-# guards, and that header lives in verif/. Scoping the workspace to
-# src/ makes the import gate verdict it EXTERNAL_UNRESOLVABLE and
-# refuse the run, so the whole repo is the package root until the SV
-# adapter gains proper namespaced include-root detection. Revisit
-# (and re-curate counts below) when that lands.
+# The SV adapter's include ladder (includer-dir -> declared SV
+# filelists -> unique bare basename within the package tree) resolves
+# "ama_riscv_tb_defines.svh" (included under `ifndef SYNT guards from
+# src/, header lives in verif/direct_tb/) inside the whole-repo
+# workspace — do not narrow the workspace without re-curation.
 sha: acbb8a4d925419f229bec667dc1abd16df314784
 language: sv
 workspace: .

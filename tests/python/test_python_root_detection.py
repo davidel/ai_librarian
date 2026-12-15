@@ -1,11 +1,14 @@
-"""Acceptance tests for adapter-owned Python root detection (A1-A7).
+"""Acceptance tests for adapter-owned Python root detection (A1-A8).
 
 The contract under test: ``PythonAdapter(package_root)`` detects the
-package's import roots from the on-disk tree itself (declared ->
-observed -> layout), hard-fails on a missing/invalid root, and names
-symbols against the detected roots — never rootless, never against a
-loader-supplied guess. All trees are synthetic tmpdirs; the real-repo
-fixtures (httpx/attrs) informed the shapes but are not read here.
+package's import roots from the on-disk tree itself — a backed
+manifest declaration rules exclusively; otherwise every guess is
+gathered and the strongest evidence wins (observed ∪ layout) — and
+names symbols against the detected roots, never rootless and never
+against a loader-supplied guess. Hard-fails on a missing/invalid
+root. All trees are synthetic tmpdirs; the real-repo fixtures
+(httpx/attrs/pydantic/sqlalchemy) informed the shapes but are not
+read here.
 """
 
 import pytest
@@ -143,3 +146,51 @@ def test_a7_src_layout_interpretation_agrees_with_naming(tmp_path):
   assert view is not None
   assert view["symbol_ref"] == "pkg.mod.f"
   assert view["snippet"] == "from pkg.mod import f"
+
+
+def test_a8_thin_observed_guess_never_suppresses_layout(tmp_path):
+  # A package-root workspace whose only self-import evidence is one
+  # coincidental name (a plugin file importing its own tool) must
+  # not blind detection to the rest of the tree: every guess is
+  # gathered, and the observed clue joins the layout anchors instead
+  # of replacing them. `json` here is a sibling module, so it stays
+  # a local root and imports of it verdict INTERNAL, not KNOWN.
+  _write(tmp_path, "mypy.py", "import mypy\n\n\ndef plugin():\n  return 1\n")
+  _write(tmp_path, "json.py", "def dumps(obj):\n  return str(obj)\n")
+  _write(tmp_path, "main.py",
+         "from json import dumps\n\n\ndef run():\n  return dumps({})\n")
+  adapter = PythonAdapter(str(tmp_path))
+  roots, origin = adapter.detected_roots
+  assert origin == "observed"
+  assert {"mypy", "json", "main"} <= set(roots)
+  assert _names(adapter, "json.py") == {"json.f"}
+  assert "json" in adapter.local_module_names("json.py", str(tmp_path))
+
+
+def test_a8_manifest_rules_over_guesses_exclusively(tmp_path):
+  # A backed manifest declaration is authoritative: guesses that
+  # would add roots beyond it are not consulted at all.
+  _write(tmp_path, "pyproject.toml", '[project]\nname = "x"\n\n'
+         '[tool.setuptools]\npackages = ["pkg"]\n')
+  _write(tmp_path, "pkg/mod.py", "import stray\n\n\ndef f():\n  return 1\n")
+  _write(tmp_path, "stray.py", "def g():\n  return 2\n")
+  adapter = PythonAdapter(str(tmp_path))
+  assert adapter.detected_roots == (("pkg",), "manifest")
+  assert "stray" not in adapter.local_module_names("stray.py", str(tmp_path))
+
+
+def test_a8_equal_length_roots_resolve_shallowest_first(tmp_path):
+  # `sql/schema.py` under roots {schema, sql}: both single-segment
+  # roots match (`sql` at index 0, `schema` at index 1); the
+  # shallowest position wins, so the module is `sql.schema` — never
+  # `schema` — regardless of root ordering, while the top-level
+  # `schema.py` shim keeps its own bare name.
+  _write(tmp_path, "schema.py", "def top():\n  return 0\n")
+  _write(tmp_path, "sql/__init__.py", "")
+  _write(tmp_path, "sql/schema.py", "def f():\n  return 1\n")
+  adapter = PythonAdapter(str(tmp_path))
+  assert "sql" in adapter.package_roots
+  assert "schema" in adapter.package_roots
+  names = _names(adapter, "sql/schema.py")
+  assert names == {"sql.schema.f"}
+  assert _names(adapter, "schema.py") == {"schema.f"}
