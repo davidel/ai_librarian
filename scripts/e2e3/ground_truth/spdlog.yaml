@@ -1,0 +1,59 @@
+Fixture: spdlog
+sha: 6fa36017cfd5731d617e1a934f0e5ea9c4445b13
+language: cpp
+workspace: include/spdlog
+
+# Optional sinks with no offline source (Kafka, MongoDB, systemd)
+# are pruned by BASENAME (shutil.ignore_patterns semantics in
+# run_offline.py): they import third-party headers (cppkafka,
+# bsoncxx/mongocxx, systemd/sd-journal.h) through the real package
+# gate. The retained surface covers the core logger API plus the
+# vendored fmt copy under fmt/bundled/ (the dual-mode
+# SPDLOG_HEADER_ONLY shape: same headers compile either way).
+
+prune:
+  - kafka_sink.h
+  - mongo_sink.h
+  - systemd_sink.h
+
+expected_files_present:
+  - spdlog.h
+  - logger.h
+  - fmt/fmt.h
+  - fmt/bundled/format.h
+
+headline_symbols:
+  - local:spdlog|spdlog::info
+  - local:spdlog|spdlog::logger
+  - local:spdlog|fmt::format
+
+parse_error_threshold: 11
+
+allowed_zero_symbols:
+  - tweakme.h
+  - details/windows_include.h
+  - fmt/chrono.h
+  - fmt/compile.h
+  - fmt/fmt.h
+  - fmt/ostr.h
+  - fmt/ranges.h
+  - fmt/std.h
+  - fmt/xchar.h
+  - fmt/bundled/core.h
+  - sinks/msvc_sink.h
+
+anchor_edges:
+  - ["local:spdlog|fmt::basic_format_args::get", "local:spdlog|fmt::basic_format_args::format_arg"]
+  - ["local:spdlog|fmt::basic_format_arg::visit", "local:spdlog|fmt::basic_format_arg::handle"]
+
+import_verdicts:
+  cpp:format.h: INTERNAL
+  cpp:spdlog/common.h: INTERNAL
+  cpp:<string>: KNOWN
+
+store:
+  symbols_min: 2947
+  edges_min: 1200
+  completion_markers: true
+
+dep_tree_hash_stable: true

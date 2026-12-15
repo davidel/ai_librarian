@@ -1,0 +1,49 @@
+Fixture: pyyaml
+sha: 41309b0bcb4559edb1d691d47199035ef539d785
+language: python
+workspace: lib
+
+# Python distribution whose import package differs from the dist name:
+# the cached repo is "pyyaml", the code lives under lib/yaml/ (not a
+# src/ layout), and the package imports itself as `yaml`. The optional
+# C extension is imported as yaml._yaml beneath a try/except in
+# yaml/__init__.py; the checked-in lib/_yaml stub package is part of
+# the indexed payload, so that import resolves INTERNAL here rather
+# than exercising an absent-binary path. Verified fresh offline:
+# 438 symbols / 406 edges, zero parse errors, zero zero-symbol files.
+
+expected_files_present:
+  - yaml/__init__.py
+  - yaml/cyaml.py
+  - yaml/loader.py
+  - yaml/constructor.py
+  - yaml/dumper.py
+  - yaml/emitter.py
+  - yaml/scanner.py
+  - _yaml/__init__.py
+
+headline_symbols:
+  - local:pyyaml|yaml.load
+  - local:pyyaml|yaml.safe_load
+  - local:pyyaml|yaml.dump
+  - local:pyyaml|yaml.cyaml.CSafeLoader
+  - local:pyyaml|yaml.loader.SafeLoader
+  - local:pyyaml|yaml.scanner.Scanner
+
+anchor_edges:
+  - ["local:pyyaml|yaml.dump", "local:pyyaml|yaml.dump_all"]
+  - ["local:pyyaml|yaml.composer.Composer.get_node", "local:pyyaml|yaml.composer.Composer.compose_document"]
+  - ["local:pyyaml|yaml.constructor.SafeConstructor.construct_yaml_map", "local:pyyaml|yaml.constructor.SafeConstructor.construct_mapping"]
+
+import_verdicts:
+  python:yaml: INTERNAL
+  python:yaml._yaml: INTERNAL
+  python:sys: KNOWN
+
+store:
+  symbols_min: 438
+  edges_min: 406
+  completion_markers: true
+
+# --- store round-trip ---
+dep_tree_hash_stable: true

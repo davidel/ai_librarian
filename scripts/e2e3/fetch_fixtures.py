@@ -166,6 +166,57 @@ FIXTURES = {
         "sha": "729225d8b0c58bc66bb38d1d0faf281a757ece59",
         "workspace": ".",
     },
+    # PyYAML: dist name ("pyyaml") differs from the import package
+    # ("yaml"); code lives under lib/yaml/ (not src/), and the pure-
+    # Python tree imports the optional C extension yaml._yaml under
+    # try/except — the optional-extension gate shape. Workspace is
+    # lib/ so the package root anchor is the lib/yaml dir.
+    "pyyaml": {
+        "url": "https://github.com/yaml/pyyaml",
+        "sha": "41309b0bcb4559edb1d691d47199035ef539d785",
+        "workspace": "lib",
+    },
+    # spdlog: header/library duality (SPDLOG_HEADER_ONLY) plus a
+    # VENDORED copy of fmt under include/spdlog/fmt/bundled/ — pins
+    # duplicate-symbol handling for an in-tree vendored dependency.
+    # Workspace is include/spdlog (the fmt-shape header root).
+    "spdlog": {
+        "url": "https://github.com/gabime/spdlog",
+        "sha": "6fa36017cfd5731d617e1a934f0e5ea9c4445b13",
+        "workspace": "include/spdlog",
+    },
+    # simdjson: split-header tree (include/) plus kernel TUs whose
+    # angle-bracket generic includes need a build-system -I src the
+    # offline adapter does not ingest — the ground truth prunes
+    # src/ and documents the limitation; the amalgamation
+    # singleheader/ is likewise pruned. Workspace is the repo root
+    # with the pruning carried by the fixture YAML.
+    "simdjson": {
+        "url": "https://github.com/simdjson/simdjson",
+        "sha": "3240d55bcc9070456b2eab65b9ae9bace3783d75",
+        "workspace": ".",
+    },
+    # lowRISC ibex: real SystemVerilog packages (ibex_pkg) imported
+    # from headers, multiple .f filelists with +incdir+ — the SV
+    # declared-filelist ladder rung in anger. Workspace is the repo
+    # root because the rtl/ core includes vendored prim/DV headers
+    # (prim_assert.sv, dv_fcov_macros.svh) that live outside rtl/;
+    # the fixture YAML prunes the DV/formal/vendor-test noise by
+    # basename.
+    "ibex": {
+        "url": "https://github.com/lowRISC/ibex",
+        "sha": "71e3fedfa3b7d244e871606832eeddeb0f243551",
+        "workspace": ".",
+    },
+    # Pure-Verilog companions: dense instantiation graph (~100
+    # modules), defines.vh includes — pre-package Verilog style,
+    # complementing ibex's SV package style. Workspace is rtl/ (the
+    # library surface; lib/ cocotb testbenches stay out).
+    "verilog-ethernet": {
+        "url": "https://github.com/alexforencich/verilog-ethernet",
+        "sha": "77320a9471d19c7dd383914bc049e02d9f4f1ffb",
+        "workspace": "rtl",
+    },
 }
 
 CACHE = ".chatty/scratch/e2e3/repos"

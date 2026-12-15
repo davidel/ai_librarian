@@ -87,6 +87,11 @@ and re-run; snapshots regenerated `--fresh` for the Python set.
 | requests      | 35/35  | Python; unaffected. | 021dc729f |
 | httpx         | 36/36  | Python; unaffected. | 26d48e067 |
 | pydantic      | 41/41  | Python; unaffected. | 63bb6f491 |
+| pyyaml        | 27/27  | Python: dist `pyyaml` ≠ import `yaml`, `lib/` layout; optional C ext `yaml._yaml` resolves INTERNAL via the checked-in `_yaml` stub. 438 symbols / 406 edges. | 41309b0bc |
+| spdlog        | 19/19  | C++: vendored fmt under `fmt/bundled/` (2947 symbols incl. `fmt::` namespace); optional Kafka/Mongo/systemd sinks pruned (no offline source). | 6fa36017c |
+| simdjson      | 11/11  | C++: split-header tree only; `src/` kernel TUs pruned — their angle-bracket generic includes need a build-system `-I src` the offline adapter does not ingest (documented in GT). 947 symbols; 44 arch-dispatch shell headers explained zero-symbol. | 3240d55bc |
+| ibex          | 26/26  | SV: packages + filelists; repo-root pruned build keeps vendored `prim_assert.sv`/`dv_fcov_macros.svh`, prunes DV/formal/vendor-test noise by basename. 717 symbols / 434 edges. | 71e3fedfa |
+| verilog-ethernet | 21/21 | Pure-Verilog instantiation graph, `rtl/` only (lib/ cocotb out). 114 symbols / 96 edges. | 77320a947 |
 | ama-riscv     | 29/29  | First SV fixture (tree-sitter-systemverilog): 366 symbols / 160 edges, `connects=0`. TEMPORARY `workspace: "."` + gate unique-basename fallback for the `` `ifndef SYNT ``-guarded `ama_riscv_tb_defines.svh` include — proper adapter-owned roots designed in `docs/PROPER_MODULE_NAMESPACING.md`. | acbb8a4d9 |
 
 ## Blessed baselines (2026-12-04, walker-fix commit)

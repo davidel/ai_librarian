@@ -1,0 +1,111 @@
+Fixture: simdjson
+sha: 3240d55bcc9070456b2eab65b9ae9bace3783d75
+language: cpp
+workspace: .
+
+# Split-header tree (include/) — the self-contained public surface.
+# The src/ kernel translation units (simdjson.cpp plus the seven
+# SIMD kernel .cpp files) include their generic/internal headers in
+# angle-bracket form (`<generic/stage1/...>`, `<internal/...>`),
+# which resolves only against `src/` on the compiler include path;
+# that -I comes from the build system (the repo ships a
+# compile_commands.json), and the C++ adapter does not ingest
+# build-system include paths, so those TUs gate as unresolvable
+# externals offline. They are pruned below with every non-library
+# tree (tests/tools/benchmark/dependencies/singleheader/...);
+# teaching the C++ adapter compile_commands include paths is
+# future work, at which point the kernel TUs join this fixture.
+# What remains pins the big-header shape: include/simdjson.h pulls
+# the dom/ondemand/arch-kernel header graph through the cascade.
+
+prune:
+  - tests
+  - tools
+  - benchmark
+  - dependencies
+  - singleheader
+  - doc
+  - windows
+  - fuzz
+  - examples
+  - extra
+  - jsonexamples
+  - compilation_failure_tests
+  - src
+  - common_defs.h
+  - string_view.hpp
+  - cmake
+  - scripts
+  - style
+  - images
+
+expected_files_present:
+  - include/simdjson.h
+  - include/simdjson/dom/parser.h
+  - include/simdjson/ondemand.h
+
+headline_symbols:
+  - local:simdjson|simdjson::dom::parser
+
+parse_error_threshold: 44
+
+# The 44 arch-dispatch shell headers (per-kernel arm64/haswell/
+# icelake/lasx/lsx/ppc64/westmere + generic amalgamated stubs)
+# declare no standalone symbols: their bodies are included into
+# the kernel TUs from src/generic/**. Zero symbols there is the
+# correct parse outcome.
+
+allowed_zero_symbols:
+  - include/simdjson.h
+  - include/simdjson/arm64.h
+  - include/simdjson/arm64/end.h
+  - include/simdjson/arm64/intrinsics.h
+  - include/simdjson/arm64/ondemand.h
+  - include/simdjson/builtin.h
+  - include/simdjson/builtin/base.h
+  - include/simdjson/builtin/ondemand.h
+  - include/simdjson/compiler_check.h
+  - include/simdjson/dom.h
+  - include/simdjson/fallback.h
+  - include/simdjson/fallback/end.h
+  - include/simdjson/fallback/ondemand.h
+  - include/simdjson/generic/amalgamated.h
+  - include/simdjson/generic/dependencies.h
+  - include/simdjson/generic/ondemand/amalgamated.h
+  - include/simdjson/generic/ondemand/dependencies.h
+  - include/simdjson/haswell.h
+  - include/simdjson/haswell/end.h
+  - include/simdjson/haswell/intrinsics.h
+  - include/simdjson/haswell/ondemand.h
+  - include/simdjson/icelake.h
+  - include/simdjson/icelake/end.h
+  - include/simdjson/icelake/intrinsics.h
+  - include/simdjson/icelake/ondemand.h
+  - include/simdjson/implementation_detection.h
+  - include/simdjson/lasx.h
+  - include/simdjson/lasx/end.h
+  - include/simdjson/lasx/intrinsics.h
+  - include/simdjson/lasx/ondemand.h
+  - include/simdjson/lsx.h
+  - include/simdjson/lsx/end.h
+  - include/simdjson/lsx/intrinsics.h
+  - include/simdjson/lsx/ondemand.h
+  - include/simdjson/ondemand.h
+  - include/simdjson/ppc64.h
+  - include/simdjson/ppc64/end.h
+  - include/simdjson/ppc64/intrinsics.h
+  - include/simdjson/ppc64/ondemand.h
+  - include/simdjson/simdjson.h
+  - include/simdjson/westmere.h
+  - include/simdjson/westmere/end.h
+  - include/simdjson/westmere/intrinsics.h
+  - include/simdjson/westmere/ondemand.h
+
+anchor_edges: []
+
+store:
+  symbols_min: 947
+  edges_min: 18
+  completion_markers: true
+
+dep_tree_hash_stable: true

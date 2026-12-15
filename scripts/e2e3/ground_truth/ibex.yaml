@@ -1,0 +1,118 @@
+Fixture: ibex
+sha: 71e3fedfa3b7d244e871606832eeddeb0f243551
+language: sv
+workspace: .
+
+# lowRISC Ibex (SystemVerilog packages, filelists with +incdir+).
+# Workspace is the repo root with a pruned build copy: the rtl/
+# core includes prim_assert.sv (vendored under
+# vendor/lowrisc_ip/ip/prim/rtl), dv_fcov_macros.svh (vendored
+# under vendor/lowrisc_ip/dv/sv/dv_utils), and formal_tb_frag.svh
+# (two identical homes under formal/ — ambiguous for the SV
+# adapter's unique-basename rung, so its three includers are
+# pruned with it). Prune entries are BASENAME globs
+# (shutil.ignore_patterns semantics): UVM DV trees, formal
+# testbenches, example systems, and vendor test suites are out;
+# vendored prim files whose package closure (lc_ctrl_pkg,
+# top_racl_pkg) is absent from the pinned repo are pruned by glob.
+
+prune:
+  - uvm
+  - riscv-tests
+  - riscv-isa-sim
+  - riscv-arch-tests
+  - eembc_coremark
+  - google_riscv-dv
+  - riscv_compliance
+  - verilator
+  - cosim
+  - examples
+  - syn
+  - ci
+  - lint
+  - util
+  - cs_registers
+  - data_ind_timing
+  - formal
+  - pre_dv
+  - common_ifs
+  - push_pull_agent
+  - dv_base_agent
+  - dv_base_reg
+  - dv_lib
+  - csr_utils
+  - mem_bkdr_util
+  - prim_lc_*.sv
+  - prim_racl_*.sv
+  - prim_sdc_example.sv
+  - dv_utils_pkg.sv
+  - dv_macros.svh
+  - mem_model
+  - str_utils
+  - prim_alert
+  - prim_ascon
+  - prim_esc
+  - prim_lfsr
+  - prim_present
+  - prim_prince
+  - prim_ram_scr
+  - prim_secded
+  - formal_tb_frag.svh
+  - ibex_icache.sv
+  - ibex_multdiv_fast.sv
+  - ibex_multdiv_slow.sv
+  - encoding.h
+
+expected_files_present:
+  - rtl/ibex_pkg.sv
+  - rtl/ibex_core.sv
+  - rtl/ibex_top.sv
+  - rtl/ibex_alu.sv
+  - rtl/ibex_decoder.sv
+  - rtl/ibex_id_stage.sv
+  - rtl/ibex_lockstep.sv
+  - vendor/lowrisc_ip/ip/prim/rtl/prim_assert.sv
+  - vendor/lowrisc_ip/dv/sv/dv_utils/dv_fcov_macros.svh
+
+headline_symbols:
+  - local:ibex|ibex_pkg
+  - local:ibex|ibex_core
+  - local:ibex|ibex_top
+
+parse_error_threshold: 16
+
+allowed_zero_symbols:
+  - __init__.py
+  - vendor/lowrisc_ip/dv/sv/dv_utils/dv_fcov_macros.svh
+  - vendor/lowrisc_ip/ip/prim/rtl/prim_alert_sender.sv
+  - vendor/lowrisc_ip/ip/prim/rtl/prim_assert.sv
+  - vendor/lowrisc_ip/ip/prim/rtl/prim_assert_dummy_macros.svh
+  - vendor/lowrisc_ip/ip/prim/rtl/prim_assert_sec_cm.svh
+  - vendor/lowrisc_ip/ip/prim/rtl/prim_assert_standard_macros.svh
+  - vendor/lowrisc_ip/ip/prim/rtl/prim_assert_yosys_macros.svh
+  - vendor/lowrisc_ip/ip/prim/rtl/prim_esc_sender.sv
+  - vendor/lowrisc_ip/ip/prim/rtl/prim_fifo_assert.svh
+  - vendor/lowrisc_ip/ip/prim/rtl/prim_flop_macros.sv
+  - vendor/lowrisc_ip/ip/prim/rtl/prim_macros.svh
+  - vendor/lowrisc_ip/ip/prim/rtl/prim_secded_inc.svh
+  - vendor/riscv-test-env/p/riscv_test.h
+  - vendor/riscv-test-env/pm/riscv_test.h
+  - vendor/riscv-test-env/pt/riscv_test.h
+
+anchor_edges:
+  - ["local:ibex|ibex_top", "local:ibex|ibex_core"]
+  - ["local:ibex|ibex_core", "local:ibex|ibex_id_stage"]
+  - ["local:ibex|ibex_id_stage", "local:ibex|ibex_decoder"]
+
+import_verdicts:
+  sv:prim_assert.sv: INTERNAL
+  sv:dv_fcov_macros.svh: INTERNAL
+  sv:prim_secded_pkg::SecdedInv3932ZeroWord: INTERNAL
+  sv:prim_count_pkg::*: INTERNAL
+
+store:
+  symbols_min: 717
+  edges_min: 434
+  completion_markers: true
+
+dep_tree_hash_stable: true

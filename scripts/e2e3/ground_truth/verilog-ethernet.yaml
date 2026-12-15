@@ -1,0 +1,38 @@
+Fixture: verilog-ethernet
+sha: 77320a9471d19c7dd383914bc049e02d9f4f1ffb
+language: sv
+workspace: rtl
+
+# Pure-Verilog Ethernet RTL (~100 modules) — complements the SV
+# package-style ibex fixture with pre-package Verilog instantiation
+# graphs. Workspace is rtl/ only: the lib/ Python testbenches and
+# tb/ Verilog testbenches are deliberately outside this fixture's
+# surface (a repo-root probe indexed thousands of Python cocotb
+# symbols instead of validating the RTL graph).
+
+expected_files_present:
+  - eth_mac_10g.v
+  - eth_mac_1g.v
+  - eth_axis_rx.v
+  - eth_axis_tx.v
+  - axis_eth_fcs.v
+  - ip_eth_rx_64.v
+  - udp_ip_tx_64.v
+
+headline_symbols:
+  - local:verilog-ethernet|eth_mac_10g
+  - local:verilog-ethernet|eth_axis_rx
+  - local:verilog-ethernet|eth_axis_tx
+  - local:verilog-ethernet|axis_eth_fcs
+
+anchor_edges:
+  - ["local:verilog-ethernet|arp", "local:verilog-ethernet|arp_cache"]
+  - ["local:verilog-ethernet|arp", "local:verilog-ethernet|arp_eth_rx"]
+  - ["local:verilog-ethernet|axis_eth_fcs", "local:verilog-ethernet|lfsr"]
+
+store:
+  symbols_min: 114
+  edges_min: 96
+  completion_markers: true
+
+dep_tree_hash_stable: true
