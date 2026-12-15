@@ -54,6 +54,9 @@ class ParseRunData:
     #: clang resolve events (parse stage); the CPP attribution in the
     #: gate stage reduces them to the declared-roots reverse index.
     self.resolve_events = []
+    #: count of files the clang session covered this run (parse
+    #: stage); >0 means resolve events are authoritative evidence.
+    self.session_files_covered = 0
     #: compile_commands.json flag groups per source root (parse stage),
     #: None when the heuristic flag set is in force.
     self.flag_groups = None
@@ -84,6 +87,10 @@ class GateRunData:
     self.attributed_calls = 0
     #: lane root -> lane name for every unresolvable import root.
     self.websearch_lanes = {}
+    #: (includer rel, raw spelling) pairs eliminated by preprocessing
+    #: under a flag-bearing session parse (gate stage; auditable
+    #: non-fatal tolerance, surfaced in run stats).
+    self.eliminated_includes = []
 
 
 class WebSearchRunData:

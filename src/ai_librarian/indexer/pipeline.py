@@ -196,7 +196,8 @@ class IndexPipeline:
                                  package,
                                  source_lookup_paths=source_lookup_paths,
                                  websearch_config=websearch_config,
-                                 adapters=package_adapters)
+                                 adapters=package_adapters,
+                                 workspace=workspace)
     self._graph_stage = GraphStage(package, adapters=package_adapters)
     self._gc_stage = GCStage(store, package, self._deferred)
     self._bookkeeping_stage = BookkeepingStage(store, package, self._deferred)

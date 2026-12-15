@@ -3,20 +3,13 @@ sha: 3240d55bcc9070456b2eab65b9ae9bace3783d75
 language: cpp
 workspace: .
 
-# Split-header tree (include/) — the self-contained public surface.
-# The src/ kernel translation units (simdjson.cpp plus the seven
-# SIMD kernel .cpp files) include their generic/internal headers in
-# angle-bracket form (`<generic/stage1/...>`, `<internal/...>`),
-# which resolves only against `src/` on the compiler include path;
-# that -I comes from the build system (the repo ships a
-# compile_commands.json), and the C++ adapter does not ingest
-# build-system include paths, so those TUs gate as unresolvable
-# externals offline. They are pruned below with every non-library
-# tree (tests/tools/benchmark/dependencies/singleheader/...);
-# teaching the C++ adapter compile_commands include paths is
-# future work, at which point the kernel TUs join this fixture.
-# What remains pins the big-header shape: include/simdjson.h pulls
-# the dom/ondemand/arch-kernel header graph through the cascade.
+# The full library surface: include/ (the public headers) plus the
+# src/ kernel translation units. The kernel TUs include their
+# generic/internal headers in angle-bracket form
+# (`<generic/stage1/...>`, `<internal/...>`), resolved by the repo's
+# checked-in compile_commands.json (`-I src`): build-evidence include
+# dirs reach the gate, so no kernel is pruned. The non-library trees
+# (tests/tools/benchmark/dependencies/singleheader/...) stay pruned.
 
 prune:
   - tests
@@ -31,7 +24,6 @@ prune:
   - extra
   - jsonexamples
   - compilation_failure_tests
-  - src
   - common_defs.h
   - string_view.hpp
   - cmake
@@ -47,10 +39,11 @@ expected_files_present:
 headline_symbols:
   - local:simdjson|simdjson::dom::parser
 
-parse_error_threshold: 44
+parse_error_threshold: 53
 
-# The 44 arch-dispatch shell headers (per-kernel arm64/haswell/
-# icelake/lasx/lsx/ppc64/westmere + generic amalgamated stubs)
+# The 53 arch-dispatch shell headers (per-kernel arm64/haswell/
+# icelake/lasx/lsx/ppc64/westmere + generic amalgamated stubs,
+# including the src/ kernel dispatchers and amalgamation stubs)
 # declare no standalone symbols: their bodies are included into
 # the kernel TUs from src/generic/**. Zero symbols there is the
 # correct parse outcome.
@@ -100,6 +93,15 @@ allowed_zero_symbols:
   - include/simdjson/westmere/end.h
   - include/simdjson/westmere/intrinsics.h
   - include/simdjson/westmere/ondemand.h
+  - src/base.h
+  - src/simdjson.cpp
+  - src/generic/amalgamated.h
+  - src/generic/dependencies.h
+  - src/generic/stage1/amalgamated.h
+  - src/generic/stage1/dependencies.h
+  - src/generic/stage2/amalgamated.h
+  - src/generic/stage2/dependencies.h
+  - src/internal/simdprune_tables.cpp
 
 anchor_edges: []
 

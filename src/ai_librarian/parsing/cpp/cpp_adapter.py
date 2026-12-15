@@ -293,6 +293,31 @@ class CppAdapter(_CppScanMixin, _CppWalkMixin, LanguageAdapter):
         chains.update("/".join(tail[:depth]) for depth in range(1, len(tail) + 1))
     return chains
 
+  def include_candidates(self, raw_import, including_rel, include_dirs=()):
+    """Ordered candidates for one include spelling (the ladder).
+
+    Quoted form keeps its includer-directory resolution. Bracket
+    form joins against each build-evidence include directory, in
+    order: ``<generic/stage1/dependencies.h>`` under ``src/`` lands
+    on ``src/generic/stage1/dependencies.h``. The gate checks these
+    against its parse results; the first contained candidate that
+    exists wins. Joins that escape the package (``..`` segments in
+    the spelling) are dropped, never offered.
+    """
+    candidates = []
+    resolved = CppAdapter.resolve_file_relative(raw_import, including_rel)
+    if resolved:
+      candidates.append(resolved)
+    if raw_import.startswith("<") and raw_import.endswith(">"):
+      body = raw_import[1:-1]
+      if ".." not in body.split("/"):
+        for directory in include_dirs:
+          joined = f"{directory}/{body}" if directory else body
+          if joined.startswith("../") or joined == "..":
+            continue
+          candidates.append(joined)
+    return tuple(dict.fromkeys(candidates))
+
   @staticmethod
   def resolve_file_relative(raw_import, including_rel):
     """Resolve a bare include spelling against the including directory.

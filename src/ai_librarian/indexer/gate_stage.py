@@ -4,6 +4,7 @@ Owns the import-classify loop formerly living in IndexPipeline._gate_stage.
 """
 
 import logging
+import os
 
 from ai_librarian.indexer.errors import MissingDependenciesError
 from ai_librarian.indexer.import_gate import (
@@ -25,6 +26,31 @@ from ai_librarian.parsing.base import adapter_for_language
 
 _LOG = logging.getLogger(__name__)
 
+#: Flag spellings whose value is an include directory, split and
+#: glued forms (mirrors the path-taking grammar in compile_db).
+_INCLUDE_FLAG_PREFIXES = ("-I", "-isystem", "-iquote")
+_INCLUDE_FLAG_TAKING = frozenset(["-I", "-isystem", "-iquote"])
+
+
+def _include_dirs_from_flags(flags):
+  """Include directories named by one flag group, in flag order."""
+  dirs = []
+  index = 0
+  while index < len(flags):
+    flag = flags[index]
+    if flag in _INCLUDE_FLAG_TAKING:
+      if index + 1 < len(flags):
+        dirs.append(flags[index + 1])
+        index += 2
+        continue
+    else:
+      for prefix in _INCLUDE_FLAG_PREFIXES:
+        if flag.startswith(prefix) and len(flag) > len(prefix):
+          dirs.append(flag[len(prefix):])
+          break
+    index += 1
+  return dirs
+
 
 class GateStage:
   """Classify every import root, persist verdicts, set websearch lanes.
@@ -41,7 +67,8 @@ class GateStage:
                package,
                source_lookup_paths=(),
                websearch_config=None,
-               adapters=None):
+               adapters=None,
+               workspace=None):
     self._store = store
     self._package = package
     self._source_lookup_paths = list(source_lookup_paths or ())
@@ -50,6 +77,9 @@ class GateStage:
     #: the package's import roots; the gate's local view is phrased
     #: through them so verdicts match the parse's minted names.
     self._adapters = dict(adapters or {})
+    #: Workspace root the parse rel paths are relative to; build
+    #: evidence include dirs are contained against it.
+    self._workspace = workspace
 
   def run(self, state, parse_results):
     """Run the import gate stage.
@@ -89,6 +119,89 @@ class GateStage:
       adapter_cls = adapter_for_language(language)
       if adapter_cls is not None:
         adapters[language] = adapter_cls
+    # Build-evidence include dirs, per including file: the flag
+    # group that names the file wins, the fallback group (empty
+    # files tuple) covers the rest — the session's own matching.
+    # Dirs are made workspace-relative and contained; evidence
+    # pointing outside the package is external by definition.
+    include_dirs_by_file = {}
+    fallback_include_dirs = ()
+    workspace_root = None
+    if self._workspace:
+      workspace_root = os.path.realpath(self._workspace)
+    elif self._adapters:
+      for instance in self._adapters.values():
+        root = getattr(instance, "package_root", None)
+        if root:
+          workspace_root = os.path.realpath(root)
+          break
+    if state.parse.flag_groups:
+      specific = {}
+      for flags, files in state.parse.flag_groups:
+        dirs = []
+        for directory in _include_dirs_from_flags(flags):
+          if workspace_root is None:
+            rel_dir = directory.replace(os.sep, "/").strip("/")
+          else:
+            target = directory
+            if not os.path.isabs(target):
+              target = os.path.join(workspace_root, target)
+            rel_dir = os.path.relpath(os.path.realpath(target),
+                                      workspace_root).replace(os.sep, "/")
+            if rel_dir == ".." or rel_dir.startswith("../"):
+              continue
+          if rel_dir not in dirs:
+            dirs.append(rel_dir)
+        if files:
+          for rel_file in files:
+            specific[rel_file] = tuple(dirs)
+        else:
+          fallback_include_dirs = tuple(dirs)
+      include_dirs_by_file = specific
+    # In-tree suffix index for the unique-path rung: suffix -> rels.
+    suffix_index = {}
+    for rel_path in parse_results:
+      parts = rel_path.split("/")
+      for index in range(len(parts)):
+        suffix_index.setdefault("/".join(parts[index:]), []).append(rel_path)
+    learned_roots = {}  # language -> [workspace-relative prefixes]
+    # Clang authority: includer -> spellings the session saw (any
+    # outcome), and spellings resolved inside the package.
+    clang_seen = {}
+    clang_internal = {}
+    clang_resolved = {}
+    clang_diagnosed = {}
+    session_authoritative = bool(state.parse.session_files_covered)
+    for event in state.parse.resolve_events or ():
+      if not session_authoritative:
+        break
+      if not event.spelling or not event.includer:
+        continue
+      spelling = event.spelling
+      # Diagnostics carry bare spellings; the structural scan emits
+      # bracketed system and bare local forms. Index the body under
+      # both keys so either form matches.
+      clang_seen.setdefault(event.includer, set()).add(spelling)
+      if getattr(event, "diagnosed", False):
+        clang_diagnosed.setdefault(event.includer, set()).add(spelling)
+      if spelling.startswith("<") and spelling.endswith(">"):
+        clang_seen[event.includer].add(spelling[1:-1])
+      elif spelling.startswith('"') and spelling.endswith('"'):
+        clang_seen[event.includer].add(spelling[1:-1])
+      if event.resolved_path:
+        clang_resolved.setdefault(event.includer, set()).add(spelling)
+        try:
+          rel_target = os.path.relpath(
+              os.path.realpath(event.resolved_path), workspace_root).replace(
+                  os.sep, "/") if workspace_root else None
+        except ValueError:
+          rel_target = None
+        if rel_target and not rel_target.startswith("../"):
+          internal_set = clang_internal.setdefault(event.includer, set())
+          internal_set.add(event.spelling)
+          if (event.spelling.startswith("<") and event.spelling.endswith(">")):
+            internal_set.add(event.spelling[1:-1])
+    eliminated = []
     for rel, result in sorted(parse_results.items()):
       imports = result.module_imports
       for language, adapter_cls in adapters.items():
@@ -104,17 +217,69 @@ class GateStage:
             # parse_results. Generic code never guesses basenames —
             # any unique-basename rescue is the adapter's last rung,
             # scoped to its own language.
+            evidence_dirs = include_dirs_by_file.get(rel, fallback_include_dirs)
             instance = self._adapters.get(language)
             if instance is not None:
-              candidates = instance.include_candidates(raw, rel)
+              candidates = instance.include_candidates(raw,
+                                                       rel,
+                                                       include_dirs=evidence_dirs)
             else:
               resolved = adapter_cls.resolve_file_relative(raw, rel)
               candidates = (resolved,) if resolved else ()
+            # Clang backstop: a spelling the session resolved inside
+            # the package is INTERNAL even if structural evidence
+            # disagrees.
+            if raw in clang_internal.get(
+                rel, ()) or (raw.startswith("<") and
+                             raw[1:-1] in clang_internal.get(rel, ())):
+              candidates = candidates + (rel,)
+              gate.mapping[verdict_key(language, raw)] = (
+                  IMPORT_INTERNAL,
+                  None,
+              )
+              continue
             if any(path in parse_results for path in candidates):
               gate.mapping[verdict_key(language, raw)] = (
                   IMPORT_INTERNAL,
                   None,
               )
+              continue
+            # Unique in-tree suffix rung (adapter-scoped by the
+            # candidates seam's language, multi-segment bracket
+            # spellings only): exactly one in-tree home resolves;
+            # the discovered prefix is learned as a run-scoped
+            # root for later spellings. Ambiguity never guesses.
+            if raw.startswith("<") and raw.endswith(">") and "/" in raw:
+              body = raw[1:-1]
+              if ".." not in body.split("/"):
+                found = None
+                for root_prefix in learned_roots.get(language, ()):
+                  probe = f"{root_prefix}/{body}" if root_prefix else body
+                  if probe in parse_results:
+                    found = probe
+                    break
+                if found is None:
+                  matches = suffix_index.get(body, [])
+                  if len(matches) == 1:
+                    found = matches[0]
+                    prefix = found[:-(len(body) + 1)] if len(found) > len(body) else ""
+                    learned = learned_roots.setdefault(language, [])
+                    if prefix not in learned:
+                      learned.append(prefix)
+                if found is not None:
+                  gate.mapping[verdict_key(language, raw)] = (
+                      IMPORT_INTERNAL,
+                      None,
+                  )
+                  continue
+            # Clang-eliminated tolerance: a spelling the session
+            # only inferred from text (never diagnosed unresolved,
+            # never resolved) was eliminated by preprocessing
+            # (dead branch) — clang would have diagnosed a live
+            # miss. Recorded, never fatal.
+            if rel in clang_seen and raw not in clang_diagnosed.get(rel, ()) \
+                and raw not in clang_resolved.get(rel, ()):
+              eliminated.append((rel, raw))
               continue
             # Probe configured lookup paths for the importable source.
             roots = adapter_cls.import_roots(raw)
@@ -128,6 +293,7 @@ class GateStage:
               unresolvables.append((rel, raw, language))
             else:
               externals.append((rel, raw, language))
+    state.gate.eliminated_includes = eliminated
     if externals or unresolvables:
       # Verdicts are persisted even on the failure path: the CLI's
       # auto-index reads them to discover which providers to index

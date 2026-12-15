@@ -443,6 +443,7 @@ class ParseStage:
     state.parse.parse_exceptions = parse_exceptions
     state.parse.zero_symbol_files = zero_symbol_files
     state.parse.resolve_events = session.resolve_events if session else []
+    state.parse.session_files_covered = (session.files_covered if session else 0)
     for manifest_path in STORED_MANIFEST_PATHS:
       if os.path.isfile(os.path.join(self._workspace, manifest_path)):
         present_files.add(manifest_path)

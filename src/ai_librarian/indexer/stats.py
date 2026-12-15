@@ -114,6 +114,9 @@ def build_run_stats(outcome):
       # compile-db -> heuristic degradation this run recorded, plus the
       # winning flag source ("discovered:…", "generated:…", "heuristic",
       # "off") so the run summary states where flags came from.
+      "eliminated_includes": [
+          list(pair) for pair in outcome.gate_data.eliminated_includes
+      ],
       "compile_db_fallbacks": list(outcome.parse_data.compile_db_fallbacks),
       "flag_source": outcome.parse_data.flag_source,
   })

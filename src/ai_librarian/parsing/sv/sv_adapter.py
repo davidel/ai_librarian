@@ -316,7 +316,7 @@ class SvAdapter(LanguageAdapter):
       if rel_path.endswith(self.EXTENSIONS) else ()
     return tuple(dict.fromkeys([*names, *declared]))
 
-  def include_candidates(self, raw_import, including_rel):
+  def include_candidates(self, raw_import, including_rel, include_dirs=()):
     """Ordered candidates for one `` `include `` spelling (the ladder).
 
     Rungs, in try-order:

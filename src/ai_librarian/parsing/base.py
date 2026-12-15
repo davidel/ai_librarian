@@ -332,7 +332,7 @@ class LanguageAdapter:
     del package_root
     return (rel_path,)
 
-  def include_candidates(self, raw_import, including_rel):
+  def include_candidates(self, raw_import, including_rel, include_dirs=()):
     """Ordered file-relative candidates for one spelling (the ladder).
 
     The gate tries each candidate, in order, against its parse
@@ -346,6 +346,9 @@ class LanguageAdapter:
     Args:
       raw_import: Import string exactly as the adapter recorded it.
       including_rel: Workspace-relative path of the including file.
+      include_dirs: Workspace-relative include directories the
+        project's build evidence contributes for the including file,
+        in search order. Adapters that cannot use them ignore them.
 
     Returns:
       tuple[str, ...]: Contained workspace-relative POSIX candidates

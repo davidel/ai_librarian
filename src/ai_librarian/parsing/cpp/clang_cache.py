@@ -68,36 +68,33 @@ def _collect_events(tu, includer_rel, package_root, text_by_rel):
       source = includer_rel
     targets_by_source.setdefault(source, set()).add(os.path.realpath(inc.include.name))
   events = []
-  for source, targets in targets_by_source.items():
+  # The TU's own includer(s) always scan: a preprocessing-eliminated
+  # include leaves no record at all, so sources with records alone
+  # would never be scanned and the elimination would be invisible.
+  sources = dict(targets_by_source)
+  if includer_rel not in sources:
+    members = includer_rel.split(_BATCH_SEP)
+    for member in members:
+      if member in text_by_rel:
+        sources.setdefault(member, set())
+  for source, targets in sources.items():
     text = text_by_rel.get(source)
+    if text is None and _BATCH_SEP in source:
+      # Batch wrapper: the TU's own source is the joined member
+      # list, whose text is the wrapper's include lines — useless
+      # for directive scans. The members' texts (read by the caller)
+      # carry the real directives; scan each member against the
+      # wrapper's record targets.
+      for member in source.split(_BATCH_SEP):
+        member_text = text_by_rel.get(member)
+        if member_text is None:
+          continue
+        events.extend(
+            _scan_events(member_text, member, targets, package_root, text_by_rel))
+      continue
     if text is None:
       continue
-    source_abs = os.path.join(package_root, source)
-    source_dir = os.path.dirname(source_abs)
-    for _line, raw, is_angle in _directive_scan(text):
-      stripped = raw[1:-1]
-      candidates = []
-      if not is_angle:
-        candidates.append(os.path.join(source_dir, stripped))
-      candidates.append(os.path.join(package_root, stripped))
-      resolved = None
-      for candidate in candidates:
-        if os.path.realpath(candidate) in targets:
-          resolved = os.path.realpath(candidate)
-          break
-      if resolved is None:
-        # Angle spellings resolve through clang's own include dirs
-        # (toolchain + system), which the session cannot reconstruct
-        # from paths alone: fall back to a basename match against the
-        # TU's record targets, package targets first (exact paths
-        # above were already checked; same-basename ambiguity favors
-        # the package copy over a toolchain one).
-        base = stripped.split("/")[-1]
-        for target in sorted(targets):
-          if os.path.basename(target) == base:
-            resolved = target
-            break
-      events.append(ResolveEvent(spelling=raw, includer=source, resolved_path=resolved))
+    events.extend(_scan_events(text, source, targets, package_root, text_by_rel))
   for diag in tu.diagnostics:
     if diag.severity < cindex.Diagnostic.Error:
       continue
@@ -123,8 +120,60 @@ def _collect_events(tu, includer_rel, package_root, text_by_rel):
       if source is None:
         continue
     events.append(
-        ResolveEvent(spelling=match.group(1), includer=source, resolved_path=None))
+        ResolveEvent(spelling=_written_spelling(match.group(1), source, text_by_rel),
+                     includer=source,
+                     resolved_path=None,
+                     diagnosed=True))
   return events
+
+
+def _scan_events(text, source, targets, package_root, text_by_rel):
+  """Events for one file's directives against a TU's record targets."""
+  events = []
+  source_abs = os.path.join(package_root, source)
+  source_dir = os.path.dirname(source_abs)
+  for _line, raw, is_angle in _directive_scan(text):
+    stripped = raw[1:-1]
+    candidates = []
+    if not is_angle:
+      candidates.append(os.path.join(source_dir, stripped))
+    candidates.append(os.path.join(package_root, stripped))
+    resolved = None
+    for candidate in candidates:
+      if os.path.realpath(candidate) in targets:
+        resolved = os.path.realpath(candidate)
+        break
+    if resolved is None:
+      # Angle spellings resolve through clang's own include dirs
+      # (toolchain + system), which the session cannot reconstruct
+      # from paths alone: fall back to a basename match against the
+      # TU's record targets, package targets first (exact paths
+      # above were already checked; same-basename ambiguity favors
+      # the package copy over a toolchain one).
+      base = stripped.split("/")[-1]
+      for target in sorted(targets):
+        if os.path.basename(target) == base:
+          resolved = target
+          break
+    events.append(ResolveEvent(spelling=raw, includer=source, resolved_path=resolved))
+  return events
+
+
+def _written_spelling(bare, includer_rel, text_by_rel):
+  """Written spelling for a diagnostic's bare spelling.
+
+  Diagnostics quote only the bare path (``'ghost/missing.h'``), so
+  the written form is recovered from the includer's own directive
+  scan: a directive whose body equals the bare path supplies its
+  brackets. No matching directive (macro-generated include) keeps
+  the bare spelling — no better evidence exists.
+  """
+  text = text_by_rel.get(includer_rel)
+  if text:
+    for _line, raw, _is_angle in _directive_scan(text):
+      if raw[1:-1] == bare:
+        return raw
+  return bare
 
 
 def _read_rel_text(root, rel, cache):
@@ -183,9 +232,12 @@ def _cache_key(package_root,
   # hitting; a bump ("cdb-v1" → "cdb-v2", …) invalidates only the
   # compile-commands caches.
   schema_part = f"|flags_schema={flags_schema}" if flags_schema else ""
+  # Event-evidence version: the diagnosed flag changed what an
+  # unresolved event means, so pre-flag replays must not satisfy
+  # the gate's clang-authority tolerance.
   blob = "|".join([
       os.path.realpath(package_root), version, "|".join(covering_plan),
-      repr(flag_groups or ())
+      repr(flag_groups or ()), "events-diagnosed-v1"
   ]) + schema_part
   return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:32]
 
@@ -259,7 +311,8 @@ def _read_events(events_path):
       if len(parts) < 3:
         continue
       spelling, includer, resolved = parts[0], parts[1], parts[2]
-      yield spelling, includer, (resolved if resolved else None)
+      diagnosed = len(parts) > 3 and parts[3] == "1"
+      yield spelling, includer, (resolved if resolved else None), diagnosed
 
 
 def _write_atomic(path, text, prefix=".tmp-"):
@@ -297,6 +350,7 @@ def _write_events(events_path, events):
       event.spelling or "",
       event.includer or "",
       event.resolved_path or "",
+      "1" if getattr(event, "diagnosed", False) else "0",
   ]) + "\n" for event in events)
   _write_atomic(events_path, payload, prefix=".events-")
 

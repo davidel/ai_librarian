@@ -28,7 +28,9 @@ ParseOutcome = namedtuple(
 #: One ``#include`` resolution event. ``resolved_path`` is the absolute
 #: file the spelling landed on, or None when unresolved (verdict
 #: evidence for the include gate).
-ResolveEvent = namedtuple("ResolveEvent", ["spelling", "includer", "resolved_path"])
+ResolveEvent = namedtuple("ResolveEvent",
+                          ["spelling", "includer", "resolved_path", "diagnosed"],
+                          defaults=[False])
 
 #: The request side of the contract. ``package_root`` is the absolute
 #: include root; ``files`` the package-relative file list to cover;

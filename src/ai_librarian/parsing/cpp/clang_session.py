@@ -149,11 +149,12 @@ class ClangSession:
                      package_root,
                      comments_by_file=comments_by_file)
       for line in _read_events(os.path.join(ast_dir, "events")):
-        spelling, includer, resolved = line
+        spelling, includer, resolved, diagnosed = line
         events.append(
             ResolveEvent(spelling=spelling if spelling else None,
                          includer=includer,
-                         resolved_path=resolved))
+                         resolved_path=resolved,
+                         diagnosed=diagnosed))
       return True
     except Exception:  # pragma: no cover - cache is best-effort
       symbols.clear()
@@ -280,7 +281,7 @@ class ClangSession:
     try:
       symbols, events = [], []
       covered = set()
-      seen_events = set()
+      seen_events = {}
       tus_parsed = 0
       # (symbol_id, file, span) of walked definition rows — the
       # definition-preference signal for _fold_definitions.
@@ -378,10 +379,21 @@ class ClangSession:
           for event in target_events:
             # Batches share their closure: the same (spelling, includer)
             # event re-emits in every batch that re-includes the file.
-            key = (event.spelling, event.includer)
+            # A resolved event beats an unresolved inference for the
+            # same spelling: the scan against real record targets is
+            # strictly better evidence than the empty-targets scan.
+            key = (event.spelling, event.includer,
+                   bool(getattr(event, "diagnosed", False)))
             if key in seen_events:
-              continue
-            seen_events.add(key)
+              if not event.resolved_path:
+                continue
+              prior = seen_events[key]
+              if prior.resolved_path:
+                continue
+              seen_events[key] = event
+              events.remove(prior)
+            else:
+              seen_events[key] = event
             events.append(event)
             if event.resolved_path:
               rel = os.path.relpath(event.resolved_path, root).replace(os.sep, "/")
