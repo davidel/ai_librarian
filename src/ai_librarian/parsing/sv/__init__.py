@@ -1,5 +1,9 @@
-"""SystemVerilog (``sv``) parsing subpackage: the tree-sitter
-structural adapter. No session backend -- extraction is per-file,
-like the Python adapter, so the libclang isolation transport
-(``parsing.worker``/``proto``/``executor``/``pool``) is untouched.
+"""SystemVerilog (``sv``) parsing subpackage.
+
+Extraction runs through the isolated slang (pyslang) session in
+``sv_session`` (one elaboration per package, dispatched by
+``parsing.worker``'s ``backend="slang"`` branch); the tree-sitter
+structural collector (``sv_collector``) remains as the syntax
+fallback for files the session cannot cover. pyslang is imported
+only inside the parse child — the parent process never loads it.
 """

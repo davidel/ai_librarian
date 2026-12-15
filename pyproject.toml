@@ -46,6 +46,13 @@ index = [
   # statically-linked libclang per platform (~30MB wheel). Lazy-loaded
   # in the spawned parse child only, so serving installs stay light.
   "libclang-ng>=22.1",
+  # Semantic SystemVerilog backend (slang elaboration): the ONLY SV
+  # parser. SV indexing hard-requires it — a package without it
+  # fails loudly instead of degrading to a structural parse. Ships
+  # a cp311-abi3 wheel per platform (Linux x86_64/aarch64, macOS
+  # arm64/universal2, Windows amd64). Lazy-loaded in the spawned
+  # parse child only, so serving installs stay light.
+  "pyslang>=12",
   # Cross-validation reference for the Makefile dry-run generator
   # (tests/python/test_make_db.py); that test skips when absent.
   "compiledb>=0.10",

@@ -14,11 +14,16 @@ and subroutines (``function``/``task`` declarations), records imports
 * ``attribute`` — ``recv.method()`` where ``recv`` is a plain
   identifier: graph resolution may bind it to a class method.
 
-Structural only (``REQUIRES_SESSION_PARSE`` stays False): like the
-Python adapter, extraction is per-file over one tree-sitter tree, so
-the parse stage never touches the libclang isolation transport for
-SV packages. A semantic (elaborating) backend is future work behind
-the adapter's ``SESSION_BACKEND`` seam.
+Session elaboration (``REQUIRES_SESSION_PARSE`` True): SV packages
+parse through the isolated slang (pyslang) session in a spawned
+child (see ``parsing/sv/sv_session.py``), which elaborates the whole
+package once and attributes every symbol to its definition file.
+The tree-sitter collector remains as the *syntax fallback* for
+files the session cannot cover (crash/exception path, Q3) and for
+the uncovered-file ladder in the parse stage; ``extract_file``
+keeps the per-file structural contract for those callers. pyslang is
+lazy-imported inside the parse child only — the parent process
+probes ``SESSION_MODULE`` availability without importing it.
 
 Kind mapping (approved minimal extension of ``models.KINDS``):
 ``module``/``interface``/``package`` are first-class kinds;
@@ -62,6 +67,9 @@ def _declared_names_in(text):
   return tuple(sorted(set(_DECLARED_NAME_RE.findall(text))))
 
 
+_DEFINE_RE = re.compile(r"^[A-Za-z_]\w*(=[^\s+]*)?$")
+
+
 @register_adapter
 class SvAdapter(LanguageAdapter):
   """tree-sitter-systemverilog extractor; see module docstring.
@@ -97,6 +105,38 @@ class SvAdapter(LanguageAdapter):
   IMPORT_GROUPS = ("sv_include", "sv_import")
   MANIFEST_KINDS = ()
   BUILTIN_ROOTS = frozenset(("std", "uvm_pkg"))
+  REQUIRES_SESSION_PARSE = True
+  SESSION_BACKEND = "pyslang"
+  #: Session capability module probed (never imported) by the parent
+  #: process; the parse child imports it lazily inside the SLANG
+  #: branch only.
+  SESSION_MODULE = "pyslang"
+
+  @staticmethod
+  def session_import_groups(raw_imports):
+    """Split session spellings into the two SV import groups.
+
+    The slang session records every raw spelling a file depends on
+    (`include "x.svh"`` paths and ``pkg::item`` / ``pkg::*`` package
+    imports) as one flat list; the split mirrors the structural
+    collector's groups exactly: spellings containing ``::`` are
+    package imports (``sv_import``), everything else is an include
+    (``sv_include``). Order and duplicates are preserved per group so
+    the gate sees identical spellings from either path.
+
+    Args:
+      raw_imports: Raw spellings exactly as the session recorded
+        them for one file.
+
+    Returns:
+      dict[str, list]: Import group name -> spellings, keyed by the
+      adapter's `IMPORT_GROUPS` names.
+    """
+    groups = {"sv_include": [], "sv_import": []}
+    for raw in raw_imports:
+      key = "sv_import" if "::" in raw else "sv_include"
+      groups[key].append(raw)
+    return groups
 
   @staticmethod
   def is_builtin_import(raw_import, roots, system_dirs=None):
@@ -241,9 +281,22 @@ class SvAdapter(LanguageAdapter):
     directory (``rtl/ibex_core.f`` enumerates the ``rtl/`` design
     surface this way). Path-qualified entries declare only
     themselves.
+
+    Order is manifest order (Q1): the first filelist (sorted path)
+    contributes entries in line order; later filelists append theirs,
+    deduplicated keeping the first occurrence. Bare-basename
+    directory expansions append at detection order after the
+    explicit entries. Callers that need a set must sort themselves.
     """
     del manifests
+    ordered = []
     declared = set()
+
+    def _add(rel):
+      if rel not in declared:
+        declared.add(rel)
+        ordered.append(rel)
+
     for rel in self._tree_files():
       if not (rel.endswith(".f") or rel.endswith(".filelist")):
         continue
@@ -271,11 +324,12 @@ class SvAdapter(LanguageAdapter):
           if posix.startswith("../") or posix == ".." or posix.startswith("/"):
             continue
           if posix.endswith(self.EXTENSIONS):
-            declared.add(posix)
+            _add(posix)
     if not declared:
       return None
     on_disk = set(self._tree_files())
     declared &= on_disk
+    ordered = [rel for rel in ordered if rel in declared]
     # Bare-basename members declare their filelist directory's whole
     # SV surface (see docstring): re-scan for such filelists.
     for rel in self._tree_files():
@@ -302,10 +356,81 @@ class SvAdapter(LanguageAdapter):
       for candidate in on_disk:
         if os.path.dirname(candidate) == base_dir and candidate.endswith(
             self.EXTENSIONS):
-          declared.add(candidate)
+          _add(candidate)
     if not declared:
       return None
-    return tuple(sorted(declared))
+    return tuple(ordered)
+
+  def declared_defines(self):
+    """``+define+`` values from every filelist under the package root.
+
+    Order is detection order (filelist paths sorted, lines in order),
+    deduplicated keeping the first occurrence. Values are the raw
+    ``NAME`` / ``NAME=value`` texts slang's preprocessor consumes;
+    empty, absolute (``+define+/abs`` — nonsense), and
+    parent-escaping values are dropped. Cached — the filelist scan
+    is shared with `_declared_include_dirs`.
+    """
+    return self._filelist_options()["defines"]
+
+  def declared_include_dirs(self):
+    """Filelist ``+incdir+`` dirs, on-disk and contained, first-seen order.
+
+    Public counterpart of `_declared_include_dirs` for the session
+    request builder: only dirs that exist under the package root
+    (normalized, no ``..`` escapes) are returned, in detection order.
+    """
+    return self._filelist_options()["include_dirs"]
+
+  def _filelist_options(self):
+    """Parsed ``+define+`` / ``+incdir+`` values from all filelists.
+
+    One scan over every ``.f``/``.filelist`` under the package root
+    (sorted paths, lines in order) tokenizes ``+define+``/``+incdir+``
+    options (``+opt+val1+val2`` chains split on ``+``). Values are
+    validated: empty dropped; absolute paths and ``../`` escapes
+    dropped for dirs; defines validated as ``NAME`` or ``NAME=value``
+    with an identifier name. Both lists are deduplicated keeping
+    the first occurrence. Cached on the instance.
+    """
+    cached = getattr(self, "_filelist_options_cache", None)
+    if cached is not None:
+      return cached
+    defines = []
+    incdirs = []
+    for rel in self._tree_files():
+      if not (rel.endswith(".f") or rel.endswith(".filelist")):
+        continue
+      try:
+        text = self._read(rel)
+      except OSError:
+        continue
+      base_dir = os.path.dirname(rel)
+      for token in text.replace("\n", " ").split():
+        if token.startswith("+define+"):
+          value = token[len("+define+"):].strip()
+          for part in value.split("+"):
+            part = part.strip()
+            if part and _DEFINE_RE.match(part):
+              defines.append(part)
+        elif token.startswith("+incdir+"):
+          value = token[len("+incdir+"):].strip()
+          for part in value.split("+"):
+            part = part.strip()
+            if not part or os.path.isabs(part):
+              continue
+            joined = os.path.normpath(os.path.join(base_dir, part)) \
+              if base_dir else os.path.normpath(part)
+            if joined.startswith("../") or joined == ".." or os.path.isabs(joined):
+              continue
+            if os.path.isdir(os.path.join(self.package_root, *joined.split("/"))):
+              incdirs.append(joined.replace(os.sep, "/"))
+    options = {
+        "defines": tuple(dict.fromkeys(defines)),
+        "include_dirs": tuple(dict.fromkeys(incdirs)),
+    }
+    self._filelist_options_cache = options
+    return options
 
   def _declared_include_dirs(self):
     """Filelist-declared ``+incdir+`` dirs, in detection order (cached)."""

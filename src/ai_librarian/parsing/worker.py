@@ -6,7 +6,9 @@ its own ``ClangBackend``/``ClangSession`` — dependency-injected objects
 are constructed here, never received over the wire (they are
 unpicklable by design, and the boundary enforces the c58512a rule) —
 parses and walks the package closure, and sends back a Reply of plain
-data.
+data. The ``backend`` discriminator routes ``"slang"`` requests to
+``parsing/sv/sv_session.py`` (pyslang, imported only in that branch);
+everything else takes the clang path unchanged.
 
 ``serve_loop`` is the persistent-pool variant (parsing/pool.py): the
 same ``serve`` one request at a time, for as long as the pipe stays
@@ -60,6 +62,12 @@ def serve(request, conn=None):
 def _run(request, conn):
   if not isinstance(request, ParseRequest):
     raise TypeError(f"ParseRequest expected, got {type(request).__name__}")
+  if (getattr(request, "backend", None) or "clang") == "slang":
+    return _run_slang(request, conn)
+  return _run_clang(request, conn)
+
+
+def _run_clang(request, conn):
   session = ClangSession(backend=_build_backend())
 
   def heartbeat(tus_done, batch_files):
@@ -75,6 +83,23 @@ def _run(request, conn):
       flag_groups=request.flag_groups,
       flags_schema=request.flags_schema,
       include_dirs=request.include_dirs,
+  )
+
+
+def _run_slang(request, conn):
+  """Slang session branch: pyslang is imported only here, in the child."""
+  from ai_librarian.parsing.sv.sv_session import run_slang_session
+
+  def heartbeat(done, batch_files):
+    if conn is not None:
+      conn.send(("hb", done, list(batch_files)))
+
+  return run_slang_session(
+      request.package_root,
+      files=request.files,
+      defines=request.defines,
+      include_dirs=request.sv_include_dirs,
+      heartbeat=heartbeat,
   )
 
 

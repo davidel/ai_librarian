@@ -1,12 +1,13 @@
 """The parse stage: isolated parse execution for one package.
 
-Owns the clang-session wiring, the per-file rescue ladder, and the
-compile_commands.json flag resolution. The parent process never
-loads libclang; parses run in a freshly spawned child (see
-parsing/executor.py).
+Owns the session wiring (clang and slang backends, dispatched per
+language), the per-file rescue ladder, and the compile_commands.json
+flag resolution. The parent process never loads libclang or pyslang;
+parses run in a freshly spawned child (see parsing/executor.py).
 """
 
 import hashlib
+import importlib.util
 import logging
 import os
 
@@ -27,6 +28,105 @@ from ai_librarian.parsing.executor import ParseExecutor
 from ai_librarian.parsing.proto import ParseRequest
 
 _LOG = logging.getLogger(__name__)
+
+
+def _session_backend_of(adapter_cls):
+  """Routing backend for one adapter class: ``"clang"`` or ``"slang"``.
+
+  Session-backed adapters declare their backend module
+  (``SESSION_MODULE``); the clang adapter's label (``libclang-ng``)
+  maps to the ``"clang"`` route, everything declaring a ``pyslang``
+  module routes to ``"slang"``. Adapters without a module
+  declaration keep the historical clang route.
+  """
+  if adapter_cls is None:
+    return "clang"
+  module = getattr(adapter_cls, "SESSION_MODULE", None)
+  if module == "pyslang":
+    return "slang"
+  return "clang"
+
+
+def _slang_available(adapter_cls):
+  """Whether the slang backend module is importable (never imported here).
+
+  The parent process must never load pyslang (isolation rule); the
+  probe is an availability check only — the parse child imports it.
+  """
+  module = getattr(adapter_cls, "SESSION_MODULE", None) or "pyslang"
+  try:
+    return importlib.util.find_spec(module) is not None
+  except (ImportError, ValueError):
+    return False
+
+
+def _session_capable(stage, adapter_cls):
+  """Whether one session language's backend capability is present."""
+  if adapter_cls is None or not adapter_cls.REQUIRES_SESSION_PARSE:
+    return True
+  if _session_backend_of(adapter_cls) == "slang":
+    return _slang_available(adapter_cls)
+  return stage._clang_session is not None
+
+
+def _sv_manifest_order(stage, adapter_cls):
+  """Manifest-ordered SV file list (Q1); () when no filelist declares.
+
+  Falls back to the walk order in `_session_parse_for` when the
+  adapter declares nothing usable.
+  """
+  adapter = stage.adapters().get(adapter_cls.LANGUAGE_NAME)
+  if adapter is None:
+    return ()
+  declared = adapter.declared_source_files(stage._manifests)
+  return tuple(declared) if declared else ()
+
+
+def _order_sv_files(files, sv_order):
+  """Manifest-ordered subset of `files` (Q1), walk order for the rest."""
+  if not sv_order:
+    return files
+  rank = {rel: i for i, rel in enumerate(sv_order)}
+  return sorted(files, key=lambda rel: (rank.get(rel, len(rank)), rel))
+
+
+def _merge_outcomes(outcomes):
+  """Merge per-backend outcomes into one ParseOutcome (mixed packages).
+
+  Symbols/imports/events/roots are concatenated in pass order;
+  ``tus_parsed``/``files_covered`` sum; ``parse_time_s`` sums; the
+  merged backend label joins the per-pass labels. The single-pass
+  case never reaches here (returned verbatim by `_session_parse`).
+  """
+  from ai_librarian.parsing.proto import ParseOutcome
+
+  symbols = []
+  events = []
+  imports = {}
+  parse_time_s = 0.0
+  tus = 0
+  covered = 0
+  labels = []
+  for outcome in outcomes:
+    symbols.extend(outcome.symbols)
+    events.extend(outcome.resolve_events)
+    for rel, raws in (outcome.imports_by_file or {}).items():
+      imports.setdefault(rel, set()).update(raws)
+    parse_time_s += outcome.parse_time_s or 0.0
+    tus += outcome.tus_parsed or 0
+    covered += outcome.files_covered or 0
+    labels.append(outcome.backend or "")
+  return ParseOutcome(
+      symbols=tuple(symbols),
+      resolve_events=tuple(events),
+      imports_by_file={
+          rel: sorted(raws) for rel, raws in imports.items()
+      },
+      parse_time_s=parse_time_s,
+      backend="+".join(label for label in labels if label) or "session",
+      tus_parsed=tus,
+      files_covered=covered,
+  )
 
 
 class ParseStage:
@@ -224,52 +324,96 @@ class ParseStage:
     return self._flag_groups
 
   def _session_parse(self):
-    """One isolated clang parse over the whole workspace; outcome|None.
+    """One isolated parse pass per session backend; outcome|None.
 
     The package parse runs in a freshly spawned child (see
-    parsing/executor.py): the parent never loads libclang. The injected
-    ``clang_session`` stays the clang-capability flag and the
-    system-include probe source; the actual parse is delegated. On
-    executor failure (crash/exception/hang) the run raises — C++ has no
-    structural fallback to degrade into.
+    parsing/executor.py): the parent never loads libclang or pyslang.
+    The injected ``clang_session`` stays the clang-capability flag
+    and the system-include probe source; the slang capability is
+    probed by module availability (``find_spec``, never imported).
+    On executor failure (crash/exception/hang) the run raises — a
+    session-backed language has no structural fallback to degrade
+    into. Mixed ``cpp``+``sv`` packages run both passes; outcomes
+    merge by relative path with per-language file filtering.
     """
-    # Only an adapter declaring REQUIRES_SESSION_PARSE opts this
-    # package into the session pass at all; with no session backend
-    # wired the pass is skipped here and `run()` raises the
-    # hard-fail for the same capability.
+    # Only adapters declaring REQUIRES_SESSION_PARSE opt this package
+    # into the session passes at all; a missing backend capability is
+    # raised by `run()` before this point.
     package = self._package
-    session_adapters = [
-        adapter for adapter in (
-            adapter_for_language(language) for language in package.languages)
-        if adapter is not None and adapter.REQUIRES_SESSION_PARSE
+    session_languages = [
+        language for language in package.languages
+        if (adapter_for_language(language) is not None and
+            adapter_for_language(language).REQUIRES_SESSION_PARSE)
     ]
-    if not session_adapters or self._clang_session is None:
+    if not session_languages:
       return None
-    # Per-file opt-in mirrors the package-level one: in a mixed
-    # package only the session-backed language's files enter the
-    # pass; the rest keep their structural parse below.
+    outcomes = []
+    for language in session_languages:
+      outcome = self._session_parse_for(language)
+      if outcome is not None:
+        outcomes.append(outcome)
+    if not outcomes:
+      return None
+    if len(outcomes) == 1:
+      return outcomes[0]
+    return _merge_outcomes(outcomes)
+
+  def _session_parse_for(self, language):
+    """One backend's isolated parse for one language; outcome|None."""
+    adapter_cls = adapter_for_language(language)
+    backend = _session_backend_of(adapter_cls)
+    if backend == "clang" and self._clang_session is None:
+      return None
+    if backend == "slang" and not _slang_available(adapter_cls):
+      return None
+    # Per-file opt-in mirrors the language-level one: in a mixed
+    # package only this backend's language files enter its pass; the
+    # rest keep their structural parse (or their own backend's pass)
+    # below. SV files keep manifest order verbatim (Q1); the sorted
+    # fallback comes from `walk_source_files` order when no filelist
+    # declares an order.
+    sv_order = _sv_manifest_order(self, adapter_cls) if backend == "slang" else ()
     files = []
     for rel, _full in walk_source_files(self._workspace):
-      adapter_cls = get_adapter(rel)
-      if (adapter_cls is not None and adapter_cls.REQUIRES_SESSION_PARSE and
-          self._in_scope(rel)):
+      file_adapter = get_adapter(rel)
+      if (file_adapter is not None and
+          file_adapter.LANGUAGE_NAME == adapter_cls.LANGUAGE_NAME and
+          _session_backend_of(file_adapter) == backend and self._in_scope(rel)):
         files.append(rel)
+    files = _order_sv_files(files, sv_order)
     if not files:
       return None
     workspace = os.path.realpath(self._workspace)
-    flag_groups = self._flag_groups_for(workspace)
-    request = ParseRequest(
-        package_root=workspace,
-        files=files,
-        texts_by_rel=None,
-        cache_dir=self._session_cache_dir,
-        flag_groups=flag_groups,
-        # DB flags parse under the cdb-v1 cache schema so a future
-        # flag-semantics bump invalidates only those caches (heuristic
-        # keys stay byte-identical, warm caches keep hitting).
-        flags_schema=self._flags_schema_for(flag_groups),
-        include_dirs=self._env_include_dirs,
-    )
+    if backend == "slang":
+      adapter = self.adapters().get(adapter_cls.LANGUAGE_NAME)
+      request = ParseRequest(
+          package_root=workspace,
+          files=files,
+          texts_by_rel=None,
+          cache_dir=None,
+          flag_groups=None,
+          flags_schema=None,
+          include_dirs=(),
+          backend="slang",
+          defines=tuple(getattr(adapter, "declared_defines", lambda: ())()),
+          sv_include_dirs=tuple(
+              getattr(adapter, "declared_include_dirs", lambda: ())()),
+      )
+    else:
+      flag_groups = self._flag_groups_for(workspace)
+      request = ParseRequest(
+          package_root=workspace,
+          files=files,
+          texts_by_rel=None,
+          cache_dir=self._session_cache_dir,
+          flag_groups=flag_groups,
+          # DB flags parse under the cdb-v1 cache schema so a future
+          # flag-semantics bump invalidates only those caches (heuristic
+          # keys stay byte-identical, warm caches keep hitting).
+          flags_schema=self._flags_schema_for(flag_groups),
+          include_dirs=self._env_include_dirs,
+          backend="clang",
+      )
     try:
       reply = ParseExecutor(idle_timeout_s=self._parse_idle_timeout_s).run(request)
     except Exception as exc:
@@ -534,11 +678,12 @@ class ParseStage:
     """
     # A session-backed language without its backend is a hard fail,
     # never a silent structural degradation: declaration evidence
-    # cannot be invented from spelling alone.
+    # cannot be invented from spelling alone. Capability is
+    # per-backend: clang needs the injected session, slang needs
+    # the pyslang module present.
     for language in self._package.languages:
       adapter_cls = adapter_for_language(language)
-      if (adapter_cls is not None and adapter_cls.REQUIRES_SESSION_PARSE and
-          self._clang_session is None):
+      if not _session_capable(self, adapter_cls):
         backend = adapter_cls.SESSION_BACKEND or "a session backend"
         raise IndexingError(
             f"{adapter_cls.LANGUAGE_NAME} indexing requires {backend}: "

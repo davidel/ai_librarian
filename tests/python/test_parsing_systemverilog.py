@@ -38,8 +38,9 @@ def test_registry_routes_sv_extensions():
   assert adapter_for_language("sv") is SvAdapter
 
 
-def test_adapter_declares_structural_backend_only():
-  assert SvAdapter.REQUIRES_SESSION_PARSE is False
+def test_adapter_declares_slang_session_backend():
+  assert SvAdapter.REQUIRES_SESSION_PARSE is True
+  assert SvAdapter.SESSION_BACKEND == "pyslang"
   assert rootless_adapter(SvAdapter).resolve_backend(
       "top.sv", "module m; endmodule") == "tree_sitter"
   result = _extract("module m; endmodule\n")

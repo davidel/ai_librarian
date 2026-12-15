@@ -1,21 +1,31 @@
 # pyslang migration status
 
-Status record for the planned migration of SystemVerilog parsing from the
+Status record for the migration of SystemVerilog parsing from the
 tree-sitter structural adapter to pyslang (the Python bindings for slang).
-Written before implementation begins, per project process: analysis and
+Written before implementation began, per project process: analysis and
 verified findings first, plan approval second, code last.
 
-Owner lean: **Option B** (full slang `Compilation` session). No code has
-been changed for this work yet; nothing in this document is committed
-implementation.
+Option **B** (full slang `Compilation` session) is chosen and
+implemented in the working tree (pending review diff + commit approval)
+— see §9. §§1–7 below preserve the pre-migration baseline and the
+decision record as written at decision time; wherever a "today" or
+"currently" claim in those sections no longer matches the code, the
+implemented state is noted inline and §8/§9 describe the current code.
 
 ---
 
-## 1. Current state (tree-sitter baseline)
+## 1. Pre-migration state (tree-sitter baseline; superseded by §8/§9)
 
-- `SvAdapter` (`src/ai_librarian/parsing/sv/sv_adapter.py`) is purely
-  structural: per-file in-process extraction via `tree-sitter-systemverilog`,
-  `REQUIRES_SESSION_PARSE = False`, `SESSION_BACKEND = None`.
+> Baseline at decision time. Current code:
+> `SvAdapter.REQUIRES_SESSION_PARSE` is `True`,
+> `SESSION_BACKEND = "pyslang"`, and session elaboration is the
+> primary path (`parsing/sv/sv_session.py`); the tree-sitter collector
+> below remains only as the Q3 syntax fallback and uncovered-file ladder.
+
+- `SvAdapter` (`src/ai_librarian/parsing/sv/sv_adapter.py`) was purely
+  structural at baseline: per-file in-process extraction via
+  `tree-sitter-systemverilog`, `REQUIRES_SESSION_PARSE = False`,
+  `SESSION_BACKEND = None`. (Now: session flags set — see §9.)
 - The SV adapter docstring already names the future seam: the adapter's
   `SESSION_BACKEND` (`sv_adapter.py:21`).
 - The collector (`src/ai_librarian/parsing/sv/sv_collector.py`, 577 lines)
@@ -28,18 +38,31 @@ implementation.
     (`super.new(...)`, `this.m(...)`).
   - SV-specific `normalized_serialization` fork (comment node names
     `one_line_comment`/`block_comment`; `sv_adapter.py:438+`).
-- The collector indexes declarations in **all** preprocessor branches:
-  `` `ifdef``/`` `ifndef``/`` `endif`` are tracked only as a guard-depth
-  annotation (`_guard_depth` in `_visit`); included-file spellings under
-  guards are recorded in `ModuleImports.guarded`.
-- Filelist handling (`declared_source_files`, `_declared_include_dirs`)
-  deliberately skips `+define+`/`+incdir+`/option lines.
-- e2e fixture `ama-riscv` (tree-sitter): 366 symbols / 160 edges,
-  `connects=0`; passes 29/29 only via a TEMPORARY unique-basename fallback
-  for an `` `ifndef SYNT``-guarded include
-  (`scripts/e2e3/README.md:95`).
-- `CallEdge` (`src/ai_librarian/models.py:418+`) already declares
-  `resolved_target` / `declared_path` fields that SV never populates.
+  (Record retained: the collector remains in-tree unchanged as the Q3
+  syntax fallback and uncovered-file ladder — see §9 — but it is no
+  longer the primary SV path.)
+- At baseline the collector indexed declarations in **all**
+  preprocessor branches: `` `ifdef``/`` `ifndef``/`` `endif`` were
+  tracked only as a guard-depth annotation (`_guard_depth` in
+  `_visit`); included-file spellings under guards were recorded in
+  `ModuleImports.guarded`. (Now superseded: the session elaborates
+  exactly one preprocessor configuration — Q5, §8/§9. The structural
+  fallback still indexes all branches, but only for files the session
+  did not cover.)
+- At baseline filelist handling (`declared_source_files`,
+  `_declared_include_dirs`) deliberately skipped `+define+`/`+incdir+`/
+  option lines. (Now superseded: `_filelist_options()` parses and
+  validates both — Q4, §9.)
+- e2e fixture `ama-riscv` (tree-sitter baseline): 366 symbols / 160
+  edges, `connects=0`; passes 29/29 only via a TEMPORARY
+  unique-basename fallback for an `` `ifndef SYNT``-guarded include
+  (`scripts/e2e3/README.md:95`). (Session-path re-measurement: 200
+  symbols, 176/176 call edges resolved — §8. e2e ground-truth
+  re-curation remains a follow-up.)
+- `CallEdge` (`src/ai_librarian/models.py:418+`) declares
+  `resolved_target` / `declared_path` fields that SV never populated
+  at baseline. (Now populated by the slang session from elaboration —
+  §8/§9.)
 - The graph builder (`src/ai_librarian/indexer/graph.py`) is deliberately
   conservative: unresolved receivers never become edges, because a false
   edge would join unrelated summarization units and poison
@@ -48,10 +71,11 @@ implementation.
 ## 2. The motivating defect: macro blindness
 
 Verified by running identical inputs through live `SvAdapter.extract_file`
-(today) and pyslang 12.2.0 syntax trees (scratch probes in
+(at baseline; the structural `extract_file` is retained as the Q3
+fallback) and pyslang 12.2.0 syntax trees (scratch probes in
 `.chatty/scratch/`):
 
-| Case | tree-sitter today | pyslang `SyntaxTree` |
+| Case | tree-sitter (baseline / fallback) | pyslang `SyntaxTree` |
 |---|---|---|
 | `` `FN(gen_fn)`` generating a function | invisible — only `m`, `m::normal` extracted | `FunctionDeclaration` present inside `m` ✓ |
 | `` `MOD(gen_mod)`` generating a module | zero symbols | `ModuleDeclaration gen_mod` ✓ |
@@ -208,29 +232,33 @@ from `SourceRange`; `ast_hash` from CST JSON (`NoTrivia`).
 - Pros: fixes macro blindness immediately; preserves per-file degradation
   and incremental behavior; no worker/proto surgery; CST JSON is a
   credible hash substrate.
-- Cons: `` `ifdef`` branch loss (today: all branches indexed); guarded
-  includes in untaken branches vanish; cross-file macro/include context
-  not automatic in a per-file entry point; still spelling-level edges
-  (`connects=0` class of problem remains); collector rewrite required;
-  comment attachment unverified.
+- Cons: `` `ifdef`` branch loss (at baseline: all branches indexed);
+  guarded includes in untaken branches vanish; cross-file
+  macro/include context not automatic in a per-file entry point; still
+  spelling-level edges (`connects=0` class of problem remains);
+  collector rewrite required; comment attachment unverified.
+  (Historical assessment for Option A, not taken: comment attachment
+  was later verified/implemented via buffer-text harvest — Q9/§8.)
 
-### Option B — full slang `Compilation` session (preferred lean)
+### Option B — full slang `Compilation` session (chosen; implemented — §9)
 
-`REQUIRES_SESSION_PARSE=True`, `SESSION_BACKEND="pyslang"` (working name):
+`REQUIRES_SESSION_PARSE=True`, `SESSION_BACKEND="pyslang"`:
 one isolated slang compilation per package via `worker`/`proto`/`executor`
 transport, elaborated symbols mapped to `ExtractedSymbol`.
 
 - Pros: macro expansion **and** semantic resolution; populates
-  `resolved_target`/`declared_path`; attacks the `connects=0` wart;
+  `resolved_target`/`declared_path` (now done by `sv_session.py` —
+  §9); attacks the `connects=0` wart;
   `IgnoreUnknownModules` verified; architecture seams already exist
   (`REQUIRES_SESSION_PARSE`, `SESSION_BACKEND`, `session_import_groups`,
   `resolve_backend`, `rescue_fn`, and the SV docstring itself).
-- Cons: compile-order/driver burden (filelists currently skip
-  `+define+`/`+incdir+`); worker generalization (currently clang-shaped);
+- Cons: compile-order/driver burden (filelists skipped
+  `+define+`/`+incdir+` at baseline); worker generalization (minimal
+  generic seam — implemented, §9);
   definition-vs-instance symbol policy; no pyslang AST cache (acceptable
   per §5, but re-elaboration cost on large corpora unmeasured);
   one-time hash invalidation + e2e re-curation; failure policy decision
-  (hard-fail like C++ vs. degrade like today's SV).
+  (hard-fail like C++ vs. degrade like the baseline SV path).
 
 ### Option C — hybrid (A now, optional Compilation enrichment later)
 
@@ -260,9 +288,10 @@ decisions below are binding for the implementation plan that follows them.
   and would fight legal cyclic module references that slang handles
   natively. The only order-sensitive thing is preprocessor state, which
   Q2's per-file units make cross-file order-independent anyway.
-- Today `declared_source_files()` (`sv_adapter.py:226-309`) discards
-  manifest order and returns `sorted()`; Phase 1 of the plan changes
-  this to preserve manifest order.
+- At baseline `declared_source_files()` (`sv_adapter.py:226-309`)
+  discarded manifest order and returned `sorted()`; it now preserves
+  manifest order verbatim (sorted fallback when no manifest applies —
+  §9).
 
 ### Q2 — Compilation units: per-file always (slang default)
 
@@ -290,7 +319,7 @@ decisions below are binding for the implementation plan that follows them.
 - Only if the session crashes in-process (exception) or yields nothing:
   fall back to a syntax-only walk over the same `SyntaxTree`s.
 - A hard worker-process death remains a failure payload (fallback
-  cannot resurrect a dead child) — unchanged from today.
+  cannot resurrect a dead child) — unchanged from the baseline.
 - Rejected: hard-fail like C++ (too strict for an indexing tool on
   WIP/incomplete repos) and best-effort-without-fallback (transient
   elaboration failure loses the package silently).
@@ -300,17 +329,18 @@ decisions below are binding for the implementation plan that follows them.
 - In per-file mode (Q2), `+define+` is the ONLY cross-file macro
   mechanism besides `` `include`` — skipping it reintroduces the
   macro-blindness class of bug this migration exists to fix.
-- Today: `declared_source_files()` skips both; `_declared_include_dirs()`
-  half-recovers incdirs (no `+define+` recovery). Phase 1 parses both,
+- At baseline: `declared_source_files()` skipped both;
+  `_declared_include_dirs()` half-recovered incdirs (no `+define+`
+  recovery). Now implemented: `_filelist_options()` parses both,
   validates/dedupes, under existing containment rules (no absolute
-  paths, no `../` escapes).
+  paths, no `../` escapes) — see §9.
 
 ### Q5 — `ifdef` branches: single configuration only
 
 - Elaborate exactly once, with the `+define+` set from filelists
   (slang defaults where none given). Untaken-branch code (and guarded
   includes in untaken branches) is NOT indexed. Behaviour change vs.
-  today (all-branches indexing) — to be documented.
+  the baseline (all-branches indexing) — documented here and in §8/§9.
 - The Q3 syntax fallback does NOT resurrect untaken branches (same
   preprocessor config); it only rescues crash/empty elaborations.
 - Rejected: multi-configuration union (unbounded define-sets, span/body
@@ -323,9 +353,10 @@ decisions below are binding for the implementation plan that follows them.
 - Walk definitions; one `ExtractedSymbol` per source declaration
   (definition span from `InstanceBody` where needed — verified §4).
 - Instances/clones are NEVER emitted; they exist only to resolve call
-  edges (`resolved_target`/`declared_path`, currently unused `CallEdge`
-  fields — this is what attacks ama-riscv's `connects=0`).
-- Preserves today's identity model (qualified name + file + span) and
+  edges (`resolved_target`/`declared_path`, previously unused
+  `CallEdge` fields — this is what attacks ama-riscv's `connects=0`;
+  now populated by the session — §9).
+- Preserves the baseline identity model (qualified name + file + span) and
   hash stability; no per-instantiation symbol explosion.
 - Rejected: per-instantiation clones (multiplies summarization work,
   breaks identity model) and definitions+tops-only (arbitrary subset).
@@ -363,9 +394,10 @@ decisions below are binding for the implementation plan that follows them.
 
 - Verified feasible: a declaration's first token carries its preceding
   trivia (`LineComment` + `EndOfLine` on the `module` keyword token —
-  `.chatty/scratch/comments_probe3.py`). TODO in implementation: pin
-  the exact trivia value accessor (`rawText` is NOT on `Trivia`;
-  `value`/`valueText` equivalents) and reuse today's normalization.
+  `.chatty/scratch/comments_probe3.py`). (Implemented deviation, §8:
+  token trivia proved unreliable next to directives, so the session
+  harvests comments from buffer text and reuses the baseline
+  normalization.)
 - Semantics preserved exactly: adjacent-lines-only attachment
   (blank-line gap breaks it), marker stripping, empty string when
   absent. Feeds the summarizer prompt (`summarize.py` Comments block),
@@ -373,7 +405,7 @@ decisions below are binding for the implementation plan that follows them.
 - Rejected: consciously dropping (empty under pyslang) and deferring
   to a follow-up (debt that may never be repaid).
 
-### Q10 — Symbol kinds: today's set exactly
+### Q10 — Symbol kinds: the baseline set exactly
 
 - Emit only: modules, interfaces, packages, programs, checkers,
   classes, functions, tasks. Everything else elaborated (typedefs,
@@ -381,7 +413,8 @@ decisions below are binding for the implementation plan that follows them.
   variables, ports, parameters) is used for resolution only, never
   emitted.
 - Typedef-callback contract unchanged (`typedef function ... cb_t(int);`
-  is NOT a function — spike must confirm slang parses it as a typedef).
+  is NOT a function — the spike confirmed slang parses it as a typedef
+  and the session suppresses the flattened callback node, §8).
 - Rejected: expanded summarizable-kind set (new identity rules per
   kind, broader ground-truth/hash reset) and emit-everything (violates
   Q6 identity model, multiplies summarization cost).
@@ -416,38 +449,97 @@ decisions below are binding for the implementation plan that follows them.
 - Wheel coverage for all supported CI platforms (only Linux x86_64 /
   py3.13 verified).
 
-## 8. Verification status / spike gates
+## 8. Verification status / spike gates — RESOLVED (Phase 0 + implementation)
 
-Verified: macro expansion (§2); unknown-module handling (§3.3); CST JSON
-invariance (§3.4); elaborated-AST JSON absence in pyslang (§3.4);
-elaborated span slicing incl. included/macro-generated symbols (§4);
-cache/invalidation model (§5); module/package order-insensitivity and
-per-file macro isolation (§7 Q1/Q2); comment trivia presence on a
-declaration's first token (§7 Q9).
+All gates below were answered empirically during the Phase 0 spike
+(scratch probes `phase0_probe*.py`, `diag_*.py`) and confirmed by the
+implemented session + test suite:
 
-Still unverified (must be spike gates, not assumptions):
-
-- Exact trivia value accessor for comment text (Q9 implementation pin).
-- Typedef-callback behavior under slang nodes.
-- Injecting `+define+`/`+incdir+` and resolving in-memory `` `include``s
-  via the manual `Compilation`/`SourceManager` API.
-- Branch-loss delta on ama-riscv (and a UVM corpus) vs. today's
-  all-branches indexing; guarded-include impact. (Policy itself is
-  decided in Q5; the delta is an e2e re-curation measurement.)
-- Elaboration success rate + wall time + memory on ama-riscv and a UVM tree.
-- Per-file `SourceManager`/`fromBuffer` cost vs. tree-sitter baseline.
-- Wheel coverage for all supported CI platforms (only Linux x86_64 /
-  py3.13 verified here).
+- **Trivia accessor (Q9):** `Trivia.getRawText()` carries comment text,
+  but slang folds comments adjacent to directives into directive trivia
+  (token-stream harvest misses them). Implemented instead by harvesting
+  comments from buffer text with shared normalization
+  (`normalize_cpp_comment` + `preceding_block` adjacency) — semantics
+  identical to the legacy collector.
+- **Typedef-callback:** slang parses `typedef function ... cb_t(...);`
+  into a `TypedefDeclarationSyntax` plus a *flattened sibling*
+  `FunctionDeclarationSyntax` named `cb_t` (parent is the compilation
+  unit, typedef's own name token slices empty). Suppressed positionally
+  (fn span starts inside a typedef span). Known slang 12.2 limitation:
+  parser recovery swallows the declaration *following* a CU/package-level
+  `typedef function ...;` when the typedef comes first — documented in
+  the session tests; not a parser-options knob (`ParserOptions` exposes
+  only language version + recursion depth).
+- **`+define+`/`+incdir+` injection:** `PreprocessorOptions.predefines`
+  via `Bag([PreprocessorOptions()])` to `SyntaxTree.fromBuffer`; verified
+  `ifdef` branch selection. Includes resolve via `addUserDirectories`
+  (per-dir calls) against on-disk files; buffer-name form is inert.
+- **In-memory `` `include `` collision:** files pulled in via `` `include``
+  auto-assign their buffer; the session reuses the existing buffer
+  instead of re-assigning (ama-riscv hits this for
+  `verif/direct_tb/ama_riscv_tb_defines.svh`).
+- **Emission enumeration:** elaborated `visit()` from the root reaches
+  only compilation-unit scopes; definitions enumerate via
+  `getDefinitions()`/`InstanceBody` (definition span), packages via
+  `getPackages()`, classes via `getCompilationUnits()`. Macro-generated
+  subroutines surface in the CST (child of the invocation site) — the
+  syntax pass emits them; elaboration supplies containers + call
+  resolution (`CallExpression.subroutine`). Out-of-class definitions
+  carry `ScopedNameSyntax` names → `method` of the leading segment.
+- **ama-riscv measurement:** 200 symbols (88 modules, 98 functions,
+  12 methods, 2 classes) vs 179 tree-sitter symbols; **176/176 call
+  edges resolved** (vs `connects=0` baseline — the Q6 payoff); 134/151
+  `` `include ``s resolved (17 genuinely absent/guarded); 0.72s wall
+  (tree-sitter baseline 0.20s over the same 76 files — acceptable).
+  Branch-loss delta (Q5 single-config) is subsumed by these counts;
+  e2e ground-truth re-curation remains an e2e3 follow-up.
+- **Wheel coverage:** pyslang 12.x ships one `cp311-abi3` wheel per
+  platform — Linux x86_64/aarch64, macOS arm64/universal2, Windows
+  amd64 — covering all supported CI platforms (no musllinux or
+  free-threaded builds; documented in `pyproject.toml`).
+- **Missing-include evidence:** slang assigns an empty placeholder buffer
+  (empty name) — resolved only on a non-empty `getRawFileName(buffer.id)`.
 
 ## 9. Process state
 
-- No implementation code changed; `pyproject.toml` untouched; pyslang was
-  installed only into this sandbox venv for probing.
+- **Status: implemented and committed** (owner approved committing
+  the current state; see "State at commit time" below). If you are
+  reading this in a later session, this section is the resume point.
+- **Implemented files:** `parsing/sv/sv_session.py` (new slang
+  session: per-file trees → one `Compilation` with
+  `IgnoreUnknownModules`; elaborated containers + CST subroutines;
+  `resolved_target`/`declared_path` from elaboration; CST `NoTrivia`
+  `ast_hash`; buffer-text `leading_comments`),
+  `sv_adapter.py` (session flags, manifest order, `+define+`/`+incdir+`
+  parsing, `session_import_groups`), `parsing/proto.py` (backend
+  discriminator + SV fields), `parsing/worker.py` (dispatch seam),
+  `indexer/parse_stage.py` (per-backend capability + mixed-package
+  merge), `pyproject.toml` (`pyslang>=12` in `index` extra), tests
+  (`tests/python/test_sv_slang_session.py`, flip assertion update).
+  The tree-sitter collector remains as the Q3 syntax fallback and the
+  uncovered-file ladder.
 - All probe scripts live in `.chatty/scratch/` (`pyslang_probe*.py`,
   `pyslang_macro2.py`, `pyslang_json*.py`, `spanprobe/`,
-  `order_probe*.py`, `comments_probe*.py`, `topo_probe/`).
-- The eleven decisions in §7 are recorded; the consolidated Option B
-  implementation plan has been presented but not yet approved.
-- Next step: user approval (or revision) of the plan, then the Phase 0
-  spike, then implementation, then review diff, then commit only on
-  approval.
+  `order_probe*.py`, `comments_probe*.py`, `topo_probe/`,
+  `phase0_probe*.py`, `diag_*.py`, `smoke_*.py`).
+- Remaining follow-ups (not blockers): e2e3 ama-riscv ground-truth
+  re-curation; UVM-corpus elaboration measurement; `tree-sitter-systemverilog`
+  dependency removal (own later decision per Q11).
+- **Resume here (next session):** (1) confirm HEAD is the pyslang
+  session commit (`git log --oneline -3`); (2) re-run the full suite —
+  expect 966 passed / 52 skipped on this machine — plus
+  `ruff check src tests` clean; (3) pick up the follow-ups above,
+  starting with e2e3 ama-riscv ground-truth re-curation (the 176/176
+  resolved-edge figure in §8 is the number to re-verify once the
+  fixture is re-curated against the session path).
+- **State at commit time:** branch `main`, parent commit `a294d72`;
+  8 modified + 2 new files, `parsing/cpp/` and `parsing/python/`
+  untouched; `.chatty/` is gitignored, so the scratch probes and the
+  ama-riscv clone (`.chatty/scratch/e2e3/repos/ama-riscv`, 76 files)
+  are NOT in git — re-clone/regenerate if absent tomorrow. Tests at
+  commit: 966 passed / 52 skipped; Ruff clean; C++ tree diff-empty.
+- **Getting the session path to actually run:** install the `index`
+  extra (`pip install -e '.[index]'`, pulls `pyslang>=12`); without it
+  `parse_stage` falls back to the structural ladder by design — if SV
+  results suddenly look tree-sitter-shaped, check `pyslang` is
+  importable in the worker child before debugging the adapter.

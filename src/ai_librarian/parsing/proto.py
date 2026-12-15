@@ -56,13 +56,21 @@ ResolveEvent = namedtuple("ResolveEvent",
 #: ``include_dirs`` carries environment-folder header directories as
 #: plain absolute path strings; the child appends each as ``-isystem``
 #: to the wrapper argv. Default ``()`` keeps old constructions valid.
+#:
+#: ``backend`` is the routing discriminator: ``"clang"`` (default,
+#: existing callers) or ``"slang"`` for the SystemVerilog session. The
+#: SV-native fields ``defines`` (raw ``+define+`` texts) and
+#: ``sv_include_dirs`` (filelist ``+incdir+`` dirs, package-relative)
+#: ride along with defaults so clang callers are untouched; the slang
+#: branch reads files from disk under ``package_root`` (``files`` is
+#: the ordered cover list — manifest order verbatim, sorted fallback).
 ParseRequest = namedtuple(
     "ParseRequest",
     [
         "package_root", "files", "texts_by_rel", "cache_dir", "flag_groups",
-        "flags_schema", "include_dirs"
+        "flags_schema", "include_dirs", "backend", "defines", "sv_include_dirs"
     ],
-    defaults=[None, None, None, None, ()],
+    defaults=[None, None, None, None, (), "clang", (), ()],
 )
 
 #: Why the child produced no outcome.
