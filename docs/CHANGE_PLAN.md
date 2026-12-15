@@ -26,9 +26,13 @@ document only; the code carries no references to it.
    records. For Python, optionality is never inferred from
    `try`/`except ImportError` sniffing; manifest-declared optional
    components are the evidence for non-fatal absence.
-4. **Zero-symbol legitimacy is derived, not enumerated.** Replace
-   hand-enumerated `allowed_zero_symbols` bookkeeping with derived
-   explanations/classes.
+4. **Zero-symbol files get a reason, not a pardon, and never invented
+   symbols.** When a file yields no symbols, establish why: the
+   extractor's own evidence (libclang under the real build flags;
+   the tree-sitter tree) must say the code is legally symbol-free.
+   If symbols exist and we missed them, fix the extractor. Fixture
+   `allowed_zero_symbols` lists stay hand-curated until a fixture
+   proves otherwise — no derived-class taxonomy in product code.
 
 Parked (explicitly later): the pyslang migration for SystemVerilog.
 Until then SV remains tree-sitter-based; the deferred pin
@@ -214,8 +218,9 @@ tmp workspaces (established fakes for store/gateway reused):
   kernel TUs and their `<generic/...>`/`<internal/...>` includes become
   in-scope via 1.1–1.3. Re-verify symbol/edge counts offline
   (`connects=0`) and update the YAML counts/verdicts accordingly. The
-  44 arch-dispatch zero-symbol headers remain handled by Phase 3, not
-  here.
+  arch-dispatch zero-symbol headers stay listed in the fixture's
+  `allowed_zero_symbols` (hand-curated; Phases 2–3 did not change
+  this), not handled here.
 
 ### 1.7 Verification
 
@@ -302,47 +307,35 @@ Full suite + all 17 e2e3 fixtures offline; stats assertions updated in
 
 ---
 
-## Phase 3 — Derived zero-symbol classes
+## Phase 3 — Extractor completeness for zero-symbol files
 
-Goal: legitimate zero-symbol files are classified by construction, not
-enumerated per fixture.
+Goal: a zero-symbol file's reason is established from the extractor's
+own evidence. Two previously drafted designs were scrapped by the
+owner (2026 review): (a) a `zero_symbol_reason(rel, text, symbols)`
+text-scan hook, and (b) derived zero-symbol classes
+(`zero_symbol_classes` stats + per-class harness caps + ground-truth
+migration). Both are rejected: (a) pattern-matches emptiness without
+evidence; (b) moves a fixture-curation concern into product code as a
+classification taxonomy. Neither is implemented; do not resurrect
+them without reopening this decision.
 
-### 3.1 Classification at parse time
+What stands instead:
 
-Adapter hook `zero_symbol_reason(rel, text, symbols) -> str | None`
-returning a class or `None` (unexplained → stays a parse error, today's
-behavior verbatim). Deterministic text features only:
-
-- C++: `macro-only` (only preprocessor directives/defines),
-  `include-only` (guards + includes, no declarations),
-  `dispatch-shell` (arch-dispatch headers whose bodies live in TUs —
-  includes inside conditionals, no declarations of its own).
-- SV: `empty-module`/`marker` (module shell with empty body, macro
-  headers such as `prim_assert.sv`-style define files → `macro-only`).
-- Python: empty file / docstring-only module.
-
-### 3.2 Stats surface
-
-`state.parse.zero_symbol_classes: dict[rel, class]` beside the
-existing fields; explained files leave `parse_errors`; unexplained
-zeros stay in `parse_errors` exactly as today.
-
-### 3.3 Harness migration
-
-`scripts/e2e3/run_offline.py` accepts `allowed_zero_symbol_classes`
-(class → max count); explained classes don't count against
-`parse_error_threshold`. Migrate all 17 ground truths: path lists
-(spdlog 11, simdjson 44, ibex 16) become per-class counts. Threshold
-semantics for unexplained zeros unchanged — a genuinely broken file
-still fails its fixture.
-
-### 3.4 Tests
-
-Macro-only header → classed, absent from `parse_errors`; dispatch-shell
-header → `dispatch-shell`; broken C++ file with real declarations
-missing → still flagged (existing
-`test_zero_symbol_cpp_file_flagged_in_parse_errors` stays green);
-harness schema test updated for the new ground-truth key.
+- **C++:** legitimacy comes only from libclang fed the real build
+  flags (compile DB `-D`/`-I`/`-std` via `compile_db.py` →
+  `clang_plan` partitions — audited intact). A guarded-out or
+  macro-only file is zero-symbol *because the flags selected it so*;
+  heuristic-flag runs record the degradation in
+  `compile_db_fallbacks` and their zeros stay unexplained/loud.
+- **Python:** tree shape explains legitimately empty files (empty,
+  docstring-only, import-only re-exports). The one real extractor
+  bug found: bare `X: T` annotations were dropped by
+  `_extract_global` (tree-sitter-python spells them `assignment`
+  with a `type` child, no `right` field). Fixed: bare annotations
+  emit globals. No symbols are invented for files that legally
+  have none.
+- **SV:** excluded — pyslang migration owns zero-symbol behaviour.
+  Manual `allowed_zero_symbols` lists retained for all fixtures.
 
 ---
 
@@ -459,7 +452,9 @@ accepted exception with reason). Runs last, after Phases 2–4.
   backstop + eliminated tolerance (1.4), five public-API tests
   (`tests/python/test_gate_include_evidence.py`), simdjson fixture
   with the `src/` prune removed (threshold 44→53, 9 new `src/`
-  zero-symbol entries). Verified: full suite green except the
+  zero-symbol entries — still hand-listed today; the Phase 3
+  derived-class designs that would have absorbed them were
+  scrapped, see Phase 3). Verified: full suite green except the
   intentionally-red SV pin; Ruff/yapf clean; e2e3 simdjson 11/11,
   spdlog 19/19, abseil 19/19, all offline (`connects=0`).
 
@@ -505,8 +500,9 @@ accepted exception with reason). Runs last, after Phases 2–4.
 
 - **Phases 2–4: unchanged.** The Phase 1 candidate machinery
   (evidence dirs, suffix index) is in place for Phase 2.2's
-  transitive reachability; Phase 3 absorbs simdjson's 53
-  zero-symbol entries.
+  transitive reachability. (Phase 3 as rewritten above: extractor
+  completeness only — simdjson's zero-symbol entries stay
+  hand-listed.)
 
 ## Sequencing, risk, and standing rules
 
@@ -514,7 +510,7 @@ accepted exception with reason). Runs last, after Phases 2–4.
   reviewable, testable, and committable; Phase 1's suffix index and
   candidate machinery are reused by Phase 2's transitive reachability.
 - **Sizes (approx.):** P1 ~200 lines + tests; P2 ~300 + tests (largest);
-  P3 ~150 + ground-truth migration; P4 ~100 + tests.
+  P3 minimal (extractor fix + test only, as rewritten); P4 ~100 + tests.
 - **Rejected alternatives:** scope enforcement in the gate (too late —
   parse time already spent; zero-symbol noise is a parse-stage
   problem); a unified project-model object (`ManifestInfo` already

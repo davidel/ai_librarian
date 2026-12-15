@@ -46,6 +46,7 @@ MAX_RETRIES = 1024
 A, B = 1, 2
 SPEED = 3
 LIMIT: int = 4
+DECLARED_ONLY: int
 
 __all__ = ["MAX_RETRIES"]
 
@@ -61,6 +62,9 @@ def helper(): pass
   assert "pkg.mod.MAX_RETRIES" in globals
   assert "pkg.mod.SPEED" in globals
   assert "pkg.mod.LIMIT" in globals
+  # A bare annotation (`X: T`, no value) also declares a global.
+  assert "pkg.mod.DECLARED_ONLY" in globals
+  assert globals["pkg.mod.DECLARED_ONLY"].signature == "DECLARED_ONLY: int"
   # Tuple targets and `__all__` are not globals.
   assert not any(name.endswith(".A") or name.endswith(".B") for name in globals)
   assert "pkg.mod.__all__" not in globals

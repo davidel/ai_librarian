@@ -817,12 +817,16 @@ class PythonAdapter(LanguageAdapter):
 
     Skips tuple targets, augmented assignments, and `__all__` (the
     re-export surface is not a constant). Dunders like `__version__`
-    are kept.
+    are kept. Annotated assignments (``X: T`` / ``X: T = v``) count
+    as globals too; a bare annotation has no value preview.
     """
     left = node.child_by_field_name("left")
     right = node.child_by_field_name("right")
-    if left is None or right is None or left.type != "identifier":
+    if left is None or left.type != "identifier":
       return None, None
+    # tree-sitter-python spells ``X: T`` as an assignment with a
+    # ``type`` child but no ``right`` field (bare declaration,
+    # stub-style typing shims): still a module global.
     name = _node_text(left, source).strip()
     if name == "__all__":
       return None, None
@@ -832,8 +836,11 @@ class PythonAdapter(LanguageAdapter):
     if len(signature) > 120:
       signature = signature[:117] + "..."
     # Header pair preview is the value only; the full statement lives
-    # on the symbol's signature.
-    preview = " ".join(_node_text(right, source).split())
+    # on the symbol's signature. A bare annotation has no value.
+    if right is None:
+      preview = ""
+    else:
+      preview = " ".join(_node_text(right, source).split())
     if len(preview) > 80:
       preview = preview[:77] + "..."
     # Module globals never nest and have no calls of their own.
