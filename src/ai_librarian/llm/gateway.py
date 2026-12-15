@@ -452,20 +452,7 @@ class LLMGateway:
           } for call in calls],
       }]
       for call in calls:
-        invocations.append({
-            "id": call["id"],
-            "name": call["name"],
-            "arguments": call["arguments"],
-        })
-        try:
-          arguments = json.loads(call["arguments"] or "{}")
-        except ValueError as exc:
-          feedback = f"Invalid JSON arguments ({exc}). Re-issue the call with valid JSON."
-        else:
-          try:
-            feedback = json.dumps(execute(call["name"], arguments))
-          except Exception as exc:
-            feedback = f"error: {exc!r}"
+        feedback = self._run_tool_call(call, execute, invocations)
         messages = messages + [{
             "role": "tool",
             "tool_call_id": call["id"],
@@ -476,6 +463,27 @@ class LLMGateway:
         "rounds_used": rounds_used,
         "tool_invocations": invocations,
     }
+
+  def _run_tool_call(self, call, execute, invocations):
+    """Record one tool call and return its feedback string.
+
+    Appends the invocation record to ``invocations`` and runs the
+    call: malformed argument JSON and executor exceptions become
+    corrective feedback strings, never raises.
+    """
+    invocations.append({
+        "id": call["id"],
+        "name": call["name"],
+        "arguments": call["arguments"],
+    })
+    try:
+      arguments = json.loads(call["arguments"] or "{}")
+    except ValueError as exc:
+      return f"Invalid JSON arguments ({exc}). Re-issue the call with valid JSON."
+    try:
+      return json.dumps(execute(call["name"], arguments))
+    except Exception as exc:
+      return f"error: {exc!r}"
 
   def embed(self, text):
     """Embed via the explicit embedding lane when configured.

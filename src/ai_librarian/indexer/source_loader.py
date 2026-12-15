@@ -427,18 +427,8 @@ def parse_remote_target(target):
   is_github = parsed.netloc == "github.com"
   segments = [s for s in path.split("/") if s]
   if parsed.scheme == "file":
-    # A file URL has no owner/repo structure: the whole path is the
-    # repository, so ``/tree/<ref>[/<sub>]`` anchoring is located at
-    # the last occurrence of the separator.
-    before, sep, after = path.rpartition("/tree/")
-    if sep:
-      head, _, tail = after.partition("/")
-      ref = ref or head
-      repo_subpath = tail
-      path = before
-      identity_path = path.lstrip("/") + (f"/{tail}" if tail else "")
-    else:
-      identity_path = path.lstrip("/")
+    path, identity_path, tree_ref, repo_subpath = _file_identity(path)
+    ref = ref or tree_ref
   elif len(segments) < 2:
     raise SourceLoadError(f"Git URL must include <host>/<owner>/<repo>: {target!r}")
   else:
@@ -466,17 +456,7 @@ def parse_remote_target(target):
       raise SourceLoadError(f"Unexpected GitHub URL shape (use the repo root or "
                             f"/tree/<ref>/<sub>): {target!r}")
 
-  if parsed.scheme == "file":
-    clone_url = f"file://{path}"
-  else:
-    owner_repo = "/".join(segments[:2])
-    suffix = ".git" if had_git else ""
-    if parsed.scheme == "ssh" and "@" in (parsed.netloc or ""):
-      # ssh://git@host/path -> https://host/path (credentials-free).
-      clone_url = (f"https://{parsed.netloc.split('@')[-1]}/{owner_repo}"
-                   f"{suffix}")
-    else:
-      clone_url = f"{parsed.scheme}://{parsed.netloc}/{owner_repo}{suffix}"
+  clone_url = _clone_url(parsed, segments, path, had_git)
   base_url = re.sub(r"\.git$", "", clone_url)
 
   return {
@@ -488,6 +468,34 @@ def parse_remote_target(target):
       "identity_path": identity_path,
       "host": host,
   }
+
+
+def _file_identity(path):
+  """Split a ``file://`` path into (path, identity, tree ref, subpath).
+
+  A file URL has no owner/repo structure: the whole path is the
+  repository, so ``/tree/<ref>[/<sub>]`` anchoring is located at the
+  last occurrence of the separator.
+  """
+  before, sep, after = path.rpartition("/tree/")
+  if not sep:
+    return path, path.lstrip("/"), None, ""
+  head, _, tail = after.partition("/")
+  identity = before.lstrip("/") + (f"/{tail}" if tail else "")
+  return before, identity, head, tail
+
+
+def _clone_url(parsed, segments, path, had_git):
+  """Build the clone URL for a parsed remote target."""
+  if parsed.scheme == "file":
+    return f"file://{path}"
+  owner_repo = "/".join(segments[:2])
+  suffix = ".git" if had_git else ""
+  if parsed.scheme == "ssh" and "@" in (parsed.netloc or ""):
+    # ssh://git@host/path -> https://host/path (credentials-free).
+    return (f"https://{parsed.netloc.split('@')[-1]}/{owner_repo}"
+            f"{suffix}")
+  return f"{parsed.scheme}://{parsed.netloc}/{owner_repo}{suffix}"
 
 
 def _load_local(directory, source_roots, store):

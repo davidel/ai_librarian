@@ -544,16 +544,53 @@ class ParseStage:
             f"{adapter_cls.LANGUAGE_NAME} indexing requires {backend}: "
             "install the indexer extra (pip install 'ai-librarian[index]') "
             f"— package {self._package.package_id} cannot be parsed")
-    results = {}
-    parsed = 0
-    parse_exceptions = {}
-    zero_symbol_files = {}
-    present_files = set()
     session = self._session_parse()
     by_rel = {}
     if session is not None:
       for symbol in session.symbols:
         by_rel.setdefault(symbol.relative_path, []).append(symbol)
+    (results, parsed, parse_exceptions, zero_symbol_files,
+     present_files) = self._walk_and_parse(state, session, by_rel)
+    declared, fallback = self._scope_sets()
+    excluded = self._admit_reached(results, state)
+    state.parse.scope_fallback_files = tuple(sorted(fallback))
+    state.parse.scope_source = "manifest" if declared is not None else "fallback"
+    state.parse.scope_files = len(results)
+    state.parse.scope_excluded = len(excluded)
+    state.parse.parse_errors = dict(parse_exceptions, **zero_symbol_files)
+    state.parse.parse_exceptions = parse_exceptions
+    state.parse.zero_symbol_files = zero_symbol_files
+    state.parse.resolve_events = session.resolve_events if session else []
+    state.parse.session_files_covered = (session.files_covered if session else 0)
+    for manifest_path in STORED_MANIFEST_PATHS:
+      if os.path.isfile(os.path.join(self._workspace, manifest_path)):
+        present_files.add(manifest_path)
+    state.parse.present_files = tuple(sorted(present_files))
+    # Publish the run-scoped parse outputs: the gate reads the
+    # system-include probe as a *value*, so it never needs a live
+    # ParseStage, and the run stats read the flag resolution report.
+    state.parse.system_include_dirs = self._probed_system_include_dirs()
+    state.parse.flag_groups = self._flag_groups
+    state.parse.flag_source = self._flag_source
+    state.parse.compile_db_fallbacks = list(self._compile_db_fallbacks)
+    _LOG.info("Parsed %s files (%s session TUs)", parsed,
+              session.tus_parsed if session else "no")
+    return results
+
+  def _walk_and_parse(self, state, session, by_rel):
+    """Walk the workspace and parse every in-scope dispatchable file.
+
+    Session-attributed symbols (``by_rel``) ride along for files the
+    session covered; everything else goes through its adapter. Parse
+    failures are recorded, never raised. Returns the accumulated
+    ``(results, parsed, parse_exceptions, zero_symbol_files,
+    present_files)`` for `run` to stamp scope state onto.
+    """
+    results = {}
+    parsed = 0
+    parse_exceptions = {}
+    zero_symbol_files = {}
+    present_files = set()
     for rel, full in walk_source_files(self._workspace):
       adapter_cls = get_adapter(rel)
       if adapter_cls is None:
@@ -601,28 +638,4 @@ class ParseStage:
                   "sha256:" + hashlib.sha256(source_bytes).hexdigest(),
           })
       parsed += 1
-    declared, fallback = self._scope_sets()
-    excluded = self._admit_reached(results, state)
-    state.parse.scope_fallback_files = tuple(sorted(fallback))
-    state.parse.scope_source = "manifest" if declared is not None else "fallback"
-    state.parse.scope_files = len(results)
-    state.parse.scope_excluded = len(excluded)
-    state.parse.parse_errors = dict(parse_exceptions, **zero_symbol_files)
-    state.parse.parse_exceptions = parse_exceptions
-    state.parse.zero_symbol_files = zero_symbol_files
-    state.parse.resolve_events = session.resolve_events if session else []
-    state.parse.session_files_covered = (session.files_covered if session else 0)
-    for manifest_path in STORED_MANIFEST_PATHS:
-      if os.path.isfile(os.path.join(self._workspace, manifest_path)):
-        present_files.add(manifest_path)
-    state.parse.present_files = tuple(sorted(present_files))
-    # Publish the run-scoped parse outputs: the gate reads the
-    # system-include probe as a *value*, so it never needs a live
-    # ParseStage, and the run stats read the flag resolution report.
-    state.parse.system_include_dirs = self._probed_system_include_dirs()
-    state.parse.flag_groups = self._flag_groups
-    state.parse.flag_source = self._flag_source
-    state.parse.compile_db_fallbacks = list(self._compile_db_fallbacks)
-    _LOG.info("Parsed %s files (%s session TUs)", parsed,
-              session.tus_parsed if session else "no")
-    return results
+    return (results, parsed, parse_exceptions, zero_symbol_files, present_files)

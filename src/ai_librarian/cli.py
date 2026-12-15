@@ -174,16 +174,74 @@ def _index_one(target,
   _LOG.info("Indexing %s", target)
   loaded = None
   try:
-    loaded = load_source(
-        target,
-        source_roots=_effective_lookup_paths(config),
-        git_clone_hosts=config.git_clone_hosts,
-        git_allow_file_targets=config.git_allow_file_targets,
-        store=store,
-    )
+    loaded, package, pipeline = _build_pipeline(target,
+                                                config,
+                                                store,
+                                                gateway=gateway,
+                                                websearch_config=websearch_config,
+                                                web_searcher=web_searcher,
+                                                fetch_url_fn=fetch_url_fn,
+                                                clang_session=clang_session,
+                                                parse_pool=parse_pool,
+                                                collect=collect)
+    stats = pipeline.run()
+    # compile-db → heuristic degradations: warned at point of occurrence
+    # by the pipeline; here they are
+    # re-surfaced on the run summary, and — with
+    # `indexer.compile_db_fallback_fatal` — escalated into a tally
+    # failure (exit code 1) for deployments that must never index with
+    # guessed flags.
+    for reason, detail in stats.get("compile_db_fallbacks") or ():
+      _LOG.warning("Compile-db fallback[%s] %s: %s", reason, package.package_id, detail)
+      if config.indexer["compile_db_fallback_fatal"]:
+        tally.record("compile-db-fallback", f"{package.package_id}: "
+                     f"{reason}: {detail}")
+    _LOG.info("Indexed %s: %s symbols, %s llm calls, %s websearch calls",
+              package.package_id, stats.get("symbols",
+                                            "?"), stats.get("llm_calls", "?"),
+              stats.get("websearch_calls", 0))
+    return package
   except SourceLoadError as error:
     tally.record("source-load", f"{target}: {error}")
     return None
+  except MissingDependenciesError as error:
+    if not defer_missing:
+      tally.record("missing-dependencies", str(error))
+    else:
+      _LOG.info("Deferring %s: %s", target, error)
+    return None
+  except Exception as error:  # failure policy: tally, keep going
+    tally.record("indexing", f"{target}: {error}")
+    return None
+  finally:
+    if loaded is not None:
+      cleanup_loaded_source(loaded)
+
+
+def _build_pipeline(target,
+                    config,
+                    store,
+                    gateway=None,
+                    websearch_config=None,
+                    web_searcher=None,
+                    fetch_url_fn=None,
+                    clang_session=None,
+                    parse_pool=None,
+                    collect=None):
+  """Load ``target`` and build its IndexPipeline.
+
+  Returns ``(loaded, package, pipeline)``. On failure the loaded
+  source is cleaned up before re-raising, so a build error after a
+  successful load never leaks a temporary clone; the caller owns
+  cleanup (``cleanup_loaded_source``) from the returned value on.
+  """
+  loaded = load_source(
+      target,
+      source_roots=_effective_lookup_paths(config),
+      git_clone_hosts=config.git_clone_hosts,
+      git_allow_file_targets=config.git_allow_file_targets,
+      store=store,
+  )
   try:
     package = loaded.package
     if collect is not None:
@@ -225,35 +283,10 @@ def _index_one(target,
         env_include_dirs=_env_include_dirs(config),
         env_cmake_env=_env_cmake_env(config, loaded.manifests),
         manifests=loaded.manifests)
-    stats = pipeline.run()
-    # compile-db → heuristic degradations: warned at point of occurrence
-    # by the pipeline; here they are
-    # re-surfaced on the run summary, and — with
-    # `indexer.compile_db_fallback_fatal` — escalated into a tally
-    # failure (exit code 1) for deployments that must never index with
-    # guessed flags.
-    for reason, detail in stats.get("compile_db_fallbacks") or ():
-      _LOG.warning("Compile-db fallback[%s] %s: %s", reason, package.package_id, detail)
-      if config.indexer["compile_db_fallback_fatal"]:
-        tally.record("compile-db-fallback", f"{package.package_id}: "
-                     f"{reason}: {detail}")
-    _LOG.info("Indexed %s: %s symbols, %s llm calls, %s websearch calls",
-              package.package_id, stats.get("symbols",
-                                            "?"), stats.get("llm_calls", "?"),
-              stats.get("websearch_calls", 0))
-    return package
-  except MissingDependenciesError as error:
-    if not defer_missing:
-      tally.record("missing-dependencies", str(error))
-    else:
-      _LOG.info("Deferring %s: %s", target, error)
-    return None
-  except Exception as error:  # failure policy: tally, keep going
-    tally.record("indexing", f"{target}: {error}")
-    return None
-  finally:
-    if loaded is not None:
-      cleanup_loaded_source(loaded)
+  except BaseException:
+    cleanup_loaded_source(loaded)
+    raise
+  return loaded, package, pipeline
 
 
 def _effective_lookup_paths(config):
@@ -550,63 +583,125 @@ def _run_auto_index(args,
         if target in visited:
           continue
         visited.add(target)
-        collected = {}
-        package = _index_one(target,
-                             config,
-                             store,
-                             tally,
-                             websearch_config,
-                             web_searcher,
-                             fetch_url_fn,
-                             gateway=gateway,
-                             clang_session=clang_session,
-                             parse_pool=pool,
-                             defer_missing=True,
-                             collect=collected)
-        if package is None:
-          # A deferred target still reveals its externals: the pipeline
-          # persisted the failed run's import verdicts, so the providers
-          # are discovered now and land before the retry pass.
-          package_id = _package_id_for(target, config)
-          _acquire_env_providers(config,
-                                 store,
-                                 package_id,
-                                 collected.get("manifests"),
-                                 web_finder_fn=web_finder_fn)
-          for _raw, dep_target in _discover_externals(config, store, package_id):
-            if dep_target not in visited:
-              queue.append(dep_target)
-          deferred.add(target)
-          continue
-        indexed_ids.add(package.package_id)
-        _acquire_env_providers(config,
-                               store,
-                               package.package_id,
-                               collected.get("manifests"),
-                               web_finder_fn=web_finder_fn)
-        for _raw, dep_target in _discover_externals(config, store, package.package_id):
-          if dep_target not in visited:
-            queue.append(dep_target)
-    # Retry pass: providers may now make deferred consumers indexable;
-    # here a *final* missing-dependencies failure tallies for real. The
-    # retry is allowed even at the cap: it never indexes a *new*
-    # package, it completes one this run already attempted.
-    for target in sorted(deferred):
-      package = _index_one(target,
-                           config,
-                           store,
-                           tally,
-                           websearch_config,
-                           web_searcher,
-                           fetch_url_fn,
-                           gateway,
-                           clang_session,
-                           parse_pool=pool)
-      if package is not None:
-        indexed_ids.add(package.package_id)
+        _index_and_discover(target,
+                            config,
+                            store,
+                            tally,
+                            websearch_config,
+                            web_searcher,
+                            fetch_url_fn,
+                            gateway=gateway,
+                            clang_session=clang_session,
+                            pool=pool,
+                            web_finder_fn=web_finder_fn,
+                            indexed_ids=indexed_ids,
+                            deferred=deferred,
+                            queue=queue,
+                            visited=visited)
+    _retry_deferred(deferred,
+                    config,
+                    store,
+                    tally,
+                    websearch_config,
+                    web_searcher,
+                    fetch_url_fn,
+                    gateway,
+                    clang_session,
+                    pool=pool,
+                    indexed_ids=indexed_ids)
   finally:
     pool.close()
   return indexed_ids
+
+
+def _index_and_discover(target,
+                        config,
+                        store,
+                        tally,
+                        websearch_config,
+                        web_searcher,
+                        fetch_url_fn,
+                        gateway=None,
+                        clang_session=None,
+                        pool=None,
+                        web_finder_fn=None,
+                        indexed_ids=None,
+                        deferred=None,
+                        queue=None,
+                        visited=None):
+  """Sequential round: index one target, then discover its providers.
+
+  A deferred (package-less) target still reveals its externals: the
+  pipeline persisted the failed run's import verdicts, so providers
+  are discovered now and land before the retry pass. Mutates the
+  run-state sets (``indexed_ids``, ``deferred``, ``queue``) in place.
+  """
+  collected = {}
+  package = _index_one(target,
+                       config,
+                       store,
+                       tally,
+                       websearch_config,
+                       web_searcher,
+                       fetch_url_fn,
+                       gateway=gateway,
+                       clang_session=clang_session,
+                       parse_pool=pool,
+                       defer_missing=True,
+                       collect=collected)
+  if package is None:
+    package_id = _package_id_for(target, config)
+    _acquire_env_providers(config,
+                           store,
+                           package_id,
+                           collected.get("manifests"),
+                           web_finder_fn=web_finder_fn)
+    for _raw, dep_target in _discover_externals(config, store, package_id):
+      if dep_target not in visited:
+        queue.append(dep_target)
+    deferred.add(target)
+    return
+  indexed_ids.add(package.package_id)
+  _acquire_env_providers(config,
+                         store,
+                         package.package_id,
+                         collected.get("manifests"),
+                         web_finder_fn=web_finder_fn)
+  for _raw, dep_target in _discover_externals(config, store, package.package_id):
+    if dep_target not in visited:
+      queue.append(dep_target)
+
+
+def _retry_deferred(deferred,
+                    config,
+                    store,
+                    tally,
+                    websearch_config,
+                    web_searcher,
+                    fetch_url_fn,
+                    gateway,
+                    clang_session,
+                    pool=None,
+                    indexed_ids=None):
+  """Retry pass: providers may now make deferred consumers indexable.
+
+  Here a *final* missing-dependencies failure tallies for real. The
+  retry is allowed even at the cap: it never indexes a *new* package,
+  it completes one this run already attempted.
+  """
+  for target in sorted(deferred):
+    package = _index_one(target,
+                         config,
+                         store,
+                         tally,
+                         websearch_config,
+                         web_searcher,
+                         fetch_url_fn,
+                         gateway,
+                         clang_session,
+                         parse_pool=pool)
+    if package is not None:
+      indexed_ids.add(package.package_id)
 
 
 def _run_wave(wave,

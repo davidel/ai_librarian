@@ -319,6 +319,12 @@ class _CppWalkMixin:
     body = node.child_by_field_name("body")
     if body is None:
       return
+    self._class_members(body, source, file_path, namespace, out, comments, name,
+                        class_symbol)
+
+  def _class_members(self, body, source, file_path, namespace, out, comments, name,
+                     class_symbol):
+    """Append in-class member symbols (methods and declarations)."""
     for child in body.named_children:
       if child.type in ("function_definition", "friend_declaration"):
         # A friend definition (``friend tp operator/(...)``) nests its

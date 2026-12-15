@@ -217,8 +217,6 @@ class ClangSession:
       ClangUnavailable: lib missing, package root gone, or every parse
         failed fatally.
     """
-    import clang.cindex as cindex
-
     root = os.path.realpath(package_root)
     if not os.path.isdir(root):
       raise ClangUnavailable(f"package root vanished: {package_root}")
@@ -280,9 +278,6 @@ class ClangSession:
     def_keys_path = os.path.join(ast_dir or work_dir, "def_keys")
     try:
       symbols, events = [], []
-      covered = set()
-      seen_events = {}
-      tus_parsed = 0
       # (symbol_id, file, span) of walked definition rows — the
       # definition-preference signal for _fold_definitions.
       def_keys = set()
@@ -309,123 +304,163 @@ class ClangSession:
               backend="clang-session",
               tus_parsed=0,
               files_covered=len(rel_files))
-      for flags, partition_files in partitions:
-        # Flags partition the plan; each partition covers its own
-        # share. Symbol coverage is partition-local: a TU parsed under
-        # one partition's flags may preprocess (and thus "cover") a
-        # file owned by another partition, but its symbols were
-        # extracted with the wrong flags (macro definitions left
-        # unexpanded, conditional code mis-selected). Only resolution
-        # coverage crosses partitions — the early-exit below is
-        # therefore per-partition, gated on this partition's files.
-        # Seeded empty: coverage earned under another partition's
-        # flags (including mere include resolution) never satisfies
-        # this partition's obligation to parse its files itself.
-        covered_in_partition = set()
-        for batch in _batches(partition_files, covered_in_partition, chunk=_BATCH_SIZE):
-          if progress is not None:
-            # Heartbeat BEFORE the parse: if this TU wedges, the last
-            # heartbeat names exactly the batch being parsed.
-            progress(tus_parsed, list(batch))
-          # One aggregate wrapper TU for up to _BATCH_SIZE uncovered
-          # files: a single parse pre-processes the shared closure once
-          # for the whole batch (the R3 cost win vs per-file wrapper
-          # TUs, which re-preprocessed the closure 173x on abseil).
-          includer_rel = _BATCH_SEP.join(batch)
-          wrapper_source = "".join(f'#include "{rel}"\n' for rel in batch)
-          # A saved AST (CPCH) records the wrapper TU's ABSOLUTE path;
-          # a reload re-opens that path, so the wrapper must outlive
-          # the parse. Cache runs persist the wrapper next to its AST
-          # under a deterministic content-derived name (same plan ->
-          # same name -> no accumulation, no cross-package collision —
-          # the plan key already separates packages). Standalone runs
-          # keep the ephemeral dir. The write is atomic: a concurrent
-          # reload must never observe a half-written wrapper.
-          wrapper_dir = ast_dir or work_dir
-          wrapper_path = os.path.join(wrapper_dir, _wrapper_name(includer_rel))
-          _write_atomic(wrapper_path, wrapper_source, prefix=".wrapper-")
-          tu = self._parse_wrapper(
-              index, wrapper_path, _wrapper_args(root, flags,
-                                                 include_dirs=include_dirs))
-          tus_parsed += 1
-          fatal = any(d.severity >= cindex.Diagnostic.Error
-                      for d in tu.diagnostics
-                      if d.location.file is None)
-          if fatal and not tu.cursor:
-            continue  # wrapper TU never loaded: try the next batch
-          seen_ids = {}
-          before = len(symbols)
-          # Leading-comment index for this TU (see
-          # ``clang_ng_backend.comment_index``): every package file is
-          # offered, files outside this batch's closure are skipped by
-          # the helper's ``get_file`` probe.
-          comments_by_file = comment_index(tu,
-                                           [(os.path.realpath(os.path.join(root, rel)),
-                                             os.path.getsize(os.path.join(root, rel)))
-                                            for rel in rel_files
-                                            if os.path.exists(os.path.join(root, rel))])
-          walk_symbols(tu.cursor, symbols, seen_ids, root, def_keys, comments_by_file)
-          for symbol in symbols[before:]:
-            covered.add(symbol.relative_path)
-            if symbol.relative_path in partition_files:
-              covered_in_partition.add(symbol.relative_path)
-          # Directive scans need the includer's text — including files
-          # covered by RESOLUTION (not batch membership): their records
-          # still stream directives whose written spelling the verdict
-          # ladder needs. Package files are read once per run.
-          for rel in batch:
-            _read_rel_text(root, rel, texts_by_rel)
-          target_events = _collect_events(tu, includer_rel, root, texts_by_rel)
-          for event in target_events:
-            # Batches share their closure: the same (spelling, includer)
-            # event re-emits in every batch that re-includes the file.
-            # A resolved event beats an unresolved inference for the
-            # same spelling: the scan against real record targets is
-            # strictly better evidence than the empty-targets scan.
-            key = (event.spelling, event.includer,
-                   bool(getattr(event, "diagnosed", False)))
-            if key in seen_events:
-              if not event.resolved_path:
-                continue
-              prior = seen_events[key]
-              if prior.resolved_path:
-                continue
-              seen_events[key] = event
-              events.remove(prior)
-            else:
-              seen_events[key] = event
-            events.append(event)
-            if event.resolved_path:
-              rel = os.path.relpath(event.resolved_path, root).replace(os.sep, "/")
-              if not rel.startswith(".."):
-                covered.add(rel)
-                # Resolution evidence is flag-insensitive (an include
-                # resolves either way), so it may satisfy this
-                # partition's batching too — but only for files this
-                # partition owns, or the count could trip the break.
-                if rel in partition_files:
-                  covered_in_partition.add(rel)
-          if ast_dir:
-            try:
-              _save_ast(tu, os.path.join(ast_dir, f"batch-{tus_parsed}.ast"))
-            except Exception:  # pragma: no cover - cache is best-effort
-              pass
-          if len(covered_in_partition) >= len(partition_files):
-            break
-      if ast_dir:
-        try:
-          _write_events(events_path, events)
-          _write_def_keys(def_keys_path, def_keys)
-        except Exception:  # pragma: no cover - cache is best-effort
-          pass
-      return ParseOutcome(symbols=_fold_definitions(_dedup(symbols), def_keys),
-                          resolve_events=events,
-                          imports_by_file={
-                              rel: sorted(set_) for rel, set_ in imports_by_file.items()
-                          },
-                          parse_time_s=time.monotonic() - started,
-                          backend="clang-session",
-                          tus_parsed=tus_parsed,
-                          files_covered=len(covered))
+      (symbols, events, def_keys, tus_parsed,
+       covered) = self._run_batches(index, root, rel_files, texts_by_rel, partitions,
+                                    ast_dir, work_dir, include_dirs, progress)
+      if cache_dir:
+        _write_def_keys(def_keys_path, def_keys)
+        _write_events(events_path, events)
+      return ParseOutcome(
+          symbols=_fold_definitions(_dedup(symbols), def_keys),
+          resolve_events=events,
+          imports_by_file={
+              rel: sorted(spells) for rel, spells in imports_by_file.items()
+          },
+          parse_time_s=time.monotonic() - started,
+          backend="clang-session",
+          tus_parsed=tus_parsed,
+          files_covered=len(covered))
     finally:
       shutil.rmtree(work_dir, ignore_errors=True)
+
+  def _run_batches(self, index, root, rel_files, texts_by_rel, partitions, ast_dir,
+                   work_dir, include_dirs, progress):
+    """Parse every flag partition's batches; accumulate the outcome.
+
+    Owns the session's accumulator state (symbols, events, coverage,
+    definition keys, TU count) as locals and returns them. The
+    per-batch body is one cohesive block: wrapper-TU construction,
+    parse, symbol walk, coverage credit, event dedupe. Coverage is
+    partition-local (see the loop comment); resolution coverage
+    crosses partitions via ``covered``.
+    """
+    import clang.cindex as cindex
+
+    symbols, events = [], []
+    covered = set()
+    seen_events = {}
+    tus_parsed = 0
+    # (symbol_id, file, span) of walked definition rows — the
+    # definition-preference signal for _fold_definitions.
+    def_keys = set()
+    for flags, partition_files in partitions:
+      # Flags partition the plan; each partition covers its own
+      # share. Symbol coverage is partition-local: a TU parsed under
+      # one partition's flags may preprocess (and thus "cover") a
+      # file owned by another partition, but its symbols were
+      # extracted with the wrong flags (macro definitions left
+      # unexpanded, conditional code mis-selected). Only resolution
+      # coverage crosses partitions — the early-exit below is
+      # therefore per-partition, gated on this partition's files.
+      # Seeded empty: coverage earned under another partition's
+      # flags (including mere include resolution) never satisfies
+      # this partition's obligation to parse its files itself.
+      covered_in_partition = set()
+      for batch in _batches(partition_files, covered_in_partition, chunk=_BATCH_SIZE):
+        if progress is not None:
+          # Heartbeat BEFORE the parse: if this TU wedges, the last
+          # heartbeat names exactly the batch being parsed.
+          progress(tus_parsed, list(batch))
+        # One aggregate wrapper TU for up to _BATCH_SIZE uncovered
+        # files: a single parse pre-processes the shared closure once
+        # for the whole batch (the R3 cost win vs per-file wrapper
+        # TUs, which re-preprocessed the closure 173x on abseil).
+        includer_rel = _BATCH_SEP.join(batch)
+        wrapper_source = "".join(f'#include "{rel}"\n' for rel in batch)
+        # A saved AST (CPCH) records the wrapper TU's ABSOLUTE path;
+        # a reload re-opens that path, so the wrapper must outlive
+        # the parse. Cache runs persist the wrapper next to its AST
+        # under a deterministic content-derived name (same plan ->
+        # same name -> no accumulation, no cross-package collision —
+        # the plan key already separates packages). Standalone runs
+        # keep the ephemeral dir. The write is atomic: a concurrent
+        # reload must never observe a half-written wrapper.
+        wrapper_dir = ast_dir or work_dir
+        wrapper_path = os.path.join(wrapper_dir, _wrapper_name(includer_rel))
+        _write_atomic(wrapper_path, wrapper_source, prefix=".wrapper-")
+        tu = self._parse_wrapper(index, wrapper_path,
+                                 _wrapper_args(root, flags, include_dirs=include_dirs))
+        tus_parsed += 1
+        fatal = any(d.severity >= cindex.Diagnostic.Error
+                    for d in tu.diagnostics
+                    if d.location.file is None)
+        if fatal and not tu.cursor:
+          continue  # wrapper TU never loaded: try the next batch
+        seen_ids = {}
+        before = len(symbols)
+        # Leading-comment index for this TU (see
+        # ``clang_ng_backend.comment_index``): every package file is
+        # offered, files outside this batch's closure are skipped by
+        # the helper's ``get_file`` probe.
+        comments_by_file = comment_index(tu,
+                                         [(os.path.realpath(os.path.join(root, rel)),
+                                           os.path.getsize(os.path.join(root, rel)))
+                                          for rel in rel_files
+                                          if os.path.exists(os.path.join(root, rel))])
+        walk_symbols(tu.cursor, symbols, seen_ids, root, def_keys, comments_by_file)
+        self._credit_coverage(symbols[before:], covered, covered_in_partition,
+                              partition_files)
+        # Directive scans need the includer's text — including files
+        # covered by RESOLUTION (not batch membership): their records
+        # still stream directives whose written spelling the verdict
+        # ladder needs. Package files are read once per run.
+        for rel in batch:
+          _read_rel_text(root, rel, texts_by_rel)
+        target_events = _collect_events(tu, includer_rel, root, texts_by_rel)
+        self._record_events(target_events, events, seen_events, covered,
+                            covered_in_partition, partition_files, root)
+        if ast_dir:
+          try:
+            _save_ast(tu, os.path.join(ast_dir, f"batch-{tus_parsed}.ast"))
+          except Exception:  # pragma: no cover - cache is best-effort
+            pass
+        if len(covered_in_partition) >= len(partition_files):
+          break
+    return symbols, events, def_keys, tus_parsed, covered
+
+  def _credit_coverage(self, new_symbols, covered, covered_in_partition,
+                       partition_files):
+    """Credit walked symbols' files as covered (both scopes).
+
+    Resolution coverage crosses partitions via ``covered``; symbol
+    coverage stays inside ``covered_in_partition`` so a TU parsed
+    under another partition's flags cannot satisfy this partition.
+    """
+    for symbol in new_symbols:
+      covered.add(symbol.relative_path)
+      if symbol.relative_path in partition_files:
+        covered_in_partition.add(symbol.relative_path)
+
+  def _record_events(self, target_events, events, seen_events, covered,
+                     covered_in_partition, partition_files, root):
+    """Dedupe one batch's resolve events and credit resolved files.
+
+    Batches share their closure: the same (spelling, includer) event
+    re-emits in every batch that re-includes the file. A resolved
+    event beats an unresolved inference for the same spelling: the
+    scan against real record targets is strictly better evidence
+    than the empty-targets scan.
+    """
+    for event in target_events:
+      key = (event.spelling, event.includer, bool(getattr(event, "diagnosed", False)))
+      if key in seen_events:
+        if not event.resolved_path:
+          continue
+        prior = seen_events[key]
+        if prior.resolved_path:
+          continue
+        seen_events[key] = event
+        events.remove(prior)
+      else:
+        seen_events[key] = event
+      events.append(event)
+      if event.resolved_path:
+        rel = os.path.relpath(event.resolved_path, root).replace(os.sep, "/")
+        if not rel.startswith(".."):
+          covered.add(rel)
+          # Resolution evidence is flag-insensitive (an include
+          # resolves either way), so it may satisfy this
+          # partition's batching too — but only for files this
+          # partition owns, or the count could trip the break.
+          if rel in partition_files:
+            covered_in_partition.add(rel)
