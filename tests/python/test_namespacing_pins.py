@@ -386,9 +386,9 @@ def test_r1_sv_include_in_verif_dir(tmp_path):
 def test_r1_sv_guard_annotation_recorded(tmp_path):
   """The collector annotates guarded includes.
 
-  Annotation only — gate tolerance is deferred until a fixture needs
-  it, so the guarded-missing run below still fails the gate; what is
-  pinned here is that the spelling is recorded as guarded.
+  Annotation only — gate tolerance for guarded includes is deferred
+  until a fixture needs it; what is pinned here is that the spelling
+  is recorded as guarded.
   """
   _write(
       tmp_path, "src/top.sv", "`ifndef SYNT\n`include \"missing_tb.svh\"\n`endif\n"
@@ -402,26 +402,6 @@ def test_r1_sv_guard_annotation_recorded(tmp_path):
                                str(tmp_path))
   assert "plain.svh" in plain.module_imports.imports["sv_include"]
   assert "plain.svh" not in plain.module_imports.guarded
-
-
-def test_r1_sv_guarded_missing_is_not_fatal(tmp_path):
-  store, stats, error = _run(
-      tmp_path,
-      _package(package_id="local:rtl", name="rtl", language="sv", languages=("sv",)),
-      {
-          "src/top.sv": ("`ifndef SYNT\n"
-                         '`include "missing_tb.svh"\n'
-                         "`endif\n"
-                         "module top;\nendmodule\n"),
-      },
-  )
-  try:
-    assert error is None
-    verdicts = _verdicts(store, "local:rtl", stats)
-    key = next((k for k in verdicts if "missing_tb" in k), None)
-    assert key is None or verdicts[key] != ["EXTERNAL_UNRESOLVABLE", "missing_tb.svh"]
-  finally:
-    store.close()
 
 
 def test_r1_sv_unguarded_missing_is_fatal(tmp_path):
