@@ -60,6 +60,7 @@ def serve(request, conn=None):
 
 
 def _run(request, conn):
+  """Dispatch one ParseRequest to its backend branch (clang/slang)."""
   if not isinstance(request, ParseRequest):
     raise TypeError(f"ParseRequest expected, got {type(request).__name__}")
   if (getattr(request, "backend", None) or "clang") == "slang":
@@ -68,9 +69,11 @@ def _run(request, conn):
 
 
 def _run_clang(request, conn):
+  """libclang branch: parse per translation unit with flag groups."""
   session = ClangSession(backend=_build_backend())
 
   def heartbeat(tus_done, batch_files):
+    """Forward a progress heartbeat to the parent over the pipe."""
     if conn is not None:
       conn.send(("hb", tus_done, list(batch_files)))
 
@@ -91,6 +94,7 @@ def _run_slang(request, conn):
   from ai_librarian.parsing.sv.sv_session import run_slang_session
 
   def heartbeat(done, batch_files):
+    """Forward a progress heartbeat to the parent over the pipe."""
     if conn is not None:
       conn.send(("hb", done, list(batch_files)))
 
@@ -124,6 +128,8 @@ def serve_loop(conn):
 
 
 def _build_backend():
+  """Fresh ClangBackend for the child (lazy import keeps C++ deps out
+  of parent-side imports)."""
   from ai_librarian.parsing.cpp.clang_ng_backend import ClangBackend
   return ClangBackend()
 

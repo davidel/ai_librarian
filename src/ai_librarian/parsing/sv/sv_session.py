@@ -70,10 +70,12 @@ _PROTO_WRAPPERS = {
 
 
 def _kind_suffix(kind):
+  """Last dot-segment of a slang kind string (``SubroutineSymbol``)."""
   return str(kind).rsplit(".", 1)[-1]
 
 
 def _lexical_join(parts):
+  """``::``-join of non-empty scope parts (the identity convention)."""
   return "::".join(p for p in parts if p)
 
 
@@ -135,7 +137,7 @@ def _is_stub_target(sub):
 
 
 def _slice_source(lines_text, start_loc, end_loc):
-  """Source text for a span (offsets are buffer-absolute in slang)."""
+  """Raw source slice for a slang location pair (buffer offsets)."""
   try:
     return lines_text[start_loc.offset:end_loc.offset]
   except Exception:
@@ -420,7 +422,17 @@ class _Emitter:
 
 
 def _collect_elaborated(comp, sm, files_rel, heartbeat, comment_index=None, texts=None):
-  """Elaborated emission walk; returns (symbols, events, imports)."""
+  """Elaborated emission walk; returns (symbols, events, imports).
+
+  Walks the elaborated AST from three root families (packages minus
+  ``std``, definition instance bodies, compilation units) emitting
+  one ExtractedSymbol per source declaration, and records resolved
+  call expressions keyed by ``id()`` for later attachment (see
+  ``_attach_calls``). Subroutine *declarations* are skipped here on
+  purpose: their bodies are visited for calls only, and the
+  emission/ownership of subroutines is handled by the dedicated
+  branch below.
+  """
   from pyslang.ast import VisitAction
 
   emitter = _Emitter()
@@ -438,6 +450,9 @@ def _collect_elaborated(comp, sm, files_rel, heartbeat, comment_index=None, text
       pass
 
   def handle_call(expr):
+    # Record a resolved call for attachment. Stubs (unresolved
+    # targets) and non-source expressions are dropped here: they get
+    # their spelling edges from the CST supplement passes instead.
     sub = getattr(expr, "subroutine", None)
     if _is_stub_target(sub):
       return
@@ -451,6 +466,10 @@ def _collect_elaborated(comp, sm, files_rel, heartbeat, comment_index=None, text
     calls_by_target.setdefault(id(expr), (declared, sub))
 
   def emit_symbol(sym, kind, parent_id, has_body=True):
+    # One symbol per source declaration: the syntax range anchors
+    # identity (file + start line) and drives ast_hash/comments. A
+    # symbol without syntax (elaboration-only artifact) is skipped —
+    # it has no source anchor to key on.
     syn = getattr(sym, "syntax", None)
     if syn is None:
       return
@@ -486,6 +505,8 @@ def _collect_elaborated(comp, sm, files_rel, heartbeat, comment_index=None, text
   def cb(sym):
     k = _kind_suffix(getattr(sym, "kind", ""))
     if k == "Instance":
+      # Skip descent: nested instances' bodies belong to their
+      # definitions, which are walked as their own top-level bodies.
       return VisitAction.Skip
     if type(sym).__name__ == "CallExpression":
       handle_call(sym)
@@ -538,7 +559,6 @@ def _collect_elaborated(comp, sm, files_rel, heartbeat, comment_index=None, text
     parts = _scope_parts(sym)
     parent_class = None
     if parts and _is_class_scope(sym):
-      parent_class = parts[-1] if len(parts) > 1 else None
       # lexicalPath is the full path incl. name; class is second-last.
       parent_class = parts[-2] if len(parts) >= 2 else None
     kind = "method" if parent_class else "function"
@@ -695,6 +715,13 @@ def _inside_typedef(node, sm, typedef_spans):
 
 
 def _emit_cst(node, kind, scope, in_class, emitter, sm, texts, comment_index=None):
+  """Emit one CST declaration as an ExtractedSymbol via the emitter.
+
+  Scoping rules: an out-of-class definition spelled ``C::ef`` keeps
+  the scoped name and points ``parent_id`` at the class; an in-class
+  subroutine becomes a ``method`` owned by the last scope segment.
+  Prototypes report ``has_body=False``.
+  """
   try:
     rng = node.sourceRange
     rel = sm.getFileName(rng.start)
@@ -821,6 +848,23 @@ def _collect_instance_edge(inst, sm, symbols, collected):
   collected.setdefault(key, []).append(edge)
 
 
+def _nearest_owner(symbols, rel, line):
+  """Nearest enclosing emitted symbol owning a location, or None.
+
+  Shared ownership rule (elaborated call pass, CST call/instance
+  passes): among the symbols whose file matches and whose span
+  contains the line, the smallest span wins (an inner function beats
+  its enclosing module); a tie reduces to the first candidate.
+  """
+  cands = [
+      s for s in symbols
+      if s.relative_path == rel and s.start_line <= line <= s.end_line
+  ]
+  if not cands:
+    return None
+  return min(cands, key=lambda s: (s.end_line - s.start_line))
+
+
 def _collect_cst_instance_edges(trees, sm, symbols, collected):
   """CST spelling edges for instantiations elaboration cannot see.
 
@@ -838,13 +882,7 @@ def _collect_cst_instance_edges(trees, sm, symbols, collected):
                  for e in edges}
 
   def owner_for(rel, line):
-    cands = [
-        s for s in symbols
-        if s.relative_path == rel and s.start_line <= line <= s.end_line
-    ]
-    if not cands:
-      return None
-    return min(cands, key=lambda s: (s.end_line - s.start_line))
+    return _nearest_owner(symbols, rel, line)
 
   def cb(node):
     if type(node).__name__ != "HierarchyInstantiationSyntax":
@@ -870,6 +908,9 @@ def _collect_cst_instance_edges(trees, sm, symbols, collected):
       return None
     key_owner = (owner.qualified_name, owner.relative_path, owner.start_line)
     for item in getattr(node, "instances", None) or ():
+      # The list also carries ``HierarchyInstantiationSyntax`` itself
+      # (slang nests the instantiation as the first element); only the
+      # per-instance children carry a name + connection list.
       if type(item).__name__ != "HierarchicalInstanceSyntax":
         continue
       decl = getattr(item, "decl", None)
@@ -938,13 +979,7 @@ def _collect_cst_call_edges(trees, sm, symbols, collected):
   """
 
   def owner_for(rel, line):
-    cands = [
-        s for s in symbols
-        if s.relative_path == rel and s.start_line <= line <= s.end_line
-    ]
-    if not cands:
-      return None
-    return min(cands, key=lambda s: (s.end_line - s.start_line))
+    return _nearest_owner(symbols, rel, line)
 
   # Dedupe keys carry the owner identity, so one `seen` set serves
   # every tree (the instance pass can't do this: its edges are
@@ -1063,14 +1098,11 @@ def _attach_calls(emitter, comp, sm, trees=()):
   symbols = list(emitter.symbols())
 
   def owner_for(rel, line):
-    cands = [
-        s for s in symbols
-        if s.relative_path == rel and s.start_line <= line <= s.end_line
-    ]
-    if not cands:
-      return None
-    return min(cands, key=lambda s: (s.end_line - s.start_line))
+    return _nearest_owner(symbols, rel, line)
 
+  # Edges accumulate per owner identity first and are applied once at
+  # the end: ExtractedSymbol records are immutable, so attachment is a
+  # rebuild of the emitter's ordered symbols with augmented ``calls``.
   collected = {}
 
   def cb(sym):
@@ -1130,6 +1162,9 @@ def _attach_calls(emitter, comp, sm, trees=()):
     try:
       root.visit(cb)
     except Exception:
+      # Tolerates a native crash mid-visit (pyslang raises from C++ on
+      # some malformed bodies): whatever was visited stays collected,
+      # the remainder is covered by the CST supplement passes (Q3).
       pass
 
   if trees:
@@ -1238,11 +1273,16 @@ def run_slang_session(package_root, files, defines=(), include_dirs=(), heartbea
       try:
         sm.addUserDirectories(full)
       except Exception:
+        # Tolerates a bad/duplicate include dir: slang raises on
+        # non-existent or already-registered paths; a missing incdir
+        # only degrades `include resolution (reported per spelling).
         pass
   # Root itself is always an include dir (``include "x.svh"`` at top).
   try:
     sm.addUserDirectories(package_root)
   except Exception:
+    # Duplicate registration only (root was already added as an
+    # incdir); safe to ignore.
     pass
 
   popts = PreprocessorOptions()
@@ -1269,6 +1309,9 @@ def run_slang_session(package_root, files, defines=(), include_dirs=(), heartbea
     try:
       trees.append(SyntaxTree.fromBuffer(buf, sm, bag))
     except Exception:
+      # Tolerates a tree the parser cannot build (hard lexer crash on
+      # pathological input); the file stays uncovered and is reported
+      # via files_covered, never a session failure (Q3 policy).
       continue
     if heartbeat is not None:
       heartbeat(index + 1, [rel])
@@ -1287,6 +1330,9 @@ def run_slang_session(package_root, files, defines=(), include_dirs=(), heartbea
     if not emitter.symbols():
       raise RuntimeError("elaboration yielded no symbols")
   except Exception:
+    # In-process elaboration crash: fall back to the syntax-only CST
+    # walk over the same trees (Q3). A hard child death is not caught
+    # here — it propagates as a failure payload upstream.
     emitter = _collect_syntax(trees, texts, sm, comment_index)
     used_fallback = True
 

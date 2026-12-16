@@ -217,6 +217,8 @@ class SvAdapter(LanguageAdapter):
     seen = set()
 
     def _add(candidate):
+      """Normalize to POSIX and append once, rejecting escapes and
+      absolute paths (include dirs must stay inside the package)."""
       posix = candidate.replace(os.sep, "/")
       if (posix.startswith("../") or posix == ".." or posix.startswith("/") or
           posix in seen):
@@ -268,6 +270,8 @@ class SvAdapter(LanguageAdapter):
     declared = set()
 
     def _add(rel):
+      """Append keeping first occurrence order (filelist include dirs
+      are order-sensitive, so duplicates are dropped, not re-sorted)."""
       if rel not in declared:
         declared.add(rel)
         ordered.append(rel)
@@ -445,6 +449,8 @@ class SvAdapter(LanguageAdapter):
     return self._tree_files_cache
 
   def _read(self, rel):
+    """Read a package file by POSIX-relative path (replacement chars
+    for undecodable bytes, matching the slang session's reader)."""
     with open(os.path.join(self.package_root, *rel.split("/")),
               encoding="utf-8",
               errors="replace") as handle:
