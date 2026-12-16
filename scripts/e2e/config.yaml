@@ -1,4 +1,4 @@
-# E2E2 run config — direct two-lane OpenRouter experiment (no shim).
+# E2E run config — direct two-lane OpenRouter experiment (no shim).
 # Copy to config.yaml (same folder) and adjust paths/upstreams before use.
 #
 # Topology (see README.md):
@@ -46,7 +46,7 @@ llm:
     # Explicit embedding lane (F1): a different model than chat, same
     # superproxy route. dimension must match the store — changing the
     # embed model changes the width and requires deleting
-    # .chatty/scratch/e2e2/build/index.db and reindexing.
+    # .chatty/scratch/e2e/build/index.db and reindexing.
     embedding:
       model: qwen/qwen3-embedding-4b
       base_url: "http://172.17.0.1:9400/openrouter"
@@ -65,19 +65,19 @@ llm:
       # api_version: "2024-02-01"
 
 # Build artifacts live under the session scratch dir, never in-tree.
-index_store_uri: "sqlite:.chatty/scratch/e2e2/build/index.db"
+index_store_uri: "sqlite:.chatty/scratch/e2e/build/index.db"
 
 source_lookup_paths:
-  - "scripts/e2e2"
-  - ".chatty/scratch/e2e3/repos"
+  - "scripts/e2e"
+  - ".chatty/scratch/e2e/repos"
 
 environment:
   # Provider folder for externally provisioned dependencies:
   # src/ (git clones), cmake/ (built prefixes), wheels/ and
-  # .env-manifest.json. Under .chatty/scratch/e2e2/build/env/ =>
+  # .env-manifest.json. Under .chatty/scratch/e2e/build/env/ =>
   # ignored via the root .gitignore (.chatty/). See
   # "Environment-folder live validation" in README.md.
-  root: ".chatty/scratch/e2e2/build/env"
+  root: ".chatty/scratch/e2e/build/env"
   # never|manual|auto. "auto" is the sole gate for discovery
   # installs (stage-1/2 probes) and the websearch+LLM finder.
   install_policy: "auto"

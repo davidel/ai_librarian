@@ -8,7 +8,7 @@
 # root, and `-DDEMO_GREET=1` comes from the BUILD.bazel copts — the
 # define-gated `greet()` symbol is only visible with real flags.
 # Tracked fixture (no fetch step): the runner scores it from
-# scripts/e2e3/fixtures/demo-bazel whenever the cache has no copy,
+# scripts/e2e/fixtures/demo-bazel whenever the cache has no copy,
 # after verifying the dir's content hash against the `sha` pin below
 # (BUILD.bazel, MODULE.bazel, main/{greet.h,greet.cc,app.cc} and the
 # committed compile_commands.json).

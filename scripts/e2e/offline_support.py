@@ -1,10 +1,12 @@
-"""Shared offline plumbing for the e2e3 parse+graph harness.
+"""Offline support for the unified e2e runner.
 
 Stub transport (public FakeLLM seam) + exporter that snapshots the
-index store for ground-truth comparison. NOTE: the snapshot reads
-the SQLite backend directly (kv_symbol blobs, symbol_dependencies)
-rather than the public IndexStore API — a known, deliberate rig-only
-shortcut; product code must go through IndexStore.
+index store for ground-truth comparison. NOTE: the snapshot reads the
+SQLite backend directly (kv_symbol blobs, symbol_dependencies) rather
+than the public IndexStore API — a known, deliberate rig-only shortcut;
+product code must go through IndexStore.
+
+Offline plumbing for the unified runner (stub gateway + store snapshot).
 """
 
 import hashlib

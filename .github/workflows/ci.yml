@@ -17,7 +17,7 @@ jobs:
       # the pytest step below can import anything the suite needs.
       # The bazel compile-commands converter (.deb, sha256-verified) and
       # a bazel binary exercise the Bazel flag-source path in CI: the
-      # unit tests soft-fail without them, and the e2e3-style checks can
+      # unit tests soft-fail without them, and the e2e-style checks can
       # run the real converter against a tiny workspace.
       # System-natured indexing tools (gcc, clang, make, cmake, meson,
       # ninja) follow the OS-package path — the pip `index` extra

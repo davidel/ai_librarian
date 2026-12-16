@@ -4,7 +4,7 @@ Public-contract tests only: fingerprinting, the flag filter, DB
 loading (both `arguments` and legacy `command`), grouping with the
 representative set, generation against a fake runner (no real cmake in
 unit tests), and the precedence resolver. The end-to-end real-cmake
-path is covered by the e2e3 fixture suite.
+path is covered by the e2e fixture suite.
 """
 
 import json

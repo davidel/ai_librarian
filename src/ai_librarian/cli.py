@@ -517,8 +517,8 @@ def _run_auto_index(args,
   pool_size = int(config.indexer["parse_pool_size"])
   # The pool is ALWAYS on: even at size 1 it amortizes the spawned
   # child's interpreter + libclang boot across packages AND across
-  # per-file rescues, which is what keeps warm runs at the blessed
-  # e2e3 timings (a one-shot spawn per rescue re-pays ~1s of boot every
+  # per-file rescues, which is what keeps warm runs fast (a one-shot
+  # spawn per rescue re-pays ~1s of boot every
   # time — measured as a 3.2x warm regression on fmt before this).
   pool = ParseWorkerPool(size=pool_size,
                          idle_timeout_s=config.indexer["parse_idle_timeout_s"])

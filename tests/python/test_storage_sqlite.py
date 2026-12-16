@@ -78,10 +78,10 @@ def test_capabilities(store):
 
 def test_parse_index_store_uri():
   cases = [
-      ("sqlite:.chatty/scratch/e2e2/build/index.db",
-       ("sqlite", ".chatty/scratch/e2e2/build/index.db")),
-      ("sqlite://.chatty/scratch/e2e2/build/index.db",
-       ("sqlite", ".chatty/scratch/e2e2/build/index.db")),
+      ("sqlite:.chatty/scratch/e2e/build/index.db",
+       ("sqlite", ".chatty/scratch/e2e/build/index.db")),
+      ("sqlite://.chatty/scratch/e2e/build/index.db",
+       ("sqlite", ".chatty/scratch/e2e/build/index.db")),
       ("sqlite:///tmp/abs/index.db", ("sqlite", "/tmp/abs/index.db")),
       ("sqlite:/tmp/abs/index.db", ("sqlite", "/tmp/abs/index.db")),
       ("sqlite://~/.ai_librarian/index.db", ("sqlite", "~/.ai_librarian/index.db")),
@@ -119,7 +119,7 @@ def test_sqlite_store_strips_scheme_on_direct_construction(tmp_path, monkeypatch
   the same file `open_index_store` would: scheme and `//` stripped,
   never a `sqlite:...` directory on disk."""
   monkeypatch.chdir(tmp_path)
-  relative = ".chatty/scratch/e2e2/build/index.db"
+  relative = ".chatty/scratch/e2e/build/index.db"
   for uri in ("sqlite:" + relative, "sqlite://" + relative):
     store = SQLiteIndexStore(uri)
     assert store.path == relative

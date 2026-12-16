@@ -3,7 +3,7 @@
 The F1 commit dropped OpenAITransport.chat/embed while leaving the
 abstract base raising NotImplementedError; the offline FakeLLM double
 kept every gateway test green, and the gap only surfaced in the live
-e2e2 rig (every chat call exploded). These tests run
+e2e rig (every chat call exploded). These tests run
 OpenAITransport against a stubbed SDK client (the same client seam
 production code uses), so the wire call shapes are locked in.
 """

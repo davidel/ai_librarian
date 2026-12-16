@@ -89,7 +89,7 @@ def _adapter_symbol(qualified_name, kind="function", parent=None, calls=()):
 def test_graph_stage_resolves_self_calls_after_package_rebind():
   # Regression: member resolution synthesized empty-package ids
   # (|mod.A.helper), which never matched the rebound graph, so every
-  # self-call edge was dropped (e2e3 sqlalchemy/httpx edge loss).
+  # self-call edge was dropped (e2e sqlalchemy/httpx edge loss).
   graph = GraphStage(_package()).run({
       "mod.py":
           ParseResult(

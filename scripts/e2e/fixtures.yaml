@@ -1,0 +1,222 @@
+# Unified e2e fixture registry — the single source of truth.
+#
+# fetch: pinned upstream repos (shallow-cloned into
+#   .chatty/scratch/e2e/repos/<name> by `run.py fetch`).
+# providers: workspaces for dependency packages (indexed before their
+#   consumers in offline mode, per the deps-first invariant). `prune`
+#   lists basenames removed only from the materialized BUILD copy; the
+#   fixture cache stays pristine.
+# fixtures: which golden query set belongs to which fixture (online
+#   scoring), plus the legacy --lang selectors.
+# queries: the golden (query, expected qualified name) sets.
+
+fetch:
+  attrs:
+    url: https://github.com/python-attrs/attrs
+    sha: cfc9a33b8f8624b8d02075b18a1984fa2f367377
+    workspace: src
+  greenlet:
+    url: https://github.com/python-greenlet/greenlet
+    sha: feaadade2bc71dbfc2bf9e638fa44c053cd2bd21
+    workspace: src/greenlet
+  sqlalchemy:
+    url: https://github.com/sqlalchemy/sqlalchemy
+    sha: 6cd45888c0f7299125a137d9108c6eff4096561e
+    workspace: lib/sqlalchemy
+  requests:
+    url: https://github.com/psf/requests
+    sha: 021dc729f0b71a3030cefdbec7fb57a0e80a6cfd
+    workspace: .
+  fmt:
+    url: https://github.com/fmtlib/fmt
+    sha: 50ba042c25e6ba793bf3f4b1d64b644a2f97c87b
+    workspace: include/fmt
+  nlohmann-json:
+    url: https://github.com/nlohmann/json
+    sha: 9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03
+    workspace: include
+  dcpl:
+    url: https://github.com/davidel/dcpl.git
+    sha: 3f10a43e5a98fa77a28ed2febb8e50a6b5f65d62
+    workspace: .
+  fast_tree:
+    url: https://github.com/davidel/fast_tree.git
+    sha: 94c1a2c8073862e45bb11df3501ade21ce20e998
+    workspace: .
+  pybind11:
+    url: https://github.com/pybind/pybind11
+    sha: a2e59f0e7065404b44dfe92a28aca47ba1378dc4
+    workspace: include/pybind11
+  abseil-cpp:
+    url: https://github.com/abseil/abseil-cpp
+    sha: 255c84dadd029fd8ad25c5efb5933e47beaa00c7
+    workspace: .
+  ama-riscv:
+    url: https://github.com/AleksandarLilic/ama-riscv.git
+    sha: acbb8a4d925419f229bec667dc1abd16df314784
+    workspace: .
+  benchmark:
+    url: https://github.com/google/benchmark
+    sha: a73f9b0ee6a15c0b1e5caea9a99f31a877ce7f60
+    workspace: .
+  httpcore:
+    url: https://github.com/encode/httpcore
+    sha: 1851ac30900a38a9cef4e56975f40267352c6012
+    workspace: .
+  anyio:
+    url: https://github.com/agronholm/anyio
+    sha: afbe93ca9d0c447adf26e9c1715ac20870622bf2
+    workspace: .
+  h11:
+    url: https://github.com/python-hyper/h11
+    sha: 1c5b07581f058886c8bdd87adababd7d959dc7ca
+    workspace: .
+  httpx:
+    url: https://github.com/encode/httpx
+    sha: 26d48e0634e6ee9cdc0533996db289ce4b430177
+    workspace: httpx
+    # Online mode indexes httpx at the repo ROOT so qualified names
+    # carry the importable `httpx.` prefix (see QUERIES.httpx notes).
+    online_workspace: .
+  pydantic:
+    url: https://github.com/pydantic/pydantic
+    sha: 63bb6f491de4de90d1caee8a6bc58294c7f6fbef
+    workspace: pydantic
+  urllib3:
+    url: https://github.com/urllib3/urllib3
+    sha: 2458bfcd3dacdf6c196e98d077fc6bb02a5fc1df
+    workspace: src/urllib3
+  certifi:
+    url: https://github.com/certifi/python-certifi
+    sha: 325c2fde4f8eec10d682b09f3b0414dc05e69a81
+    workspace: .
+  idna:
+    url: https://github.com/kjd/idna
+    sha: 729225d8b0c58bc66bb38d1d0faf281a757ece59
+    workspace: .
+  pyyaml:
+    url: https://github.com/yaml/pyyaml
+    sha: 41309b0bcb4559edb1d691d47199035ef539d785
+    workspace: lib
+  spdlog:
+    url: https://github.com/gabime/spdlog
+    sha: 6fa36017cfd5731d617e1a934f0e5ea9c4445b13
+    workspace: include/spdlog
+  simdjson:
+    url: https://github.com/simdjson/simdjson
+    sha: 3240d55bcc9070456b2eab65b9ae9bace3783d75
+    workspace: .
+  ibex:
+    url: https://github.com/lowRISC/ibex
+    sha: 71e3fedfa3b7d244e871606832eeddeb0f243551
+    workspace: .
+  verilog-ethernet:
+    url: https://github.com/alexforencich/verilog-ethernet
+    sha: 77320a9471d19c7dd383914bc049e02d9f4f1ffb
+    workspace: rtl
+
+providers:
+  greenlet:
+    workspace: .
+    language: python
+    prune: [benchmarks, docs, tests]
+  urllib3:
+    # Curated requests-consumer surface: contrib/ + http2/ are optional
+    # extras whose imports have no offline source.
+    workspace: src/urllib3
+    language: python
+    prune: [contrib, http2]
+  certifi:
+    workspace: .
+    language: python
+  idna:
+    workspace: .
+    language: python
+  httpcore:
+    # Pruned by basename: the h2/socksio/trio extras are import-guarded.
+    workspace: httpcore
+    language: python
+    prune: [http2.py, socks_proxy.py, trio.py]
+  anyio:
+    workspace: src/anyio
+    language: python
+    prune: [_trio.py, pytest_plugin.py]
+  h11:
+    workspace: h11
+    language: python
+
+# Legacy --lang selectors kept for score_queries parity.
+fixtures:
+  demo_repo: [python, demo_repo]
+  demo_repo_cpp: [cpp, demo_repo_cpp]
+  tiny-gpu: [sv, tiny-gpu]
+  httpx: [python, httpx]
+  attrs: [python, attrs]
+  fmt: [cpp, fmt]
+  json: [cpp, json]
+
+queries:
+
+  demo_repo: [
+    ["cache with expiration", "pkglab.tlrcache.get"],
+    ["http user agent constant", "pkglab.constants.USER_AGENT"],
+  ]
+
+  demo_repo_cpp: [
+    ["cut a string to width with a trailing ellipsis", "netlab::truncate"],
+    ["render a truncation policy as a short human label", "netlab::to_label"],
+    ["normalize a measured byte transfer to a per-second rate",
+     "netlab::ByteRate::per_second"],
+    ["ceiling on concurrent fetch workers", "netlab::kMaxConcurrency"],
+  ]
+
+  tiny-gpu: [
+    ["instruction fetch from program memory", "fetcher"],
+    ["instruction decoder selecting operation controls", "decoder"],
+    ["load store unit data memory access", "lsu"],
+    ["debug control register interface", "dcr"],
+  ]
+
+  httpx: [
+    ["synchronous HTTP client class holding transports configuration headers authentication base_url", "httpx._client.Client"],
+    ["build and send an HTTP request with method url headers",
+     "httpx._client.Client.request"],
+    ["HTTP request object carrying method url and headers",
+     "httpx._models.Request"],
+    ["case-insensitive multi-value HTTP headers container",
+     "httpx._models.Headers"],
+    ["parse and normalize a URL with host port and query", "httpx._urls.URL"],
+    ["timeout configuration for connect read write pool",
+     "httpx._config.Timeout"],
+    ["connection pool limits max connections keep-alive",
+     "httpx._config.Limits"],
+    ["top-level httpx get helper for a quick HTTP GET request",
+     "httpx._api.get"],
+  ]
+
+  attrs: [
+    ["class decorator that generates init repr and equality from fields",
+     "attr._make.attrs"],
+    ["declare a single attribute field with a default value",
+     "attr._make.attrib"],
+  ]
+
+  fmt: [
+    ["format a string with positional arguments", "fmt::format"],
+    ["format duration and time point values", "fmt::detail::duration_formatter"],
+    ["print formatted text with color and emphasis styles", "fmt::styled"],
+    ["printf-style formatting with C varargs", "fmt::printf"],
+    ["context carrying formatter output and locale during formatting",
+     "fmt::format_context"],
+  ]
+
+  json: [
+    ["test whether a JSON value is a number integer float",
+     "nlohmann::basic_json::is_number"],
+    ["test whether a JSON value is an array or object structure",
+     "nlohmann::basic_json::is_array"],
+    ["parse JSON text into a value", "nlohmann::basic_json::parse"],
+    ["serialize a JSON value to a string", "nlohmann::basic_json::dump"],
+    ["check whether a JSON object contains a key",
+     "nlohmann::basic_json::contains"],
+  ]

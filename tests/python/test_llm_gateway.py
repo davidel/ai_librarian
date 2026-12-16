@@ -226,7 +226,7 @@ def _profile_max_tokens(profile_name, max_tokens, **extra):
 
 
 def test_chat_json_empty_reply_escalates_max_tokens():
-  # The e2e2 failure mode: a reasoning model burns the whole cap on
+  # The e2e failure mode: a reasoning model burns the whole cap on
   # chain-of-thought, so content comes back EMPTY (finish_reason=
   # length). Corrective feedback cannot fix an empty reply — the
   # gateway must raise the cap instead of re-asking at the same one.

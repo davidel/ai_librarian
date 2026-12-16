@@ -9,8 +9,8 @@ workspace: include/fmt
 #    both backends; it is the only allowed zero-symbol file.
 #  - Every other header is rescued by the libclang fallback, so symbols
 #    carry their true `::fmt::` qualified names (the structural parser
-#    alone loses the macro-opened namespace context — see
-#    scripts/e2e3/check_cpp_fixes.py for the blocked-backend baseline).
+#    alone loses the macro-opened namespace context; the libclang
+#    fallback is mandatory for the true `::fmt::` names).
 # parse_error_threshold=1 covers exactly the file above.
 parse_error_threshold: 1
 allowed_zero_symbols:
@@ -74,7 +74,7 @@ anchor_edges:
 # Edges: the clang path emits every call site as plain evidence and the
 # resolver binds the unambiguous ones (122 unique pairs on the blessed
 # corpus; structural-only runs are stricter — 400+ on the old
-# baseline). See scripts/e2e3/check_cpp_fixes.py for both scenarios.
+# baseline).
 store:
   symbols_min: 2000
   edges_min: 100

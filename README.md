@@ -187,7 +187,7 @@ prototypes, DPI imports, and module instantiations.
 
 ## What search and fetch return
 
-A worked example against `scripts/e2e2/demo_repo` (the `pkglab`
+A worked example against `scripts/e2e/demo_repo` (the `pkglab`
 fixture), captured from a real index. The same shapes come back
 from the CLI (`search`/`fetch-source` with `--output`, format
 detected from the file extension) and from the MCP tools

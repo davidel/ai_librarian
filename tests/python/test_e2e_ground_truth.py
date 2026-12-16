@@ -1,6 +1,6 @@
-"""Schema + referential-integrity tests for the e2e3 ground truth.
+"""Schema + referential-integrity tests for the e2e ground truth.
 
-Protects fixture curation: every YAML under scripts/e2e3/ground_truth/
+Protects fixture curation: every YAML under scripts/e2e/ground_truth/
 must carry the required keys with sane types, and every cross-
 reference (headline ids, anchor edges, verdicts, zero-symbol paths)
 must be internally consistent. Fixtures are validated against the
@@ -16,10 +16,10 @@ import pytest
 import yaml
 
 GT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
-                      "scripts", "e2e3", "ground_truth")
+                      "scripts", "e2e", "ground_truth")
 
 EXPORTS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
-                       ".chatty", "scratch", "e2e3", "exports")
+                       ".chatty", "scratch", "e2e", "exports")
 
 # Every verdict value must be one of the gate's classes (kept as
 # strings here to avoid coupling the schema test to pipeline enums).
