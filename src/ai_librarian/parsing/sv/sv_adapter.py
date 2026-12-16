@@ -5,7 +5,8 @@ isolated slang (pyslang) session in a spawned child (see
 ``parsing/sv/sv_session.py``), which elaborates the whole package
 once and attributes every symbol to its definition file. There is
 no per-file structural extraction path (the tree-sitter collector
-was removed in the §10 migration); ``extract_file`` fails loudly if
+was removed when the slang session took over); ``extract_file`` fails
+loudly if
 a generic path ever calls it. pyslang is lazy-imported inside the
 parse child only — the parent process probes ``SESSION_MODULE``
 availability without importing it.

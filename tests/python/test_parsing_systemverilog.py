@@ -1,6 +1,6 @@
 """Tests for the SystemVerilog adapter (public interfaces).
 
-Two surfaces, per the §10 migration:
+Two surfaces, per the slang-session migration:
 
 * Adapter hooks that never touched extraction (import roots,
   builtins, file-relative resolution, lane keys, interpretation) —
