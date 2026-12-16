@@ -519,8 +519,8 @@ def _collect_elaborated(comp, sm, files_rel, heartbeat, comment_index=None, text
     if syn_name == "ProgramDeclarationSyntax":
       return "class"
     # Slang shares one ModuleDeclarationSyntax for module / interface
-    # / program; the header's kind discriminates (§10 retarget fix —
-    # interfaces/programs emitted as "module" before this).
+    # / program; the header's kind discriminates (retarget fix —
+    # interfaces/programs were emitted as "module" before this).
     header = getattr(syn, "header", None) if syn is not None else None
     header_kind = str(getattr(header, "kind", "") if header is not None else "")
     if "Interface" in header_kind:
@@ -829,9 +829,9 @@ def _collect_cst_instance_edges(trees, sm, symbols, collected):
   ``IgnoreUnknownModules``; their ``HierarchyInstantiationSyntax``
   still carries the type spelling and instance names. Emits one
   spelling edge per instance name (deduplicated against elaborated
-  edges), owned by the nearest enclosing emitted symbol. Per
-  §10.6 Step 2, a scoped spelling resolves through the graph when
-  the target exists (``p::pleaf``), otherwise it dangles harmlessly.
+  edges), owned by the nearest enclosing emitted symbol. A scoped
+  spelling resolves through the graph when the target exists
+  (``p::pleaf``), otherwise it dangles harmlessly.
   """
   by_key_seen = {(e.receiver, e.callee_name, e.call_kind)
                  for edges in collected.values()
@@ -895,6 +895,140 @@ def _collect_cst_instance_edges(trees, sm, symbols, collected):
   for tree in trees:
     try:
       tree.root.visit(cb)
+    except Exception:
+      pass
+
+
+def _cst_call_spelling(left, sm):
+  """Callee spelling from an invocation's ``left`` expression, or "".
+
+  Handles the shapes a source-level call site can carry:
+  ``f()`` (identifier), ``p::f()`` (scoped), ``C::f()`` (scoped),
+  ``a.b()`` (dotted attribute; slang models ``.`` with the same
+  ScopedNameSyntax separator token), ``$display()`` (system task,
+  rejected — never a registered symbol).
+  """
+  if left is None:
+    return ""
+  tn = type(left).__name__
+  if tn == "SystemNameSyntax":
+    return ""
+  if tn == "ScopedNameSyntax":
+    l_txt = _name_text(getattr(left, "left", None), sm)
+    r_txt = _name_text(getattr(left, "right", None), sm)
+    sep = str(getattr(left, "separator", "") or "")
+    joiner = "::" if "::" in sep else "."
+    return f"{l_txt}{joiner}{r_txt}" if r_txt else l_txt
+  return _name_text(left, sm)
+
+
+def _collect_cst_call_edges(trees, sm, symbols, collected):
+  """CST spelling edges for calls elaboration cannot attach.
+
+  When a module is instantiated elsewhere in the session, slang
+  elaborates its subroutine bodies inside the instance hierarchy;
+  they become unreachable from the elaborated walk's roots and the
+  module's intra-module function calls lose their edges. The CST
+  CST still carries every ``InvocationExpressionSyntax`` site: emit a
+  spelling edge (``resolved_target=""``) owned by the nearest
+  enclosing emitted symbol; the graph resolves it through the same
+  plain-branch name lookup as any other bare call. When elaboration
+  already bound the same callee leaf from the same owner (a resolved
+  plain edge), the spelling twin is redundant and suppressed.
+  """
+
+  def owner_for(rel, line):
+    cands = [
+        s for s in symbols
+        if s.relative_path == rel and s.start_line <= line <= s.end_line
+    ]
+    if not cands:
+      return None
+    return min(cands, key=lambda s: (s.end_line - s.start_line))
+
+  # Dedupe keys carry the owner identity, so one `seen` set serves
+  # every tree (the instance pass can't do this: its edges are
+  # per-definition unique, hence its global (receiver, callee) keys).
+  seen = set()
+  # Callee leaves elaboration already RESOLVED per owner (any kind):
+  # resolved evidence for a leaf means the spelling twin adds nothing,
+  # while leaves inside unreachable bodies have no resolved edge and
+  # keep their spelling. Elaboration scope-qualifies receivers
+  # (``b``) versus the source spelling (``""``), so identity matching
+  # on the receiver cannot work — the leaf is the stable key.
+  covered = {}
+
+  def _note_resolved(key, edges):
+    covered.setdefault(key, set()).update(
+        e.resolved_target.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
+        for e in edges
+        if e.resolved_target)
+
+  for sym in symbols:
+    key = (sym.qualified_name, sym.relative_path, sym.start_line)
+    _note_resolved(key, getattr(sym, "calls", ()))
+  # Records are immutable pre-rebuild; the walk's fresh edges live in
+  # `collected` until the caller rebuilds them onto the symbols.
+  for key, edges in collected.items():
+    _note_resolved(key, edges)
+  for tree in trees:
+    try:
+      root = tree.root
+    except Exception:
+      continue
+
+    def cb(node):
+      if type(node).__name__ != "InvocationExpressionSyntax":
+        return None
+      try:
+        rng = node.sourceRange
+        rel = sm.getFileName(rng.start)
+        line = sm.getLineNumber(rng.start)
+      except Exception:
+        return None
+      left = getattr(node, "left", None)
+      spelling = _cst_call_spelling(left, sm)
+      if not spelling:
+        return None
+      # Scoped spellings split at the CST node: the left operand is
+      # the receiver verbatim (``pkg`` / ``a.b``), the right the leaf
+      # callee — no separator string surgery to get wrong.
+      if type(left).__name__ == "ScopedNameSyntax":
+        receiver = _name_text(getattr(left, "left", None), sm)
+        callee = _name_text(getattr(left, "right", None), sm) or spelling
+      else:
+        receiver = ""
+        callee = spelling
+      owner = owner_for(rel, line)
+      if owner is None:
+        return None
+      key = (owner.qualified_name, owner.relative_path, owner.start_line)
+      if callee in covered.get(key, ()):
+        # Elaboration already resolved this callee leaf from this
+        # owner; the spelling twin would add nothing.
+        return None
+      # Dedupe per owner (two modules in one file may legitimately
+      # call the same name) and against elaboration-attached shapes.
+      dedupe = (key, receiver, callee, spelling)
+      if dedupe in seen:
+        return None
+      if any((e.receiver, e.callee_name, e.call_kind) == (receiver, callee, "plain")
+             for e in collected.get(key, ())):
+        # Elaboration already attached this exact edge shape.
+        return None
+      seen.add(dedupe)
+      collected.setdefault(key, []).append(
+          CallEdge(
+              receiver=receiver,
+              callee_name=callee,
+              call_kind="plain",
+              resolved_target="",
+              declared_path=spelling,
+          ))
+      return None
+
+    try:
+      root.visit(cb)
     except Exception:
       pass
 
@@ -1000,6 +1134,7 @@ def _attach_calls(emitter, comp, sm, trees=()):
 
   if trees:
     _collect_cst_instance_edges(trees, sm, symbols, collected)
+    _collect_cst_call_edges(trees, sm, symbols, collected)
 
   if not collected:
     return

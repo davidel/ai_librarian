@@ -32,11 +32,11 @@ anchor_edges:
 
 store:
   symbols_min: 114
-  # 74 since the pyslang session replaced the tree-sitter collector
-  # (§10): same resolution-only edge semantics as the ibex note —
-  # the old collector emitted unresolved spellings that dangled
-  # (0 edges stored on this path pre-migration). CST-side call
-  # attach postponed (owner decision).
+  # 74 since the slang session replaced the tree-sitter collector:
+  # edges are resolved instantiation edges only — pure pre-package
+  # Verilog RTL with no package function calls, so the CST call
+  # spelling pass adds nothing here (0 edges stored on this path
+  # pre-migration; the old collector's unresolved spellings dangled).
   edges_min: 74
   completion_markers: true
 

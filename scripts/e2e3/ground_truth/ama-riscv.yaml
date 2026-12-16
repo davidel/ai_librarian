@@ -56,7 +56,11 @@ import_verdicts:
 
 store:
   symbols_min: 100
-  edges_min: 50
+  # 136 since the slang session replaced the structural collector:
+  # resolved elaboration edges (instantiations + reachable function
+  # calls) plus the CST call spelling pass for module-local calls in
+  # modules that are also instantiated elsewhere (unreachable bodies).
+  edges_min: 136
   completion_markers: true
 
 dep_tree_hash_stable: true

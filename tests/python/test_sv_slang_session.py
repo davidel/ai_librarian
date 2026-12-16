@@ -116,7 +116,7 @@ def test_define_selects_ifdef_branch(tmp_path):
 def test_typedef_callback_is_not_a_function(tmp_path):
   # NOTE: slang 12.2's parser recovery swallows the declaration
   # following a CU-level ``typedef function ...;`` when the typedef
-  # comes first (see docs/PYSLANG_MIRATION.md Phase 0 findings), so
+  # comes first (observed during the slang-session migration), so
   # this fixture places the typedef after the module — the shape
   # slang recovers from completely.
   _write(tmp_path, "top.sv",
@@ -214,3 +214,85 @@ def test_parent_never_imports_pyslang(tmp_path):
                         timeout=120)
   assert proc.returncode == 0, proc.stderr
   assert "ok 1" in proc.stdout
+
+
+def test_cst_calls_recover_instantiated_module_bodies(tmp_path):
+  """Module-local calls survive when the module is instantiated elsewhere.
+
+  slang elaborates an instantiated module's subroutine bodies inside
+  the instance hierarchy; they are unreachable from the elaborated
+  walk's roots, so the edges must come from the CST spelling pass
+  (and still resolve through the graph's plain-name lookup).
+  """
+  _write(
+      tmp_path, "dec.sv", "module dec;\n"
+      "  function void inner(); endfunction\n"
+      "  function void outer();\n"
+      "    inner();\n"
+      "  endfunction\n"
+      "endmodule\n")
+  _write(tmp_path, "top.sv", "module top;\n  dec u_dec();\nendmodule\n")
+  outcome = _serve(tmp_path, ["dec.sv", "top.sv"])
+  symbols = _by_name(outcome)
+  outer_edges = {(e.receiver, e.callee_name): e for e in symbols["dec::outer"].calls}
+  assert outer_edges[("", "inner")].resolved_target == ""
+  assert outer_edges[("", "inner")].declared_path == "inner"
+  assert outer_edges[("", "inner")].call_kind == "plain"
+  # Never attached to the wrong owner (no instance-context leakage).
+  assert all(e.callee_name != "inner" for e in symbols["dec"].calls)
+  assert all(e.callee_name != "inner" for e in symbols["top"].calls)
+
+
+def test_cst_calls_skip_system_tasks_and_dedupe(tmp_path):
+  _write(
+      tmp_path, "m.sv", "module m;\n"
+      "  function void f();\n"
+      "    f();\n"
+      "    f();\n"
+      "    $display(\"x\");\n"
+      "  endfunction\n"
+      "endmodule\n")
+  symbols = _by_name(_serve(tmp_path, ["m.sv"]))
+  calls = symbols["m::f"].calls
+  # A reachable body is elaborated, so the f() call carries resolved
+  # evidence only — the spelling twin is suppressed; the two source
+  # sites dedupe to one edge; system tasks never become call edges.
+  assert all(e.resolved_target == "m::f" for e in calls if e.callee_name == "f")
+  assert all(e.callee_name != "display" for e in calls)
+
+
+def test_cst_calls_two_modules_same_call_name(tmp_path):
+  """Same call spelling in two modules of one file: both keep edges."""
+  _write(
+      tmp_path, "m.sv", "module a;\n"
+      "  function void f(); endfunction\n"
+      "endmodule\n"
+      "module b;\n"
+      "  function void f(); endfunction\n"
+      "  function void g();\n"
+      "    f();\n"
+      "  endfunction\n"
+      "endmodule\n")
+  symbols = _by_name(_serve(tmp_path, ["m.sv"]))
+  g_calls = symbols["b::g"].calls
+  # b's own body is elaborated: the f() call resolves to b::f, which
+  # suppresses the spelling twin — and never a::f (no leakage across
+  # the two same-named modules sharing one file).
+  assert [(e.receiver, e.callee_name, e.resolved_target) for e in g_calls
+         ] == [("b", "f", "b::f")]
+
+
+def test_cst_calls_scoped_spelling(tmp_path):
+  _write(tmp_path, "pkg.sv",
+         "package pkg;\n  function void pf(); endfunction\nendpackage\n")
+  _write(
+      tmp_path, "m.sv", "module m;\n"
+      "  function void g();\n"
+      "    pkg::pf();\n"
+      "  endfunction\n"
+      "endmodule\n")
+  symbols = _by_name(_serve(tmp_path, ["pkg.sv", "m.sv"]))
+  edges = {(e.receiver, e.callee_name): e for e in symbols["m::g"].calls}
+  edge = edges[("pkg", "pf")]
+  assert edge.call_kind == "plain"
+  assert edge.declared_path == "pkg::pf"
