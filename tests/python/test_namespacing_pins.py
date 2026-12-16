@@ -18,9 +18,20 @@ from ai_librarian.llm.transport import FakeLLM
 from ai_librarian.models import PackageRecord
 from ai_librarian.parsing.adapters import ensure_adapters_registered
 from ai_librarian.parsing.cpp.cpp_adapter import CppAdapter
+from ai_librarian.parsing.proto import ParseRequest
 from ai_librarian.parsing.python.python_adapter import PythonAdapter
 from ai_librarian.parsing.sv.sv_adapter import SvAdapter
+from ai_librarian.parsing.worker import serve
 from ai_librarian.storage.sqlite_store import SQLiteIndexStore
+
+
+def _serve_slang(root, files):
+  """One slang-session outcome for `files` under `root` (public API)."""
+  reply = serve(
+      ParseRequest(package_root=str(root), files=tuple(files), backend="slang"))
+  assert reply.failure is None, reply.failure
+  return reply.outcome
+
 
 _SUMMARY = {
     "summary": "summary text",
@@ -186,12 +197,14 @@ def test_n3_cpp_declared_names(tmp_path):
 
 
 def test_n4_sv_declared_names_not_paths(tmp_path):
+  # SV names come from declared scopes (the slang session), never
+  # from directory paths — ``verif/x/y.sv`` contributes no prefix.
   _write(
       tmp_path, "verif/x/y.sv", "package core_pkg;\n"
       "  function int f(); return 1; endfunction\n"
       "endpackage\n")
-  adapter = SvAdapter(str(tmp_path))
-  names = _names(adapter, "verif/x/y.sv", tmp_path)
+  outcome = _serve_slang(tmp_path, ["verif/x/y.sv"])
+  names = {symbol.qualified_name for symbol in outcome.symbols}
   assert "core_pkg::f" in names
   assert not any("verif" in name for name in names)
 
@@ -381,27 +394,6 @@ def test_r1_sv_include_in_verif_dir(tmp_path):
     assert verdicts[key] == ["INTERNAL", None]
   finally:
     store.close()
-
-
-def test_r1_sv_guard_annotation_recorded(tmp_path):
-  """The collector annotates guarded includes.
-
-  Annotation only — gate tolerance for guarded includes is deferred
-  until a fixture needs it; what is pinned here is that the spelling
-  is recorded as guarded.
-  """
-  _write(
-      tmp_path, "src/top.sv", "`ifndef SYNT\n`include \"missing_tb.svh\"\n`endif\n"
-      "module top;\nendmodule\n")
-  adapter = SvAdapter(str(tmp_path))
-  content = (tmp_path / "src/top.sv").read_text(encoding="utf-8")
-  result = adapter.extract_file("src/top.sv", content, str(tmp_path))
-  assert "missing_tb.svh" in result.module_imports.guarded
-  plain = adapter.extract_file("src/top.sv",
-                               '`include "plain.svh"\nmodule top;\nendmodule\n',
-                               str(tmp_path))
-  assert "plain.svh" in plain.module_imports.imports["sv_include"]
-  assert "plain.svh" not in plain.module_imports.guarded
 
 
 def test_r1_sv_unguarded_missing_is_fatal(tmp_path):

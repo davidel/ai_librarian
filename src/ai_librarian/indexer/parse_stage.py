@@ -490,6 +490,44 @@ class ParseStage:
                        module_header=None,
                        backend="libclang")
 
+  def _parse_admitted_slang(self, rel, adapter_cls):
+    """Single-file slang session for a reachability-admitted file.
+
+    Mirrors ``_rescue_parse``: dispatch one file through the worker
+    (``backend="slang"``), keep only ``rel``'s symbols and imports,
+    and build the ``ParseResult`` in session shape. Returns ``None``
+    when the child fails (failure → caller records nothing, the
+    admitted file stays unparsed rather than blocking the run).
+    """
+    adapter = self.adapters().get(adapter_cls.LANGUAGE_NAME)
+    defines = ()
+    incdirs = ()
+    if adapter is not None:
+      try:
+        defines = tuple(getattr(adapter, "declared_defines", lambda: ())() or ())
+      except Exception:
+        defines = ()
+      try:
+        incdirs = tuple(getattr(adapter, "declared_include_dirs", lambda: ())() or ())
+      except Exception:
+        incdirs = ()
+    request = ParseRequest(package_root=self._workspace,
+                           files=(rel,),
+                           backend="slang",
+                           defines=defines,
+                           sv_include_dirs=incdirs)
+    reply = self._run_parse(request)
+    if reply.failure is not None:
+      return None
+    outcome = reply.outcome
+    symbols = [s for s in outcome.symbols if s.relative_path == rel]
+    imports = outcome.imports_by_file.get(rel) or ()
+    grouped = adapter_cls.session_import_groups(imports)
+    return ParseResult(symbols=symbols,
+                       module_imports=ModuleImports.build(imports=grouped),
+                       module_header=None,
+                       backend="slang-session")
+
   def _scope_sets(self):
     """(declared, fallback) path sets from the adapters' scope hooks.
 
@@ -625,10 +663,18 @@ class ParseStage:
       with open(full, "rb") as handle:
         source_bytes = handle.read()
       source_text = source_bytes.decode("utf-8", errors="replace")
-      adapter = self.adapters().get(adapter_cls.LANGUAGE_NAME)
-      if adapter is None:
-        return
-      result = adapter.extract_file(rel, source_text, package_root=self._workspace)
+      if _session_backend_of(adapter_cls) == "slang":
+        # Slang is session-only now: dispatch a single-file session
+        # through the worker (same pool path as `_rescue_parse`) and
+        # keep only this file's symbols/imports.
+        result = self._parse_admitted_slang(rel, adapter_cls)
+        if result is None:
+          return
+      else:
+        adapter = self.adapters().get(adapter_cls.LANGUAGE_NAME)
+        if adapter is None:
+          return
+        result = adapter.extract_file(rel, source_text, package_root=self._workspace)
     except Exception as error:  # parse failure never kills the run
       _LOG.warning("Parse failed for %s: %s", rel, error)
       return
@@ -755,6 +801,17 @@ class ParseStage:
                                    imports=adapter_cls.session_import_groups(raws)),
                                module_header=None,
                                backend="clang-session")
+        elif _session_backend_of(adapter_cls) == "slang":
+          # Slang is session-only now: the structural per-file path is
+          # gone. Files the session did not cover (empty result) get
+          # an empty-but-stored result built from the session shape —
+          # file text/filestamp still stored, recorded zero-symbol.
+          raws = session.imports_by_file.get(rel, ()) if session else ()
+          result = ParseResult(symbols=[],
+                               module_imports=ModuleImports.build(
+                                   imports=adapter_cls.session_import_groups(raws)),
+                               module_header=None,
+                               backend="slang-session")
         else:
           adapter = self.adapters().get(adapter_cls.LANGUAGE_NAME)
           if adapter is None:

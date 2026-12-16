@@ -32,7 +32,12 @@ anchor_edges:
 
 store:
   symbols_min: 114
-  edges_min: 96
+  # 74 since the pyslang session replaced the tree-sitter collector
+  # (§10): same resolution-only edge semantics as the ibex note —
+  # the old collector emitted unresolved spellings that dangled
+  # (0 edges stored on this path pre-migration). CST-side call
+  # attach postponed (owner decision).
+  edges_min: 74
   completion_markers: true
 
 dep_tree_hash_stable: true

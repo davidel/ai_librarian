@@ -1,5 +1,5 @@
 # Fixture: ama-riscv — SystemVerilog RISC-V core.
-# First SV fixture: exercises the tree-sitter-systemverilog adapter
+# First SV fixture: exercises the SystemVerilog session adapter
 # end to end (modules/interfaces as symbols, module instantiations
 # as call edges). The *_defines.svh headers below are pure `define
 # files (no module/package/interface declarations), so zero symbols

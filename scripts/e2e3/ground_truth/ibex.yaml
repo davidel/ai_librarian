@@ -68,7 +68,15 @@ import_verdicts:
 
 store:
   symbols_min: 170
-  edges_min: 60
+  # 54 since the pyslang session replaced the tree-sitter collector
+  # (§10): slang resolves instantiation + same-package call edges
+  # through elaboration, but module-local function calls inside
+  # modules that are also instantiated elsewhere (ibex_if_stage ->
+  # ibex_compressed_decoder) are unreachable from the elaborated
+  # walk's roots; the old collector emitted them as unresolved
+  # spellings, most of which dangled anyway (old code stored 1 edge
+  # on this path). CST-side call attach postponed (owner decision).
+  edges_min: 54
   completion_markers: true
 
 dep_tree_hash_stable: true

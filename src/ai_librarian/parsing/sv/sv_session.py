@@ -53,6 +53,19 @@ _CST_KINDS = {
     "ConfigDeclarationSyntax": "class",
     "FunctionDeclarationSyntax": "function",
     "TaskDeclarationSyntax": "function",
+    # Prototype wrappers (gap #2): these nodes wrap a
+    # FunctionPrototypeSyntax/TaskPrototypeSyntax and never elaborate
+    # to emitted rows, so the syntax walk owns them.
+    "DPIImportSyntax": "PROTO",
+    "ExternInterfaceMethodSyntax": "PROTO",
+    "ClassMethodPrototypeSyntax": "PROTO",
+}
+
+# Wrapper node type -> attribute holding the inner prototype node.
+_PROTO_WRAPPERS = {
+    "DPIImportSyntax": "method",
+    "ExternInterfaceMethodSyntax": "prototype",
+    "ClassMethodPrototypeSyntax": "prototype",
 }
 
 
@@ -262,6 +275,11 @@ def _decl_name_cst(node, sm):
     text = _name_text(getattr(proto, "name", None), sm)
     if text:
       return text
+  method = getattr(node, "method", None)
+  if method is not None:
+    text = _name_text(getattr(method, "name", None), sm)
+    if text:
+      return text
   header = getattr(node, "header", None)
   if header is not None:
     text = _name_text(getattr(header, "name", None), sm)
@@ -272,6 +290,29 @@ def _decl_name_cst(node, sm):
       text = _name_text(getattr(member, "name", None), sm)
       if text:
         return text
+  return ""
+
+
+def _proto_kind(node, sm):
+  """Emitted kind for a prototype wrapper node ("function"/"task").
+
+  The inner prototype node carries a ``name`` plus either a
+  ``header`` with a ``name`` or a direct ``name``; the function/task
+  split comes from the inner node's runtime type. Returns "" when
+  the wrapper shape is not recognised.
+  """
+  inner = None
+  for attr in ("method", "prototype"):
+    inner = getattr(node, attr, None)
+    if inner is not None:
+      break
+  if inner is None:
+    return ""
+  tname = type(inner).__name__
+  if "Task" in tname:
+    return "task"
+  if "Function" in tname:
+    return "function"
   return ""
 
 
@@ -325,6 +366,57 @@ class _Emitter:
 
   def symbols(self):
     return tuple(self.order)
+
+  def merge_prototype_pairs(self):
+    """Fold body-less prototypes into their out-of-line bodies.
+
+    An ``extern`` prototype (e.g. ``extern function int f(...);``)
+    and its later definition (``function int f(...) ... endfunction``)
+    share a qualified name but different start lines, so the
+    start-line-keyed merge above keeps both rows. The pairing rule
+    (C++ parity): a body exists ⇒ one row (the body); no body ⇒ the
+    prototype row stands alone (DPI imports have no body at all).
+    """
+    bodies = {}
+    for symbol in self.order:
+      if symbol.has_body and symbol.kind in ("function", "task", "method"):
+        bodies.setdefault(symbol.qualified_name, symbol)
+    if not bodies:
+      return
+    keep = []
+    for symbol in self.order:
+      if (not symbol.has_body and symbol.kind in ("function", "task", "method") and
+          symbol.qualified_name in bodies):
+        body = bodies[symbol.qualified_name]
+        del self.by_key[self._key(symbol.qualified_name, symbol.relative_path,
+                                  symbol.start_line)]
+        # Body inherits the prototype's parentage when it has none.
+        if body.parent_symbol_id is None and symbol.parent_symbol_id is not None:
+          merged = ExtractedSymbol(
+              symbol_id=body.symbol_id,
+              kind=body.kind,
+              qualified_name=body.qualified_name,
+              signature=body.signature,
+              relative_path=body.relative_path,
+              start_line=body.start_line,
+              end_line=body.end_line,
+              ast_hash=body.ast_hash,
+              docstring=body.docstring,
+              leading_comments=body.leading_comments,
+              parent_symbol_id=symbol.parent_symbol_id,
+              calls=body.calls,
+              dynamic_calls=body.dynamic_calls,
+              keywords=body.keywords,
+              has_body=body.has_body,
+          )
+          index = self.order.index(body)
+          self.order[index] = merged
+          self.by_key[self._key(body.qualified_name, body.relative_path,
+                                body.start_line)] = merged
+          bodies[symbol.qualified_name] = merged
+        continue
+      keep.append(symbol)
+    self.order = keep
 
 
 def _collect_elaborated(comp, sm, files_rel, heartbeat, comment_index=None, texts=None):
@@ -420,10 +512,20 @@ def _collect_elaborated(comp, sm, files_rel, heartbeat, comment_index=None, text
     return None
 
   def _definition_kind(sym):
-    syn_name = type(getattr(sym, "syntax", None)).__name__
+    syn = getattr(sym, "syntax", None)
+    syn_name = type(syn).__name__
     if syn_name == "InterfaceDeclarationSyntax":
       return "interface"
     if syn_name == "ProgramDeclarationSyntax":
+      return "class"
+    # Slang shares one ModuleDeclarationSyntax for module / interface
+    # / program; the header's kind discriminates (§10 retarget fix —
+    # interfaces/programs emitted as "module" before this).
+    header = getattr(syn, "header", None) if syn is not None else None
+    header_kind = str(getattr(header, "kind", "") if header is not None else "")
+    if "Interface" in header_kind:
+      return "interface"
+    if "Program" in header_kind:
       return "class"
     if syn_name == "CheckerDeclarationSyntax":
       return "class"
@@ -555,6 +657,10 @@ def _collect_syntax(trees, texts, sm, comment_index=None):
     if kind is None or _is_typedef_fn(node):
       return None
     scope, in_class = _cst_scope_parts(node, sm)
+    if kind == "PROTO":
+      kind = _proto_kind(node, sm)
+      if not kind:
+        return None
     if kind == "function" and _inside_typedef(node, sm, typedef_spans):
       return None
     _emit_cst(node, kind, scope, in_class, emitter, sm, texts, comment_index)
@@ -600,7 +706,8 @@ def _emit_cst(node, kind, scope, in_class, emitter, sm, texts, comment_index=Non
   name = _decl_name_cst(node, sm)
   if not name:
     return
-  is_sub = kind == "function"
+  is_proto = type(node).__name__ in _PROTO_WRAPPERS
+  is_sub = kind in ("function", "task")
   out_kind = kind
   parent_id = None
   if is_sub and "::" in name and not scope:
@@ -633,11 +740,183 @@ def _emit_cst(node, kind, scope, in_class, emitter, sm, texts, comment_index=Non
           calls=(),
           dynamic_calls=(),
           keywords=(),
-          has_body=_cst_has_body(node) if is_sub else True,
+          has_body=False if is_proto else (_cst_has_body(node) if is_sub else True),
       ))
 
 
-def _attach_calls(emitter, comp, sm):
+def _instance_def_qualified(inst):
+  """Qualified definition name for an elaborated InstanceSymbol."""
+  definition = getattr(inst, "definition", None)
+  if definition is None:
+    return ""
+  try:
+    if not (getattr(definition, "name", "") or ""):
+      return ""
+    return _lexical_join(_scope_parts(definition))
+  except Exception:
+    return ""
+
+
+def _collect_instance_edge(inst, sm, symbols, collected):
+  """Append an instantiation edge for `inst` to its owner's bucket.
+
+  Resolved instances (known definitions) emit
+  ``receiver=<instance name>, callee_name=<leaf>, call_kind="plain"``
+  with the definition's qualified name as both ``resolved_target``
+  and ``declared_path``. Unknown types (``vendor_ip`` under
+  ``IgnoreUnknownModules``) never elaborate to instances; they are
+  covered by the CST spelling pass instead. Ownership is the nearest
+  enclosing emitted symbol (same rule as call edges).
+  """
+  # Skip the package-root self-instance: a definition living directly
+  # inside its package visits as its own instance (``pleaf`` inside
+  # ``p``); owning an edge to itself would self-loop in the graph.
+  # ``declaringDefinition`` is None for these, so compare the
+  # instance's own name against its definition's leaf name.
+  try:
+    definition = getattr(inst, "definition", None)
+    if definition is not None:
+      def_name = getattr(definition, "name", "") or ""
+      if def_name and (getattr(inst, "name", "") or "") == def_name:
+        return
+    loc = getattr(inst, "location", None)
+    rel = sm.getFileName(loc)
+    line = sm.getLineNumber(loc)
+  except Exception:
+    return
+  if not rel:
+    return
+  cands = [
+      s for s in symbols
+      if s.relative_path == rel and s.start_line <= line <= s.end_line
+  ]
+  if not cands:
+    return
+  owner = min(cands, key=lambda s: (s.end_line - s.start_line))
+  qualified = _instance_def_qualified(inst)
+  receiver = getattr(inst, "name", "") or ""
+  if qualified:
+    callee = qualified.rsplit("::", 1)[-1]
+    edge = CallEdge(
+        receiver=receiver,
+        callee_name=callee,
+        call_kind="plain",
+        resolved_target=qualified,
+        declared_path=qualified,
+    )
+  else:
+    # Unknown definition: keep the source spelling as the callee.
+    spelling = _instance_spelling(inst, sm)
+    if not spelling:
+      return
+    callee = spelling.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
+    edge = CallEdge(
+        receiver=receiver,
+        callee_name=callee,
+        call_kind="plain",
+        resolved_target="",
+        declared_path=spelling,
+    )
+  key = (owner.qualified_name, owner.relative_path, owner.start_line)
+  collected.setdefault(key, []).append(edge)
+
+
+def _collect_cst_instance_edges(trees, sm, symbols, collected):
+  """CST spelling edges for instantiations elaboration cannot see.
+
+  Package-nested definitions (``p::pleaf``) and unknown modules
+  (``vendor_ip``) never elaborate to ``InstanceSymbol`` under
+  ``IgnoreUnknownModules``; their ``HierarchyInstantiationSyntax``
+  still carries the type spelling and instance names. Emits one
+  spelling edge per instance name (deduplicated against elaborated
+  edges), owned by the nearest enclosing emitted symbol. Per
+  §10.6 Step 2, a scoped spelling resolves through the graph when
+  the target exists (``p::pleaf``), otherwise it dangles harmlessly.
+  """
+  by_key_seen = {(e.receiver, e.callee_name, e.call_kind)
+                 for edges in collected.values()
+                 for e in edges}
+
+  def owner_for(rel, line):
+    cands = [
+        s for s in symbols
+        if s.relative_path == rel and s.start_line <= line <= s.end_line
+    ]
+    if not cands:
+      return None
+    return min(cands, key=lambda s: (s.end_line - s.start_line))
+
+  def cb(node):
+    if type(node).__name__ != "HierarchyInstantiationSyntax":
+      return None
+    try:
+      type_node = getattr(node, "type", None)
+      spelling = ""
+      if type_node is not None:
+        if hasattr(type_node, "rawText"):
+          spelling = (getattr(type_node, "rawText", "") or "").strip()
+        if not spelling:
+          spelling = _decl_name_cst(type_node, sm)
+      if not spelling:
+        return None
+      callee = spelling.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
+      rng = node.sourceRange
+      rel = sm.getFileName(rng.start)
+      line = sm.getLineNumber(rng.start)
+    except Exception:
+      return None
+    owner = owner_for(rel, line)
+    if owner is None:
+      return None
+    key_owner = (owner.qualified_name, owner.relative_path, owner.start_line)
+    for item in getattr(node, "instances", None) or ():
+      if type(item).__name__ != "HierarchicalInstanceSyntax":
+        continue
+      decl = getattr(item, "decl", None)
+      receiver = _decl_name_cst(decl, sm) if decl is not None else ""
+      if not receiver:
+        receiver = _name_text(getattr(decl, "name", None), sm)
+      if not receiver:
+        continue
+      dedupe = (receiver, callee, "plain")
+      if dedupe in by_key_seen:
+        continue
+      by_key_seen.add(dedupe)
+      collected.setdefault(key_owner, []).append(
+          CallEdge(
+              receiver=receiver,
+              callee_name=callee,
+              call_kind="plain",
+              resolved_target="",
+              declared_path=spelling,
+          ))
+    return None
+
+  for tree in trees:
+    try:
+      tree.root.visit(cb)
+    except Exception:
+      pass
+
+
+def _instance_spelling(inst, sm):
+  """Source spelling of an unknown instance's type (CST fallback)."""
+  syn = getattr(inst, "syntax", None)
+  parent = getattr(syn, "parent", None) if syn is not None else None
+  if parent is not None and type(parent).__name__ == "HierarchyInstantiationSyntax":
+    type_node = getattr(parent, "type", None)
+    if type_node is not None:
+      if hasattr(type_node, "rawText"):
+        raw = getattr(type_node, "rawText", "") or ""
+        if raw.strip():
+          return raw.strip()
+      text = _decl_name_cst(type_node, sm)
+      if text:
+        return text
+  return ""
+
+
+def _attach_calls(emitter, comp, sm, trees=()):
   """Walk elaborated bodies once more, attaching CallExpressions.
 
   Ownership mirrors the legacy collector: the nearest enclosing
@@ -663,8 +942,29 @@ def _attach_calls(emitter, comp, sm):
   def cb(sym):
     k = _kind_suffix(getattr(sym, "kind", ""))
     if k == "Instance" and type(sym).__name__ != "CallExpression":
-      # Nested instances' bodies are their definitions' — already
+      # Capture the instantiation edge (gap #3), then skip descent:
+      # nested instances' bodies are their definitions' — already
       # walked as their own top-level bodies.
+      _collect_instance_edge(sym, sm, symbols, collected)
+      return VisitAction.Skip
+    if k == "Subroutine":
+      # Slang's default visit does not descend into subroutine bodies;
+      # descend deliberately so call edges attach (owner resolution
+      # happens by line containment below, same as process blocks).
+      body = getattr(sym, "body", None)
+      if body is not None:
+        try:
+          body.visit(cb)
+        except Exception:
+          pass
+      return VisitAction.Skip
+    if k == "ProceduralBlock":
+      body = getattr(sym, "body", None)
+      if body is not None:
+        try:
+          body.visit(cb)
+        except Exception:
+          pass
       return VisitAction.Skip
     if type(sym).__name__ == "CallExpression":
       sub = getattr(sym, "subroutine", None)
@@ -697,6 +997,9 @@ def _attach_calls(emitter, comp, sm):
       root.visit(cb)
     except Exception:
       pass
+
+  if trees:
+    _collect_cst_instance_edges(trees, sm, symbols, collected)
 
   if not collected:
     return
@@ -848,7 +1151,6 @@ def run_slang_session(package_root, files, defines=(), include_dirs=(), heartbea
                                                              comment_index, texts)
     if not emitter.symbols():
       raise RuntimeError("elaboration yielded no symbols")
-    _attach_calls(emitter, comp, sm)
   except Exception:
     emitter = _collect_syntax(trees, texts, sm, comment_index)
     used_fallback = True
@@ -861,6 +1163,15 @@ def run_slang_session(package_root, files, defines=(), include_dirs=(), heartbea
     for sym in syntax_emitter.symbols():
       emitter.emit(sym)
 
+  # Attach after the merge so ownership sees CST-only symbols
+  # (class methods, prototypes) as well as elaborated containers.
+  if not used_fallback:
+    try:
+      _attach_calls(emitter, comp, sm, trees)
+    except Exception:
+      pass
+
+  emitter.merge_prototype_pairs()
   symbols = emitter.symbols()
   events, imports_by_file = _include_records(trees, sm, files, package_root)
   files_covered = len({s.relative_path for s in symbols} | set(files))

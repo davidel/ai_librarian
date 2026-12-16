@@ -87,7 +87,7 @@ FIXTURES = {
         "workspace": ".",
     },
     # SystemVerilog RISC-V core — the first SV fixture; exercises the
-    # tree-sitter-systemverilog adapter end to end (modules,
+    # SystemVerilog session adapter end to end (modules,
     # interfaces, instantiations as call edges).
     # TEMPORARY (see docs/PROPER_MODULE_NAMESPACING.md): workspace is
     # the repo root because RTL files under src/ carry

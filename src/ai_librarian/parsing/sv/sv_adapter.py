@@ -1,36 +1,20 @@
 """Language adapter for SystemVerilog sources.
 
-Extracts modules, interfaces, packages, programs/checkers/classes,
-and subroutines (``function``/``task`` declarations), records imports
-(`` `include "x.svh" `` directives and ``import pkg::*`` /
-``import pkg::item`` package imports), and classifies call sites:
+Import-grammar owner only: SV symbols come exclusively from the
+isolated slang (pyslang) session in a spawned child (see
+``parsing/sv/sv_session.py``), which elaborates the whole package
+once and attributes every symbol to its definition file. There is
+no per-file structural extraction path (the tree-sitter collector
+was removed in the §10 migration); ``extract_file`` fails loudly if
+a generic path ever calls it. pyslang is lazy-imported inside the
+parse child only — the parent process probes ``SESSION_MODULE``
+availability without importing it.
 
-* ``plain`` — bare name calls (``helper()``), package-scoped calls
-  (``pkg::f()``) and hierarchical calls (``u_leaf.helper()``); the
-  receiver text is kept verbatim and resolution is deferred. Module
-  and interface *instantiations* ride the same edge kind with the
-  instance name as receiver — structurally, an instantiation *is*
-  the call site an agent needs ("where is module ``leaf`` used?").
-* ``attribute`` — ``recv.method()`` where ``recv`` is a plain
-  identifier: graph resolution may bind it to a class method.
-
-Session elaboration (``REQUIRES_SESSION_PARSE`` True): SV packages
-parse through the isolated slang (pyslang) session in a spawned
-child (see ``parsing/sv/sv_session.py``), which elaborates the whole
-package once and attributes every symbol to its definition file.
-The tree-sitter collector remains as the *syntax fallback* for
-files the session cannot cover (crash/exception path, Q3) and for
-the uncovered-file ladder in the parse stage; ``extract_file``
-keeps the per-file structural contract for those callers. pyslang is
-lazy-imported inside the parse child only — the parent process
-probes ``SESSION_MODULE`` availability without importing it.
-
-Kind mapping (approved minimal extension of ``models.KINDS``):
-``module``/``interface``/``package`` are first-class kinds;
-``program``/``checker``/``config`` declarations map to ``class``;
-``task`` maps to ``function`` at module/package scope and ``method``
-inside an SV class (the only scope whose ``parent_symbol_id``
-constraint the model admits).
+This adapter owns the import grammar downstream stages consult:
+`` `include "x.svh" `` spellings, ``import pkg::*`` / ``import
+pkg::item`` package imports, builtin roots (``std``/``uvm_pkg``),
+filelist declarations (``declared_source_files``/``defines``/
+``include_dirs``), and the lane/query/``interpretation`` hooks.
 
 Qualified names use ``::`` throughout, scoped by the enclosing
 declaration (``pkg::func``, ``top::task1``, ``drv::run``); there is
@@ -41,17 +25,7 @@ default and the graph falls back to namespace-scope candidates.
 import os
 import re
 
-from ai_librarian.models import ModuleImports
-from ai_librarian.parsing.base import (
-    LanguageAdapter,
-    ModuleHeader,
-    ParseError,
-    ParseResult,
-    _node_text,
-    register_adapter,
-)
-from ai_librarian.parsing.comments import normalize_cpp_comment
-from ai_librarian.parsing.sv.sv_collector import _COMMENT_NODES, _Collector
+from ai_librarian.parsing.base import LanguageAdapter, register_adapter
 
 #: Declared-name scan for root detection: ``package``/``module``/
 #: ``interface`` declarations' leading identifiers. A regex scan is
@@ -559,114 +533,21 @@ class SvAdapter(LanguageAdapter):
       }
     return None
 
-  @staticmethod
-  def normalized_serialization(node, source):
-    """Base walk with SV comment node types also skipped.
-
-    The systemverilog grammar names its comments
-    ``one_line_comment``/``block_comment`` where the base walker
-    skips only the type literally named ``comment``. Overriding here
-    (rather than extending the base list) keeps every existing
-    C++/Python symbol hash byte-identical.
-    """
-    # Faithful copy of the base walk (LanguageAdapter.
-    # normalized_serialization) with the SV grammar's comment node
-    # names added to the skip set; see the docstring above for why
-    # the base implementation itself is untouched.
-    lines = []
-    stack = [node]
-    while stack:
-      current = stack.pop()
-      if current.type == "comment" or current.type in _COMMENT_NODES:
-        continue
-      if current.is_named:
-        lines.append(current.type)
-      if current.named_child_count == 0:
-        text = _node_text(current, source).strip()
-        if text:
-          lines.append(text)
-      stack.extend(reversed(current.named_children))
-    return "\n".join(lines)
-
   def extract_file(self, file_path, content, package_root=None):
-    """Extract top-level declarations, subroutines, imports, calls.
+    """Fail loudly: SV extraction runs only in the slang session.
 
-    Purely structural: ``package_root`` is accepted for interface
-    parity with the other adapters and ignored (file-relative
-    include normalization is path-only; see
-    :meth:`resolve_file_relative`).
-
-    ``content`` arrives as decoded text from the parse stage (the
-    Python adapter encodes it the same way); tree-sitter reports
-    byte offsets, so the bytes form is canonical from here on.
+    Any generic per-file path reaching here is a routing bug — the
+    parse stage dispatches SV through the worker's ``backend="slang"``
+    session (empty-result for session-empty files, single-file
+    dispatch for reachability-admitted files). Raising beats silently
+    inheriting the base stub, whose message would hide the routing
+    error.
     """
-    del package_root
-    if isinstance(content, str):
-      content = content.encode("utf-8")
-    # tree-sitter imports are deferred: the C-extension import costs
-    # ~10ms and parsing/ is imported by tools that never parse.
-    from tree_sitter import Language, Parser
+    raise NotImplementedError(
+        "SvAdapter has no per-file extraction: SV parses run in the "
+        "slang session (parsing/worker.py backend='slang'); dispatch "
+        "via the worker instead of calling extract_file")
 
-    parser = Parser(Language(_LANGUAGE.value))
-    tree = parser.parse(content)
-    root = tree.root_node
-    if not root.named_children and b"module" not in content[:4096]:
-      raise ParseError(f"no SystemVerilog declarations in {file_path!r}")
-
-    comments = self._comment_index(root, content)
-    collector = _Collector(file_path, content, comments, type(self))
-    collector.walk(root, scope="", parent_symbol_id=None, in_class=False)
-
-    header = ModuleHeader(
-        import_lines=tuple(collector.import_lines),
-        bindings=tuple(collector.bindings),
-        using_directives=(),
-        constants=tuple(collector.constants),
-    )
-    return ParseResult(
-        symbols=collector.symbols,
-        module_imports=ModuleImports.build(
-            imports={
-                "sv_include": collector.includes,
-                "sv_import": collector.package_imports,
-            },
-            bindings=collector.bindings,
-            guarded=collector.guarded_includes,
-        ),
-        module_header=header,
-        backend="tree_sitter",
-    )
-
-  @staticmethod
-  def _comment_index(root, source):
-    """``(start_line0, end_line0, normalized_lines)`` per comment node."""
-    index = []
-    stack = [root]
-    while stack:
-      node = stack.pop()
-      if node.type in _COMMENT_NODES:
-        text = _node_text(node, source)
-        lines = normalize_cpp_comment(text)
-        index.append((node.start_point.row, node.end_point.row, lines))
-        continue  # comments have no named children to descend into
-      stack.extend(reversed(node.named_children))
-    index.sort()
-    return index
-
-
-class _Language:
-  """Lazy tree-sitter Language loader; keeps import cost off module load."""
-
-  def __init__(self):
-    self._loaded = None
-
-  @property
-  def value(self):
-    if self._loaded is None:
-      import tree_sitter_systemverilog
-
-      self._loaded = tree_sitter_systemverilog.language()
-    return self._loaded
-
-
-_LANGUAGE = _Language()
+  def resolve_backend(self, file_path, content):
+    """Report the slang-session backend (never tree_sitter)."""
+    return "slang-session"
