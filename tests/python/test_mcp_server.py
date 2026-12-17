@@ -15,6 +15,8 @@ import sys
 
 import pytest
 
+pytest.importorskip("mcp", reason="mcp extra not installed (pip install -e '.[mcp]')")
+
 from ai_librarian import service
 from ai_librarian.config.loader import load_config
 from ai_librarian.llm.gateway import LLMGateway
