@@ -158,6 +158,7 @@ fixtures:
   attrs: [python, attrs]
   fmt: [cpp, fmt]
   json: [cpp, json]
+  ibex: [sv, ibex]
 
 queries:
 
@@ -196,6 +197,24 @@ queries:
      "httpx._config.Limits"],
     ["top-level httpx get helper for a quick HTTP GET request",
      "httpx._api.get"],
+  ]
+
+  ibex: [
+    ["RISC-V RV32IMC pipelined processor core top level", "ibex_top"],
+    ["core pipeline with instruction fetch decode execute writeback stages",
+     "ibex_core"],
+    ["shared package of common typedefs enums opcodes and parameters",
+     "ibex_pkg"],
+    ["branch target and speculative branch prediction",
+     "ibex_branch_predict"],
+    ["hardware enforcement of memory access permissions per region",
+     "ibex_pmp"],
+    ["control and status registers read write and bit twiddling",
+     "ibex_cs_registers"],
+    ["dual-lane redundant lockstep core watching for faults",
+     "ibex_lockstep"],
+    ["compressed 16-bit RISC-V instruction decoder expanding to 32-bit",
+     "ibex_compressed_decoder"],
   ]
 
   attrs: [

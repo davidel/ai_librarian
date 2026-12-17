@@ -544,7 +544,8 @@ def cmd_score(args):
     print(f"unknown fixture {fixture!r}; known: {sorted(FIXTURE_SETS)}",
           file=sys.stderr)
     return 1
-  language, query_set = FIXTURE_SETS[fixture]
+  language, query_name = FIXTURE_SETS[fixture]
+  query_set = QUERIES[query_name]
 
   rows = []
   passed = 0
@@ -578,7 +579,7 @@ def _run_query(config, language, query, expected, limit, timeout):
       proc = subprocess.run([
           sys.executable, "-m", "ai_librarian.cli", "--config-file", config, "search",
           query, "--lang", language, "--limit",
-          str(limit), "--json-out", out_path
+          str(limit), "--output", out_path
       ],
                             capture_output=True,
                             text=True,
