@@ -2,6 +2,10 @@
 #
 # fetch: pinned upstream repos (shallow-cloned into
 #   .chatty/scratch/e2e/repos/<name> by `run.py fetch`).
+#   Each entry pins an exact `sha` for reproducible GT snapshots, OR sets
+#   `head: true` to clone the remote default branch tip (no sha). `head`
+#   entries are for bring-up/debug only: ground-truth snapshots drift as
+#   upstream moves, so CI and score runs must use sha-pinned fixtures.
 # providers: workspaces for dependency packages (indexed before their
 #   consumers in offline mode, per the deps-first invariant). `prune`
 #   lists basenames removed only from the materialized BUILD copy; the

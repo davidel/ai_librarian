@@ -25,6 +25,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 import yaml
 
@@ -61,6 +64,42 @@ LANG_FIXTURES = {lang: name for name, (lang, _) in FIXTURE_SETS.items()}
 # fetch
 # --------------------------------------------------------------------------
 
+# Optional fetch accelerator. If a superproxy instance is reachable (a
+# machine-specific setup — NOT a project dependency), clones go through its
+# Git Smart HTTP route and bypass GitHub's unauthenticated-clone throttling.
+# When the proxy is absent or unreachable, we fall back to plain
+# github.com cloning; everything must keep working without it.
+SUPERPROXY_URL = os.environ.get("AI_LIBRARIAN_SUPERPROXY_URL",
+                                "http://host.docker.internal:9400")
+SUPERPROXY_TIMEOUT_S = 3
+
+
+def _proxy_clone_url(spec_url):
+  """Rewrite a github.com clone URL to the superproxy route, or None.
+
+  Returns None for non-github URLs or when no proxy is configured so the
+  caller can fall back to the direct URL. The probe only checks TCP
+  reachability; if the proxy dies mid-clone the git error surfaces as
+  usual and the caller falls back to the direct clone for that fixture.
+  """
+  if not SUPERPROXY_URL:
+    return None
+  parsed = urllib.parse.urlparse(spec_url)
+  if parsed.netloc != "github.com" or not parsed.path.startswith("/"):
+    return None
+  probe = urllib.request.Request(SUPERPROXY_URL, method="HEAD")
+  try:
+    # Any HTTP response (including 404 on /) proves the proxy is up.
+    urllib.request.urlopen(probe, timeout=SUPERPROXY_TIMEOUT_S)
+  except urllib.error.HTTPError:
+    pass
+  except (urllib.error.URLError, OSError):
+    return None
+  repo = parsed.path.strip("/")
+  if not repo.endswith(".git"):
+    repo += ".git"
+  return f"{SUPERPROXY_URL.rstrip('/')}/github-git/{repo}"
+
 
 def _run_git(args):
   subprocess.run(args, check=True)
@@ -74,6 +113,15 @@ def _fixture_sha(name):
     return yaml.safe_load(fh)["sha"]
 
 
+def _resolve_head(url):
+  """Current default-branch HEAD sha of a remote repo (via ls-remote)."""
+  out = subprocess.run(["git", "ls-remote", url, "HEAD"],
+                       check=True,
+                       capture_output=True,
+                       text=True).stdout
+  return out.split()[0]
+
+
 def cmd_fetch(args):
   names = args.fixtures or sorted(
       set(FETCH_SPECS) |
@@ -85,24 +133,56 @@ def cmd_fetch(args):
       continue
     spec = FETCH_SPECS[name]
     dest = os.path.join(CACHE, name)
+    # `head: true` clones the remote default-branch tip instead of the
+    # pinned sha (bring-up/debug only — see fixtures.yaml header).
+    at_head = spec.get("head") is True
+    pin = None if at_head else spec["sha"]
     if os.path.isdir(os.path.join(dest, ".git")):
       actual = subprocess.run(["git", "-C", dest, "rev-parse", "HEAD"],
                               capture_output=True,
                               text=True).stdout.strip()
-      if actual == spec["sha"]:
+      if at_head:
+        remote_head = _resolve_head(
+            clone_url := _proxy_clone_url(spec["url"]) or spec["url"])
+        if actual == remote_head:
+          print(f"{name}: cache OK at HEAD ({actual[:12]})")
+          continue
+        print(
+            f"{name}: HEAD moved: cache {actual[:12]} != remote "
+            f"{remote_head[:12]} — re-fetching",
+            file=sys.stderr)
+      elif actual == pin:
         print(f"{name}: cache OK ({actual[:12]})")
         continue
-      print(
-          f"{name}: SHA DRIFT: cache {actual[:12]} != pinned "
-          f"{spec['sha'][:12]} — re-fetching",
-          file=sys.stderr)
+      else:
+        print(
+            f"{name}: SHA DRIFT: cache {actual[:12]} != pinned "
+            f"{pin[:12]} — re-fetching",
+            file=sys.stderr)
       shutil.rmtree(dest)
+    else:
+      clone_url = _proxy_clone_url(spec["url"]) or spec["url"]
     os.makedirs(CACHE, exist_ok=True)
-    print(f"{name}: cloning {spec['url']} at {spec['sha'][:12]}")
+    # Proxy first, plain github.com clone as fallback (proxy is optional,
+    # machine-specific — see the SUPERPROXY_URL comment above).
+    where = "superproxy" if clone_url != spec["url"] else spec["url"]
+    what = "HEAD" if at_head else pin[:12]
+    print(f"{name}: cloning {where} at {what}")
     try:
-      _run_git(["git", "clone", "--no-checkout", spec["url"], dest])
-      _run_git(["git", "-C", dest, "fetch", "--depth", "1", "origin", spec["sha"]])
-      _run_git(["git", "-C", dest, "checkout", "FETCH_HEAD"])
+      try:
+        _run_git(["git", "clone", "--no-checkout", clone_url, dest])
+      except subprocess.CalledProcessError:
+        if clone_url != spec["url"]:
+          # Proxy is optional and may be down/stale — retry direct.
+          print(f"{name}: superproxy clone failed, falling back to "
+                f"{spec['url']}",
+                file=sys.stderr)
+          _run_git(["git", "clone", "--no-checkout", spec["url"], dest])
+        else:
+          raise
+      if not at_head:
+        _run_git(["git", "-C", dest, "fetch", "--depth", "1", "origin", pin])
+        _run_git(["git", "-C", dest, "checkout", "FETCH_HEAD"])
     except subprocess.CalledProcessError as error:
       print(f"{name}: fetch failed: {error}", file=sys.stderr)
       failed = True
