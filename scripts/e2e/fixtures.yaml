@@ -159,6 +159,7 @@ fixtures:
   fmt: [cpp, fmt]
   json: [cpp, json]
   ibex: [sv, ibex]
+  verilog-ethernet: [sv, verilog-ethernet]
 
 queries:
 
@@ -215,6 +216,21 @@ queries:
      "ibex_lockstep"],
     ["compressed 16-bit RISC-V instruction decoder expanding to 32-bit",
      "ibex_compressed_decoder"],
+  ]
+
+  verilog-ethernet: [
+    ["10-gigabit Ethernet MAC with AXI stream interfaces", "eth_mac_10g"],
+    ["gigabit Ethernet media access controller supporting MII GMII RGMII PHYs",
+     "eth_mac_1g"],
+    ["AXI stream frame receive path converting to internal bus",
+     "eth_axis_rx"],
+    ["combine Ethernet MAC header fields with AXIS payload and serialize the outgoing header",
+     "eth_axis_tx"],
+    ["frame check sequence CRC insert or strip on AXIS", "axis_eth_fcs"],
+    ["address resolution protocol cache and neighbor lookup", "arp"],
+    ["64-bit pipeline for UDP payload transmission over IPv4",
+     "udp_ip_tx_64"],
+    ["LFSR based pseudo random sequence generator", "lfsr"],
   ]
 
   attrs: [
