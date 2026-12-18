@@ -72,5 +72,4 @@ store:
   symbols_min: 1500
   edges_min: 30
 
-# --- store round-trip ---
 dep_tree_hash_stable: true

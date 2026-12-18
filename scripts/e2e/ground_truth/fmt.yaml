@@ -32,7 +32,6 @@ expected_files_present:
   - std.h
   - xchar.h
 
-# --- headline symbols (exact store ids) ---
 headline_symbols:
   - "local:fmt|fmt::basic_format_arg"
   - "local:fmt|fmt::basic_format_args"
@@ -67,7 +66,6 @@ anchor_edges:
   - ["local:fmt|fmt::basic_format_args::get", "local:fmt|fmt::basic_format_args::max_size"]
   - ["local:fmt|fmt::basic_string_view::starts_with#3", "local:fmt|fmt::basic_string_view::starts_with"]
 
-# --- store round-trip ---
 # Symbols: 2111 exact on the blessed corpus (90% of qualified C++
 # names carry the `::fmt::` prefix; the rest are extern "C" / file-
 # scope globals from fmt-c.h).

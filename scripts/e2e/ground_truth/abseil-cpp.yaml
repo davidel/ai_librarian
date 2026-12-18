@@ -90,7 +90,6 @@ expected_files_present:
   - absl/synchronization/mutex.h
   - absl/status/status.h
 
-# --- headline symbols (exact store ids) ---
 headline_symbols:
   - local:abseil-cpp|absl::Mutex
   - local:abseil-cpp|absl::Time
@@ -107,5 +106,4 @@ import_verdicts:
 
 anchor_edges: []
 
-# --- store round-trip ---
 dep_tree_hash_stable: true

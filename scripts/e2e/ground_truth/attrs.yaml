@@ -38,7 +38,6 @@ headline_symbols:
   - local:attrs|attr.exceptions.PythonTooOldError
   - local:attrs|attr._cmp.cmp_using
 
-# --- gate verdicts (sample) ---
 import_verdicts:
   python:attr: INTERNAL
   python:attr.validators: INTERNAL
@@ -47,7 +46,6 @@ import_verdicts:
   python:functools: KNOWN
   python:linecache: KNOWN
 
-# --- usage surface (frozen) ---
 usage_surface:
   abc: ["abc.update_abstractmethods"]
   re: ["re.compile"]
@@ -58,7 +56,6 @@ usage_surface:
   sys: ["sys._clear_type_descriptors", "sys._getframe",
         "sys._getframe(1).f_globals.get"]
 
-# --- graph edges (anchors hand-verified) ---
 anchor_edges:
   - ["local:attrs|attr._make.Attribute.__init__", "local:attrs|attr._make._determine_attrib_eq_order"]
   - ["local:attrs|attr._make._add_eq", "local:attrs|attr._make._make_eq_script"]
@@ -67,7 +64,6 @@ anchor_edges:
   - ["local:attrs|attr._funcs.asdict", "local:attrs|attr._funcs._asdict_anything"]
   - ["local:attrs|attr._cmp.cmp_using", "local:attrs|attr._cmp._make_init"]
 
-# --- store round-trip ---
 store:
   symbols_min: 240
   edges_min: 90

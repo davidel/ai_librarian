@@ -160,11 +160,6 @@ def _norm(verdict):
   return [verdict, None]
 
 
-# ---------------------------------------------------------------------------
-# N-series: naming (module_prefix + qualified name + symbol id)
-# ---------------------------------------------------------------------------
-
-
 def test_n1_python_src_layout_and_init_collapse(tmp_path):
   _write(tmp_path, "src/pkg/foo/bar/mod.py", "def helper():\n  pass\n")
   _write(tmp_path, "src/pkg/foo/bar/__init__.py", "def top():\n  pass\n")
@@ -218,11 +213,6 @@ def test_n5_empty_tree_every_language(tmp_path):
   empty.mkdir()
   for cls in (PythonAdapter, CppAdapter, SvAdapter):
     assert cls(str(empty)).detected_roots == ((), "unknown")
-
-
-# ---------------------------------------------------------------------------
-# L-series: verdict ladder / lanes
-# ---------------------------------------------------------------------------
 
 
 def test_l1_python_verdicts(tmp_path):
@@ -375,11 +365,6 @@ def test_l5_three_spellings_one_lane(tmp_path):
     store.close()
 
 
-# ---------------------------------------------------------------------------
-# R-series: file-relative resolution ladder
-# ---------------------------------------------------------------------------
-
-
 def test_r1_sv_include_in_verif_dir(tmp_path):
   store, stats, error = _run(
       tmp_path,
@@ -511,11 +496,6 @@ def test_r5_external_source_probe(tmp_path):
   (lookup / "eigen3").mkdir(parents=True)
   assert resolve_external_source("eigen3", [str(lookup)]) is not None
   assert resolve_external_source("eigen3", [str(tmp_path / "absent")]) is None
-
-
-# ---------------------------------------------------------------------------
-# K-series: persistence
-# ---------------------------------------------------------------------------
 
 
 def _symbol_ids(store):

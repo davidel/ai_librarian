@@ -62,10 +62,6 @@ QUERIES_AGENT = REGISTRY_DATA.get("queries_agent", {})
 FIXTURE_SETS = REGISTRY_DATA["fixtures"]
 LANG_FIXTURES = {lang: name for name, (lang, _) in FIXTURE_SETS.items()}
 
-# --------------------------------------------------------------------------
-# fetch
-# --------------------------------------------------------------------------
-
 # Optional fetch accelerator. If a superproxy instance is reachable (a
 # machine-specific setup — NOT a project dependency), clones go through its
 # Git Smart HTTP route and bypass GitHub's unauthenticated-clone throttling.
@@ -203,11 +199,6 @@ def cmd_fetch(args):
       print(f"{name}: fetch failed: {error}", file=sys.stderr)
       failed = True
   return 1 if failed else 0
-
-
-# --------------------------------------------------------------------------
-# offline index + ground-truth checks
-# --------------------------------------------------------------------------
 
 
 def _materialize(dep):
@@ -463,11 +454,6 @@ def cmd_index_offline(args):
   return 1 if failures else 0
 
 
-# --------------------------------------------------------------------------
-# online index + query scoring
-# --------------------------------------------------------------------------
-
-
 def cmd_index_online(args):
   """Index via the real CLI. Dry-run first reports the offline estimate."""
   fixture = args.fixture
@@ -637,11 +623,6 @@ def _run_query(config, language, query, expected, limit, timeout):
       result["rank"] = rank
       break
   return result
-
-
-# --------------------------------------------------------------------------
-# entry
-# --------------------------------------------------------------------------
 
 
 def main():

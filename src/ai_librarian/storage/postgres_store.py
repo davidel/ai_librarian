@@ -248,8 +248,6 @@ class PostgresIndexStore(IndexStore):
       self.close()
       raise
 
-  # ---- Connection & schema --------------------------------------------
-
   def _connect(self):
     self._conn = psycopg.connect(self._uri, autocommit=True)
 
@@ -293,8 +291,6 @@ class PostgresIndexStore(IndexStore):
     self._embedding_dimension = int(merged["embedding_dimension"] or _DEFAULT_DIM)
     if needs_write or merged != pinned:
       self.pin_config(merged)
-
-  # ---- KV primitives ---------------------------------------------------
 
   def _require_kind(self, kind):
     if kind in _KV_KINDS:
@@ -378,8 +374,6 @@ class PostgresIndexStore(IndexStore):
       row = self._conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
     return row[0]
 
-  # ---- Bookkeeping markers & pinned config ------------------------------
-
   def set_completed(self, marker):
     """Record that the named pipeline stage/package is complete."""
     with self._write_scope():
@@ -411,8 +405,6 @@ class PostgresIndexStore(IndexStore):
           " ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
           (_PINNED_CONFIG_KEY, Json(config)),
       )
-
-  # ---- Source files -----------------------------------------------------
 
   def get_file(self, package_id, relative_path):
     """Return stored source text for one file, or None when absent."""
@@ -478,8 +470,6 @@ class PostgresIndexStore(IndexStore):
         removed = len(stale)
       self._gc_unreferenced_blobs()
     return removed
-
-  # ---- Domain methods ----------------------------------------------------
 
   def upsert_symbol(self, symbol, dependencies=(), embedding=None, filestamps=()):
     """One-transaction symbol upsert (KV + relational + FTS + vec +
@@ -643,8 +633,6 @@ class PostgresIndexStore(IndexStore):
       self._conn.execute("DELETE FROM packages WHERE package_id = %s", (package_id,))
       self._conn.execute("DELETE FROM kv_package WHERE key = %s", (package_id,))
 
-  # ---- Search ---------------------------------------------------------
-
   def _search_text(self, query, language, limit=10):
     """tsvector search restricted to one language, up to `limit` hits.
 
@@ -690,8 +678,6 @@ class PostgresIndexStore(IndexStore):
           ("[" + ",".join(repr(float(x)) for x in embedding) + "]", language,
            limit)).fetchall()
     return [{"symbol_id": r[0], "score": -float(r[1])} for r in rows]
-
-  # ---- Transactions & lifecycle -----------------------------------------
 
   def _transaction(self):
     return _ConnectionTransaction(self)

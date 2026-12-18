@@ -68,9 +68,6 @@ def _symbols(tmp_path, source, rel="rtl/top.sv"):
   return _by_name(_serve(tmp_path, [rel]))
 
 
-# ---------------------------------------------------------- adapter hooks --
-
-
 def test_registry_routes_sv_extensions():
   for path in ("top.sv", "rtl/defs.svh", "legacy.v", "legacy.vh"):
     assert get_adapter(path) is SvAdapter
@@ -136,9 +133,6 @@ def test_interpretation_snippets_by_kind():
       "qualified_name": "pkg::f"
   }, {})
   assert function is None
-
-
-# ------------------------------------------------------------- extraction --
 
 
 def test_extracts_module_interface_package(tmp_path):
@@ -333,9 +327,6 @@ def test_malformed_source_degrades_without_crashing(tmp_path):
   outcome = _serve(tmp_path, ["rtl/top.sv"])
   assert outcome.backend == "slang-session"
   assert isinstance(outcome.symbols, tuple)
-
-
-# ------------------------------------------- extern/DPI/out-of-class --
 
 
 def test_extern_prototypes_alone_are_bodyless_methods(tmp_path):

@@ -42,7 +42,6 @@ expected_files_present:
   - nlohmann/ordered_map.hpp
   - nlohmann/detail/macro_scope.hpp
 
-# --- headline symbols (exact store ids) ---
 headline_symbols:
   - local:nlohmann-json|nlohmann::basic_json
   - local:nlohmann-json|nlohmann::json_pointer
@@ -68,5 +67,4 @@ anchor_edges:
   - ["local:nlohmann-json|nlohmann::basic_json::is_primitive", "local:nlohmann-json|nlohmann::basic_json::is_number"]
   - ["local:nlohmann-json|nlohmann::basic_json::is_structured", "local:nlohmann-json|nlohmann::basic_json::is_array"]
 
-# --- store round-trip ---
 dep_tree_hash_stable: true

@@ -95,5 +95,4 @@ store:
   edges_min: 120
   completion_markers: true
 
-# --- store round-trip ---
 dep_tree_hash_stable: true

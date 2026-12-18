@@ -10,7 +10,6 @@ prune:
   - _main.py
 # Nested deps-first chain (depth 2): the first fixture whose provider
 # graph is transitive (httpx -> httpcore -> h11/certifi; httpx -> anyio
-# -> certifi). Providers are indexed into the same store BEFORE the
 # consumer; _main.py (the CLI: click/rich/pygments) is pruned via
 # `prune` on the PROVIDERS entry, as are httpcore's optional h2/
 # socksio/trio extras and anyio's trio backend.
@@ -93,5 +92,4 @@ store:
   edges_min: 300
   completion_markers: true
 
-# --- store round-trip ---
 dep_tree_hash_stable: true

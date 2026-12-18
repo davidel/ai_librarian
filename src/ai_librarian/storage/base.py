@@ -201,8 +201,6 @@ class IndexStore:
     """
     return []
 
-  # ---- Domain-level symbol operations ---------------------------------
-  #
   # These are the operations the indexer and query pipeline actually
   # use. A conforming backend MUST implement all of them; they may map
   # to several internal writes, but the effects of one call must be
@@ -243,8 +241,6 @@ class IndexStore:
     """
     raise NotImplementedError
 
-  # ---- Domain-level package operations --------------------------------
-
   def upsert_package(self, package):
     """Persist one `models.PackageRecord`, replacing any prior record
     with the same id."""
@@ -260,8 +256,6 @@ class IndexStore:
     stored source files, and every dependency edge touching the
     package's symbols."""
     raise NotImplementedError
-
-  # ---- Lifecycle -------------------------------------------------------
 
   def close(self):
     """Release backend resources (connections, pools). Default no-op;

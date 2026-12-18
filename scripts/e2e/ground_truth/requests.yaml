@@ -51,7 +51,6 @@ expected_files_present:
   - idna/core.py
   - certifi/core.py
 
-# --- headline symbols (exact store ids) ---
 headline_symbols:
   - local:requests|requests.api.request
   - local:requests|requests.sessions.Session
@@ -64,7 +63,6 @@ headline_symbols:
   - local:certifi|certifi.core.exit_cacert_ctx
   - local:idna|idna.codec.Codec
 
-# --- gate verdicts (sample) ---
 # The provider roots resolve as INTERNAL (indexed packages in the same
 # store) — the deps-first invariant in action.
 import_verdicts:
@@ -72,7 +70,6 @@ import_verdicts:
   python:certifi: INTERNAL
   python:idna: INTERNAL
 
-# --- usage surface (anchors hand-verified) ---
 # call_sites is exact on the blessed corpus (12 HTTPAdapter-
 # initiated urllib3 call sites); symbols is a sample.
 usage_surface:
@@ -92,5 +89,4 @@ anchor_edges:
   - ["local:requests|requests.adapters.HTTPAdapter.send", "local:requests|requests.adapters.HTTPAdapter.build_response"]
   - ["local:requests|requests.sessions.Session.request", "local:requests|requests.sessions.Session.prepare_request"]
 
-# --- store round-trip ---
 dep_tree_hash_stable: true

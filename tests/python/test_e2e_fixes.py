@@ -138,7 +138,6 @@ def test_cpp_dir_anchor_resolves_nested_quoted_include(store, clang, tmp_path):
   assert verdicts["cpp:detail/base.h"] == ["INTERNAL", None]
 
 
-# --- fix 2: function pointers/arrays must not crash extraction -------
 # Function-pointer declarators have no simple name node; the walker
 # used to return symbols without names, crashing disambiguate_overloads
 # downstream.
@@ -226,7 +225,6 @@ def test_ifdef_branch_descent_finds_classes():
   assert "sep_codec::parse" in names
 
 
-# --- fix 6: zero-symbol parses surface in stats["parse_errors"] ------
 # Before the fix, a file devolving into one tree-sitter ERROR node
 # vanished with no signal: parse_errors was never populated.
 
@@ -258,7 +256,6 @@ def test_clean_package_has_no_parse_errors(store, clang, tmp_path):
   assert stats["parse_errors"] == {}
 
 
-# --- fix 7: friend declarations with long class-name return types -----
 # tree-sitter parses ``friend json_pointer operator/(...)`` as a
 # qualified_identifier whose text is ``json_pointer operator/`` (return
 # type + name, NO ``::``). The out-of-line member split crashed with
