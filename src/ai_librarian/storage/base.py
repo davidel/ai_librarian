@@ -12,6 +12,7 @@ import contextlib
 
 __all__ = [
     "CAP_ATOMIC_MULTI_KEY",
+    "CAP_EVENTUAL_SEARCH",
     "CAP_TEXT_SEARCH",
     "CAP_VECTOR_SEARCH",
     "Capability",
@@ -25,6 +26,7 @@ __all__ = [
 CAP_TEXT_SEARCH = "text_search"
 CAP_VECTOR_SEARCH = "vector_search"
 CAP_ATOMIC_MULTI_KEY = "atomic_multi_key"
+CAP_EVENTUAL_SEARCH = "eventual_search"
 
 
 class Capability:
@@ -38,6 +40,7 @@ class Capability:
   TEXT_SEARCH = CAP_TEXT_SEARCH
   VECTOR_SEARCH = CAP_VECTOR_SEARCH
   ATOMIC_MULTI_KEY = CAP_ATOMIC_MULTI_KEY
+  EVENTUAL_SEARCH = CAP_EVENTUAL_SEARCH
 
 
 class UnsupportedCapabilityError(RuntimeError):
@@ -80,7 +83,11 @@ class IndexStore:
     raise NotImplementedError
 
   def scan(self, kind):
-    """Yield every key stored under `kind`."""
+    """Yield every JSON record (deserialized value) stored under `kind`.
+
+    Ordering is backend-defined; callers must not rely on any
+    particular key order.
+    """
     raise NotImplementedError
 
   def kind_size(self, kind):
@@ -104,8 +111,11 @@ class IndexStore:
 
     When ``keep_paths`` is None, every reference for the package is
     removed. Otherwise only references outside ``keep_paths`` are
-    removed. Unreferenced content blobs are garbage-collected.
-    Returns the number of file references removed.
+    removed. Unreferenced content blobs are garbage-collected —
+    immediately on some backends, deferred or best-effort on
+    others (e.g. object stores); the file-reference removal itself
+    is always observed immediately. Returns the number of file
+    references removed.
     """
     raise NotImplementedError
 
@@ -136,17 +146,39 @@ class IndexStore:
     raise NotImplementedError
 
   def search_text(self, query, language, limit=10):
-    """Full-text search over one language's indexed symbol text; returns
-    up to `limit` hits. `language` is a required canonical key
-    (`models.LANGUAGE_TAGS`). Raises `UnsupportedCapabilityError` if not
-    supported."""
+    """Full-text search over one language's indexed symbol text.
+
+    `language` is a required canonical key (`models.LANGUAGE_TAGS`).
+    Raises `UnsupportedCapabilityError` if not supported.
+
+    Returns up to `limit` hits, each a dict of the exact shape
+    ``{"symbol_id": str, "score": float}``, sorted descending by
+    score. Higher score always means a better match; absolute
+    magnitudes are backend-specific and must never be compared
+    across backends or queries — consumers should rely on rank
+    order only (e.g. for reciprocal-rank fusion). Hit counts are
+    best-effort: backends with approximate retrieval may return
+    fewer than `limit` even when more matches exist.
+    """
     raise NotImplementedError
 
   def search_vector(self, embedding, language, limit=10):
-    """Vector (semantic) search over one language's symbol embeddings;
-    returns up to `limit` hits. `language` is a required canonical key
-    (`models.LANGUAGE_TAGS`). Raises `UnsupportedCapabilityError` if not
-    supported."""
+    """Vector (semantic) search over one language's symbol embeddings.
+
+    `language` is a required canonical key (`models.LANGUAGE_TAGS`).
+    Raises `UnsupportedCapabilityError` if not supported.
+
+    Returns up to `limit` hits, each a dict of the exact shape
+    ``{"symbol_id": str, "score": float}``, sorted descending by
+    score. Higher score always means a better match (raw distance
+    and similarity metrics alike must be monotonic-mapped onto
+    that direction); absolute magnitudes are backend-specific and
+    must never be compared across backends or queries — consumers
+    should rely on rank order only (e.g. for reciprocal-rank
+    fusion). Results may be approximate on backends using ANN
+    indexes, and hit counts are best-effort: fewer than `limit`
+    may be returned even when more neighbors exist.
+    """
     raise NotImplementedError
 
   def transaction(self):
@@ -160,8 +192,88 @@ class IndexStore:
 
     Purely additive evidence attached by the indexer; a missing symbol
     or an empty edge set is an empty result, not an error.
+
+    Edge targets are not guaranteed referentially intact: after a
+    symbol or package deletion, backends without cheap reverse-edge
+    removal may still report IDs whose `get_symbol` now returns
+    None — callers must treat a missing dependency target as a
+    dangling edge and skip it.
     """
     return []
+
+  # ---- Domain-level symbol operations ---------------------------------
+  #
+  # These are the operations the indexer and query pipeline actually
+  # use. A conforming backend MUST implement all of them; they may map
+  # to several internal writes, but the effects of one call must be
+  # observed atomically or not at all (a symbol must never appear
+  # half-written to a concurrent reader).
+
+  def upsert_symbol(self, symbol, dependencies=(), embedding=None, filestamps=()):
+    """Persist one symbol record and everything attached to it.
+
+    Args:
+      symbol: `models.ExtractedSymbol` record to persist.
+      dependencies: callee `symbol_id` strings to (re)attach as the
+        symbol's complete outgoing edge set.
+      embedding: optional vector to index for `search_vector`; a
+        backend whose vector index dimension disagrees with the
+        embedding raises `EmbeddingDimensionError` before any part
+        of the symbol is searchable.
+      filestamps: optional (path, mtime) pairs pinning the source
+        files the symbol was extracted from.
+
+    Implementations must keep the KV record and any search/vector
+    indexes consistent: after this call returns, `get_symbol` sees
+    the new record. Search-index visibility may lag on backends
+    declaring `CAP_EVENTUAL_SEARCH` (external engines).
+    """
+    raise NotImplementedError
+
+  def get_symbol(self, symbol_id):
+    """Return the persisted symbol record for `symbol_id`, or None."""
+    raise NotImplementedError
+
+  def delete_symbol(self, symbol_id):
+    """Remove a symbol and its attached search/vector/edge records.
+
+    Reverse dependency edges pointing *at* the deleted symbol may
+    linger on backends without cheap reverse-edge removal; callers
+    must tolerate dangling IDs (see `dependencies`).
+    """
+    raise NotImplementedError
+
+  # ---- Domain-level package operations --------------------------------
+
+  def upsert_package(self, package):
+    """Persist one `models.PackageRecord`, replacing any prior record
+    with the same id."""
+    raise NotImplementedError
+
+  def get_package(self, package_id):
+    """Return the persisted package record for `package_id`, or None."""
+    raise NotImplementedError
+
+  def delete_package(self, package_id):
+    """Purge a package and everything hanging off it: its symbols
+    (including search/vector rows and indexer side records), its
+    stored source files, and every dependency edge touching the
+    package's symbols."""
+    raise NotImplementedError
+
+  # ---- Lifecycle -------------------------------------------------------
+
+  def close(self):
+    """Release backend resources (connections, pools). Default no-op;
+    connection-oriented backends override this."""
+    return None
+
+  def __enter__(self):
+    return self
+
+  def __exit__(self, exc_type, exc_value, traceback):
+    self.close()
+    return False
 
 
 def _require_capability(store, name):
@@ -172,22 +284,24 @@ def _require_capability(store, name):
 
 
 def parse_index_store_uri(uri):
-  """Split an `index_store_uri` into `(scheme, path)`.
+  """Split an `index_store_uri` into `(scheme, rest)`.
 
-  One leading `//` is stripped from the path, so `sqlite:<path>`,
-  `sqlite://<path>` and `sqlite:///<path>` all yield the same path.
+  `rest` is the raw remainder of the URI after the first `:`, left
+  untouched: network-backed schemes keep their authority component
+  (`mongodb://host:27017/db` -> `//host:27017/db`). Interpretation
+  of `rest` is entirely up to the backend — the sqlite backend
+  strips leading `//` so its local file forms (`sqlite:<path>`,
+  `sqlite://<path>`, `sqlite:///<path>`) all yield the same path.
   Raises `UnsupportedCapabilityError` when `uri` has no `<scheme>:`
   prefix. The scheme is not validated and `~` is not expanded here —
   dispatch (`open_index_store`) and the consumers own those, as
   before.
   """
-  scheme, sep, path = uri.partition(":")
+  scheme, sep, rest = uri.partition(":")
   if not sep:
     raise UnsupportedCapabilityError(
         f"The index_store_uri {uri!r} lacks a scheme (expected `sqlite:...`)")
-  if path.startswith("//"):
-    path = path[2:]
-  return scheme, path
+  return scheme, rest
 
 
 def open_index_store(uri, **kwargs):

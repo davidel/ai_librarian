@@ -77,17 +77,22 @@ def test_capabilities(store):
 
 
 def test_parse_index_store_uri():
+  # `rest` is the raw remainder after the first `:`: network schemes
+  # keep their `//authority`, only the sqlite backend strips it.
   cases = [
       ("sqlite:.chatty/scratch/e2e/build/index.db",
        ("sqlite", ".chatty/scratch/e2e/build/index.db")),
       ("sqlite://.chatty/scratch/e2e/build/index.db",
-       ("sqlite", ".chatty/scratch/e2e/build/index.db")),
-      ("sqlite:///tmp/abs/index.db", ("sqlite", "/tmp/abs/index.db")),
+       ("sqlite", "//.chatty/scratch/e2e/build/index.db")),
+      ("sqlite:///tmp/abs/index.db", ("sqlite", "///tmp/abs/index.db")),
       ("sqlite:/tmp/abs/index.db", ("sqlite", "/tmp/abs/index.db")),
-      ("sqlite://~/.ai_librarian/index.db", ("sqlite", "~/.ai_librarian/index.db")),
+      ("sqlite://~/.ai_librarian/index.db", ("sqlite", "//~/.ai_librarian/index.db")),
       ("sqlite::memory:", ("sqlite", ":memory:")),
       ("sqlite:", ("sqlite", "")),
       ("rocksdb:/tmp/whatever.db", ("rocksdb", "/tmp/whatever.db")),
+      ("mongodb://host:27017/db", ("mongodb", "//host:27017/db")),
+      ("mongodb+srv://cluster.example/db", ("mongodb+srv", "//cluster.example/db")),
+      ("redis://host:6379/0", ("redis", "//host:6379/0")),
   ]
   for uri, expected in cases:
     assert parse_index_store_uri(uri) == expected

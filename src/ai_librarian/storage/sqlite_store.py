@@ -221,7 +221,11 @@ class SQLiteIndexStore(IndexStore):
     except UnsupportedCapabilityError:
       pass
     if scheme == "sqlite":
-      path = parsed
+      # Local file form: strip one leading `//` so `sqlite:<path>`,
+      # `sqlite://<path>` and `sqlite:///<path>` all resolve to the
+      # same path. Network schemes are untouched by the parser, so
+      # this strip belongs here and only here.
+      path = parsed[2:] if parsed.startswith("//") else parsed
     else:
       path = uri[2:] if uri.startswith("//") else uri
     self.path = _expand_user_path(path)
