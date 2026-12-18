@@ -660,7 +660,7 @@ class PythonAdapter(LanguageAdapter):
     under other roots would not resolve. Resolution uses the same
     segment resolver as naming (longest matching root segment
     anywhere in the path), so a ``src/``-layout file resolves
-    exactly the module ``extract_file`` minted.
+    exactly the module the per-file extraction minted.
     """
     coordinates = record.get("coordinates") or {}
     relative_path = coordinates.get("relative_path") or ""
@@ -714,13 +714,28 @@ class PythonAdapter(LanguageAdapter):
       return f"{base}.{qualified_name}"
     return f"{module}.{qualified_name}"
 
-  def extract_file(self, file_path, content, package_root=None):
-    """Extract top-level defs/classes with their methods.
+  def parse(self, files):
+    """Parse the package's Python files, one tree-sitter walk each.
 
-    Purely structural: ``package_root`` is accepted for interface
-    parity with the other adapters and ignored — no on-disk includes
-    to resolve.
+    Python is semantically self-contained per file: no includes, no
+    macros, no elaboration — so the whole batch is just N independent
+    in-process structural walks. No worker is involved
+    (``WORKER_KIND is None``); file texts come from ``parse_ctx.texts``
+    when the caller pre-read them, else from disk.
     """
+    texts = self.parse_ctx.texts if self.parse_ctx is not None else {}
+    results = {}
+    for rel in files:
+      content = texts.get(rel)
+      if content is None:
+        full = os.path.join(self.package_root, *rel.split("/"))
+        with open(full, "rb") as handle:
+          content = handle.read().decode("utf-8", errors="replace")
+      results[rel] = self._parse_one(rel, content)
+    return results
+
+  def _parse_one(self, file_path, content):
+    """Structural walk of one file (the old per-file extraction)."""
     # tree-sitter imports are deferred: the C-extension import costs
     # ~10ms and parsing/ is imported by tools that never parse.
     from tree_sitter import Language, Parser
@@ -1029,7 +1044,7 @@ class PythonAdapter(LanguageAdapter):
     methods = []
     if body is not None:
       for child in body.named_children:
-        # Same decorated_definition unwrapping as extract_file: class
+        # Same decorated_definition unwrapping as the per-file walk: class
         # bodies wrap decorated methods identically (probe: wrapper
         # carries decorator children, the def is the last child).
         if child.type == "decorated_definition":

@@ -5,7 +5,7 @@ Extracts free functions, classes/structs, namespaces (qualified with
 and *defined out of line* (``Shape::helper()``). Because a C++ symbol
 often spans two files — declaration in a header, definition in an
 ``.cpp`` — extraction is per-file here and **merge happens at the
-package level** (see ``merge_header_and_impl``): `extract_file` marks
+package level** (see ``merge_header_and_impl``): per-file extraction marks
 body-less member declarations so the merge step can pair them with
 their out-of-line definitions.
 
@@ -22,22 +22,21 @@ local) so the ImportGate can distinguish them later:
   - cpp_system: #include <vector> -> KNOWN (language header)
   - cpp_local: #include "foo.h" -> INTERNAL (same package) or EXTERNAL
 
-Symbol span coverage: the session walk attributes each cursor by
+Symbol span coverage: the clang pass attributes each cursor by
 ``cursor.location.file``, so headers pulled in by multiple TUs are
-attributed to their defining file — not over-attributed to the rescue
-target like the old per-file wrapper parse did.
+attributed to their defining file.
 
-Why per-file extraction with package-level merge: a C++ symbol's
-declaration and definition often live in different files. The adapter
-extracts what's visible in one TU; `merge_header_and_impl` (called at
-the pipeline level) pairs body-less declarations with their
-to produce complete symbol records.
+Why package-level merge: a C++ symbol's declaration and definition
+often live in different files. The passes extract what is visible in
+one TU; `merge_header_and_impl` (called at the pipeline level) pairs
+body-less declarations with their out-of-line definitions to produce
+complete symbol records.
 
 Design notes:
 
-* *Why merge at package level, not inside `extract_file`?* A single
-  ``extract_file`` call sees one file; pairing a header with its impl
-  requires the whole file set. Keeping `extract_file` pure per-file
+ * *Why merge at package level, not per file?* A single
+  per-file call sees one file; pairing a header with its impl
+  requires the whole file set. Keeping per-file extraction pure
   ("the adapter never touches the filesystem") and making the
   merge a pure function of ``list[ParseResult]`` keeps both testable.
 * *Why `#include <x>` vs `#include "x"` split?* Angle-bracket includes
@@ -52,12 +51,36 @@ Design notes:
 
 import os
 
-from ai_librarian.parsing.base import LanguageAdapter, register_adapter
+from ai_librarian.models import ModuleImports
+from ai_librarian.parsing.base import (
+    LanguageAdapter,
+    ParseError,
+    ParseResult,
+    register_adapter,
+)
 from ai_librarian.parsing.cpp.compile_db import _entry_rel, load_compile_db
 from ai_librarian.parsing.cpp.cpp_scan import _CppScanMixin
 from ai_librarian.parsing.cpp.cpp_walk import _CppWalkMixin
+from ai_librarian.parsing.proto import ParseRequest
 
 __all__ = ["CppAdapter", "merge_header_and_impl"]
+
+
+def _header_from_payload(payload):
+  """ModuleHeader from a worker's ``headers_by_file`` entry (or None).
+
+  The wire payload is a plain dict (constants/using/import lists);
+  ``None`` or an empty payload maps to the empty ModuleHeader.
+  """
+  from ai_librarian.parsing.base import ModuleHeader
+
+  if not payload:
+    return None
+  return ModuleHeader(import_lines=tuple(payload.get("import_lines") or ()),
+                      bindings=(),
+                      using_directives=tuple(payload.get("using_directives") or ()),
+                      constants=tuple(
+                          tuple(pair) for pair in payload.get("constants") or ()))
 
 
 def _resolve_file(file_path, package_root):
@@ -119,14 +142,14 @@ _COMPILER_INTERNAL_DIRS = frozenset((
 
 @register_adapter
 class CppAdapter(_CppScanMixin, _CppWalkMixin, LanguageAdapter):
-  """tree-sitter-cpp extractor; see module docstring for semantics.
+  """libclang extractor; see module docstring for semantics.
 
-  The semantic rescue cascade runs through ``self.rescue_fn`` — the
-  hook the caller injected (constructor arg; the pipeline routes it
-  through the spawned parse children, so this adapter never links
-  libclang itself). There is no module-global fallback: without the
-  hook, a suspect file silently degrades to its structural result
-  (the documented fallback contract).
+  All parsing is clang semantics through the worker wiring in
+  ``self.parse_ctx`` (one whole-package pass plus synthetic
+  single-file passes for stragglers; see `parse`). The adapter never
+  links libclang itself — the isolation rule: the parse child does.
+  Without a wired context, `parse` raises (no structural fallback
+  exists to degrade into).
 
   The adapter also implements this language's import grammar for every
   downstream stage (see ``base.LanguageAdapter`` for the hook
@@ -164,44 +187,122 @@ class CppAdapter(_CppScanMixin, _CppWalkMixin, LanguageAdapter):
   LANGUAGE_NAME = "cpp"
   EXTENSIONS = (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".h", ".hxx")
   IMPORT_GROUPS = ("cpp_local", "cpp_system")
-  REQUIRES_SESSION_PARSE = True
-  SESSION_BACKEND = "libclang-ng"
+  WORKER_KIND = "clang"
   DECLARED_FILE_ATTRIBUTION = True
   MANIFEST_KINDS = ("cmake", "conanfile", "vcpkg")
   #: Name-only fallback for case 2 when no toolchain is probeable
   #: (see the module-level GOVERNING RULE comment).
   BUILTIN_ROOTS = _COMPILER_INTERNAL_DIRS
 
-  def extract_file(self, file_path, content, package_root=None):
-    """Extract symbols + includes from one C++ source file.
+  def parse(self, files):
+    """Parse the package's C++ files, clang-only.
 
-    Cascade: the fast structural (tree-sitter) parse runs first; only
-    *suspect* results — a file whose real code yields zero symbols, or
-    a parse carrying the bogus-``namespace``-function mark — are
-    re-extracted through the libclang semantic backend (real
-    preprocessor: macro-opened namespaces like ``FMT_BEGIN_NAMESPACE``
-    resolve correctly there). Routing is a pure function of
-    (path, content), so file stamps and ``dep_tree_hash`` stay stable
-    run-to-run.
+    Every file is extracted by libclang semantics — one whole-package
+    pass when a compile DB (or heuristic flags) resolves the batch,
+    plus one synthetic single-file pass per file the package pass did
+    not cover (stray headers, orphans, files with no flag group). The
+    tree-sitter structural cascade is gone: C++ attribution needs the
+    real preprocessor, and a per-file structural spelling-walk cannot
+    provide it. Files the semantic pass cannot parse at all are
+    returned as ``None`` (soft failure, caller records it); a missing
+    worker raises — there is no structural fallback to degrade into.
     """
-    structural, tree, source_bytes = self._extract_structural(file_path, content)
-    if not self._is_suspect(source_bytes, tree, structural.symbols):
-      return structural
-    try:
-      target = _resolve_file(file_path, package_root)
-      rescued = self.rescue_fn(target, content, package_root)
-      if rescued is not None and rescued.symbols:
-        return rescued
-    except Exception:  # noqa: BLE001 — fallback is the documented contract
-      pass
-    return structural
+    if self.parse_ctx is None or self.parse_ctx.run_parse is None:
+      raise ParseError("C++ parse requires a wired parse context "
+                       "(worker dispatch); got none")
+    covered, results = self._package_pass(files)
+    stragglers = [rel for rel in files if rel not in covered]
+    for rel in stragglers:
+      results[rel] = self._single_file_pass(rel)
+    return results
 
-  def resolve_backend(self, file_path, content):
-    """Route C++ files through the cascade (see `extract_file`)."""
-    structural, tree, source_bytes = self._extract_structural(file_path, content)
-    if self._is_suspect(source_bytes, tree, structural.symbols):
-      return "libclang"
-    return "tree_sitter"
+  def _package_pass(self, files):
+    """One whole-package clang pass; ``({covered}, {rel: result})``.
+
+    Returns the set of files the pass attributed symbols/imports to,
+    plus a ParseResult for each of them. ``None`` results (files the
+    session parsed but found nothing for) are kept as real results —
+    an empty-but-parsed file is a valid outcome, distinct from a soft
+    failure.
+    """
+    workspace = os.path.realpath(self.package_root)
+    ctx = self.parse_ctx
+    flag_groups = (ctx.flag_groups_for(workspace)
+                   if ctx.flag_groups_for is not None else None)
+    request = ParseRequest(
+        package_root=workspace,
+        files=tuple(files),
+        texts_by_rel=None,
+        cache_dir=ctx.session_cache_dir,
+        flag_groups=flag_groups,
+        flags_schema=(ctx.flags_schema_for(flag_groups)
+                      if ctx.flags_schema_for is not None else None),
+        include_dirs=ctx.env_include_dirs,
+        backend="clang",
+    )
+    reply = ctx.run_parse(request)
+    if reply.failure is not None:
+      raise ParseError(f"clang package pass failed: "
+                       f"{reply.failure.reason} ({reply.failure.detail})")
+    outcome = reply.outcome
+    ctx.record_outcome(outcome)
+    headers = outcome.headers_by_file or {}
+    results = {}
+    for rel in files:
+      symbols = [s for s in outcome.symbols if s.relative_path == rel]
+      imports = outcome.imports_by_file.get(rel) or ()
+      header = _header_from_payload(headers.get(rel))
+      covered = bool(symbols) or rel in outcome.imports_by_file
+      if covered:
+        results[rel] = ParseResult(symbols=symbols,
+                                   module_imports=ModuleImports.build(
+                                       imports=self.session_import_groups(imports)),
+                                   module_header=header,
+                                   backend="clang-session")
+    return (set(results), results)
+
+  def _single_file_pass(self, rel):
+    """One synthetic single-file clang pass for a package-pass straggler.
+
+    Mirrors the old rescue ladder: dispatch one file through the
+    worker, keep only ``rel``'s symbols/imports. Returns ``None`` when
+    the pass yields nothing for the file (soft failure — the caller
+    records a parse exception; the run continues).
+    """
+    ctx = self.parse_ctx
+    content = ctx.texts.get(rel)
+    if content is None:
+      try:
+        full = _resolve_file(rel, self.package_root)
+        with open(full, "rb") as handle:
+          content = handle.read().decode("utf-8", errors="replace")
+      except (FileNotFoundError, OSError):
+        return None
+    request = ParseRequest(
+        package_root=os.path.realpath(self.package_root),
+        files=[rel],
+        texts_by_rel={rel: content},
+        cache_dir=ctx.session_cache_dir,
+        flag_groups=None,
+        flags_schema=None,
+        include_dirs=ctx.env_include_dirs,
+        backend="clang",
+    )
+    reply = ctx.run_parse(request)
+    if reply.failure is not None:
+      return None
+    outcome = reply.outcome
+    symbols = [s for s in outcome.symbols if s.relative_path == rel]
+    if not symbols:
+      return None
+    imports = outcome.imports_by_file.get(rel) or ()
+    header = (outcome.headers_by_file.get(rel) or None
+              if outcome.headers_by_file else None)
+    return ParseResult(
+        symbols=symbols,
+        module_imports=ModuleImports.build(imports=self.session_import_groups(imports)),
+        module_header=_header_from_payload(header),
+        backend="clang-session")
 
   @staticmethod
   def import_roots(raw_import):

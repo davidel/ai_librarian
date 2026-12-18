@@ -21,8 +21,9 @@ ParseOutcome = namedtuple(
     "ParseOutcome",
     [
         "symbols", "resolve_events", "imports_by_file", "parse_time_s", "backend",
-        "tus_parsed", "files_covered"
+        "tus_parsed", "files_covered", "headers_by_file"
     ],
+    defaults=[None, 0, 0, None],
 )
 
 #: One ``#include`` resolution event. ``resolved_path`` is the absolute

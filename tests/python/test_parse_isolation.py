@@ -247,57 +247,27 @@ def test_cpp_package_without_clang_session_refuses_to_index(tmp_path):
     IndexPipeline(SQLiteIndexStore(":memory:"), _gateway(), package, str(root)).run()
 
 
-def test_parse_stage_rescues_a_file_through_the_runner(tmp_path, monkeypatch):
-  """The per-file rescue ladder re-enters the same parse runner.
+def test_parse_stage_batches_files_through_the_runner(tmp_path):
+  """The stage dispatches the package batch through the wired runner.
 
-  Driven through the stage's public `run()` surface: the session
-  executor is captured (empty coverage, no real spawn) and a fake
-  parse pool records the rescue `ParseRequest`, replying with a
-  success outcome built from the real C++ adapter.
+  Driven through the stage's public `run()` surface: the parse pool is
+  captured (a real serve call over the batch request) and the results
+  come back as session-shaped ParseResults keyed by relative path.
   """
-  import ai_librarian.indexer.parse_stage as parse_stage_module
   from ai_librarian.indexer.parse_stage import ParseStage
   from ai_librarian.indexer.run_state import RunState
-  from ai_librarian.parsing.base import get_adapter
-  from ai_librarian.parsing.proto import ParseOutcome, success
+  from ai_librarian.parsing.worker import serve
 
-  # Macro-opened namespace: the structural parse is suspect, so the
-  # adapter must invoke the rescue hook to get semantic symbols.
   source = "#define NS namespace\nNS {\nint f() { return 1; }\n}\n"
   target = tmp_path / "mod.cpp"
   target.write_text(source, encoding="utf-8")
   seen = []
 
-  class _EmptySessionExecutor(ParseExecutor):
-
-    def run(self, request):
-      return success(
-          ParseOutcome(symbols=(),
-                       resolve_events=(),
-                       imports_by_file={},
-                       parse_time_s=0.0,
-                       backend="libclang",
-                       tus_parsed=0,
-                       files_covered=()))
-
-  monkeypatch.setattr(parse_stage_module, "ParseExecutor", _EmptySessionExecutor)
-
   class _RecordingPool:
 
     def run(self, request):
       seen.append(request)
-      adapter = get_adapter("mod.cpp")()
-      symbols = adapter.extract_file(request.files[0],
-                                     request.texts_by_rel[request.files[0]],
-                                     package_root=request.package_root).symbols
-      return success(
-          ParseOutcome(symbols=symbols,
-                       resolve_events=(),
-                       imports_by_file={request.files[0]: ()},
-                       parse_time_s=0.0,
-                       backend="libclang",
-                       tus_parsed=1,
-                       files_covered={request.files[0]}))
+      return serve(request)
 
   stage = ParseStage(_package("local:rescue", "rescue", language="cpp"),
                      str(tmp_path),
@@ -306,13 +276,13 @@ def test_parse_stage_rescues_a_file_through_the_runner(tmp_path, monkeypatch):
                      parse_pool=_RecordingPool(),
                      compile_commands="off")
   results = stage.run(RunState())
-  assert seen, "the rescue must go through the runner"
-  rescue_request = seen[-1]
-  assert rescue_request.files == ["mod.cpp"]
-  assert rescue_request.texts_by_rel == {"mod.cpp": source}
+  assert seen, "the parse must go through the runner"
+  batch_request = seen[-1]
+  assert batch_request.files == ("mod.cpp",)
   assert "mod.cpp" in results
-  # The rescued outcome's symbols are what the runner returned.
+  # The batch outcome's symbols are what the worker returned.
   assert results["mod.cpp"].symbols
+  assert results["mod.cpp"].backend == "clang-session"
 
 
 def _package(package_id, name, language="python", version="v1"):

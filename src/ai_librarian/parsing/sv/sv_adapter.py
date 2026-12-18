@@ -1,15 +1,13 @@
 """Language adapter for SystemVerilog sources.
 
-Import-grammar owner only: SV symbols come exclusively from the
-isolated slang (pyslang) session in a spawned child (see
-``parsing/sv/sv_session.py``), which elaborates the whole package
-once and attributes every symbol to its definition file. There is
-no per-file structural extraction path (the tree-sitter collector
-was removed when the slang session took over); ``extract_file`` fails
-loudly if
-a generic path ever calls it. pyslang is lazy-imported inside the
-parse child only — the parent process probes ``SESSION_MODULE``
-availability without importing it.
+SV symbols come exclusively from the slang (pyslang) pass in a
+spawned child (see ``parsing/sv/sv_session.py``), which elaborates
+the whole package once and attributes every symbol to its definition
+file. `parse` sends the whole file batch into that one pass; there is
+no per-file path at all (the tree-sitter collector was removed when
+slang took over). pyslang is lazy-imported inside the parse child
+only — the parent process probes ``SESSION_MODULE`` availability
+without importing it.
 
 This adapter owns the import grammar downstream stages consult:
 `` `include "x.svh" `` spellings, ``import pkg::*`` / ``import
@@ -26,7 +24,14 @@ default and the graph falls back to namespace-scope candidates.
 import os
 import re
 
-from ai_librarian.parsing.base import LanguageAdapter, register_adapter
+from ai_librarian.models import ModuleImports
+from ai_librarian.parsing.base import (
+    LanguageAdapter,
+    ParseError,
+    ParseResult,
+    register_adapter,
+)
+from ai_librarian.parsing.proto import ParseRequest
 
 #: Declared-name scan for root detection: ``package``/``module``/
 #: ``interface`` declarations' leading identifiers. A regex scan is
@@ -80,8 +85,7 @@ class SvAdapter(LanguageAdapter):
   IMPORT_GROUPS = ("sv_include", "sv_import")
   MANIFEST_KINDS = ()
   BUILTIN_ROOTS = frozenset(("std", "uvm_pkg"))
-  REQUIRES_SESSION_PARSE = True
-  SESSION_BACKEND = "pyslang"
+  WORKER_KIND = "slang"
   #: Session capability module probed (never imported) by the parent
   #: process; the parse child imports it lazily inside the SLANG
   #: branch only.
@@ -540,21 +544,44 @@ class SvAdapter(LanguageAdapter):
       }
     return None
 
-  def extract_file(self, file_path, content, package_root=None):
-    """Fail loudly: SV extraction runs only in the slang session.
+  def parse(self, files):
+    """Parse the package's SV files through the slang session.
 
-    Any generic per-file path reaching here is a routing bug — the
-    parse stage dispatches SV through the worker's ``backend="slang"``
-    session (empty-result for session-empty files, single-file
-    dispatch for reachability-admitted files). Raising beats silently
-    inheriting the base stub, whose message would hide the routing
-    error.
+    SV semantics are project-wide (compile order, package/interface
+    elaboration), so the whole batch goes into one slang pass in the
+    spawned child; the outcome is re-keyed by file — every input file
+    gets an entry, including empty-but-parsed ones (an SV file the
+    session elaborates without symbols is a valid outcome, not a
+    failure). A missing worker wiring raises: SV has no fallback.
     """
-    raise NotImplementedError(
-        "SvAdapter has no per-file extraction: SV parses run in the "
-        "slang session (parsing/worker.py backend='slang'); dispatch "
-        "via the worker instead of calling extract_file")
-
-  def resolve_backend(self, file_path, content):
-    """Report the slang-session backend (never tree_sitter)."""
-    return "slang-session"
+    if self.parse_ctx is None or self.parse_ctx.run_parse is None:
+      raise ParseError("SV parse requires a wired parse context "
+                       "(worker dispatch); got none")
+    request = ParseRequest(
+        package_root=os.path.realpath(self.package_root),
+        files=tuple(files),
+        texts_by_rel=None,
+        cache_dir=None,
+        flag_groups=None,
+        flags_schema=None,
+        include_dirs=(),
+        backend="slang",
+        defines=self.declared_defines(),
+        sv_include_dirs=self.declared_include_dirs(),
+    )
+    reply = self.parse_ctx.run_parse(request)
+    if reply.failure is not None:
+      raise ParseError(f"slang package pass failed: "
+                       f"{reply.failure.reason} ({reply.failure.detail})")
+    outcome = reply.outcome
+    self.parse_ctx.record_outcome(outcome)
+    results = {}
+    for rel in files:
+      symbols = [s for s in outcome.symbols if s.relative_path == rel]
+      imports = outcome.imports_by_file.get(rel) or ()
+      results[rel] = ParseResult(symbols=symbols,
+                                 module_imports=ModuleImports.build(
+                                     imports=self.session_import_groups(imports)),
+                                 module_header=None,
+                                 backend="slang-session")
+    return results

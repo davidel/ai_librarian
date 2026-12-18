@@ -160,6 +160,14 @@ def _wrapper_args(root, flags, include_dirs=()):
       # spellings one level up — the per-file backend already parses
       # against the parent dir, so the session adds ``-I{parent}`` too.
       f"-I{os.path.dirname(root)}",
+  ])
+  # Conventional header root: workspaces keeping headers under
+  # ``include/`` write their directives include-root-relative; the
+  # search path must cover it (layout convention, not a manifest claim).
+  conventional = os.path.join(root, "include")
+  if os.path.isdir(conventional):
+    args.append(f"-I{conventional}")
+  args.extend([
       # Unresolved-include diagnostics must survive semantic noise in
       # the closure: clang's default error limit aborts the parse
       # before it ever reports them.

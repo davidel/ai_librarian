@@ -1,9 +1,12 @@
-"""The parse stage: isolated parse execution for one package.
+"""The parse stage: parse dispatch for one package.
 
-Owns the session wiring (clang and slang backends, dispatched per
-language), the per-file rescue ladder, and the compile_commands.json
-flag resolution. The parent process never loads libclang or pyslang;
-parses run in a freshly spawned child (see parsing/executor.py).
+Collects the in-scope file set, stamps the store, and dispatches one
+batch parse per language (``adapter.parse(files)``). The parent never
+loads libclang or pyslang; worker-backed parses run in a freshly
+spawned child (see parsing/executor.py), with the dispatch wiring
+handed to the adapters via ``ParseContext``. Flag resolution
+(compile_commands.json) stays here — it is build-evidence plumbing,
+not parse strategy.
 """
 
 import hashlib
@@ -15,9 +18,12 @@ from ai_librarian.indexer.errors import IndexingError
 from ai_librarian.indexer.include_index import include_dirs_from_flags
 from ai_librarian.indexer.source_loader import STORED_MANIFEST_PATHS
 from ai_librarian.indexer.sources import file_stamp, walk_source_files
-from ai_librarian.models import ModuleImports
 from ai_librarian.parsing.adapters import ensure_adapters_registered
-from ai_librarian.parsing.base import ParseResult, adapter_for_language, get_adapter
+from ai_librarian.parsing.base import (
+    ParseContext,
+    adapter_for_language,
+    get_adapter,
+)
 from ai_librarian.parsing.cpp.compile_db import (
     DEFAULT_GENERATE_TIMEOUT_S,
     DEFAULT_MAX_GROUPS,
@@ -25,26 +31,8 @@ from ai_librarian.parsing.cpp.compile_db import (
     resolve_flag_source,
 )
 from ai_librarian.parsing.executor import ParseExecutor
-from ai_librarian.parsing.proto import ParseRequest
 
 _LOG = logging.getLogger(__name__)
-
-
-def _session_backend_of(adapter_cls):
-  """Routing backend for one adapter class: ``"clang"`` or ``"slang"``.
-
-  Session-backed adapters declare their backend module
-  (``SESSION_MODULE``); the clang adapter's label (``libclang-ng``)
-  maps to the ``"clang"`` route, everything declaring a ``pyslang``
-  module routes to ``"slang"``. Adapters without a module
-  declaration keep the historical clang route.
-  """
-  if adapter_cls is None:
-    return "clang"
-  module = getattr(adapter_cls, "SESSION_MODULE", None)
-  if module == "pyslang":
-    return "slang"
-  return "clang"
 
 
 def _slang_available(adapter_cls):
@@ -52,81 +40,16 @@ def _slang_available(adapter_cls):
 
   The parent process must never load pyslang (isolation rule); the
   probe is an availability check only — the parse child imports it.
+  Kept as the one capability probe the stage needs: the stage raises
+  when a worker language's capability is missing (the caller should
+  install the matching extra), but never reasons about *how* a
+  language parses.
   """
   module = getattr(adapter_cls, "SESSION_MODULE", None) or "pyslang"
   try:
     return importlib.util.find_spec(module) is not None
   except (ImportError, ValueError):
     return False
-
-
-def _session_capable(stage, adapter_cls):
-  """Whether one session language's backend capability is present."""
-  if adapter_cls is None or not adapter_cls.REQUIRES_SESSION_PARSE:
-    return True
-  if _session_backend_of(adapter_cls) == "slang":
-    return _slang_available(adapter_cls)
-  return stage._clang_session is not None
-
-
-def _sv_manifest_order(stage, adapter_cls):
-  """Manifest-ordered SV file list (Q1); () when no filelist declares.
-
-  Falls back to the walk order in `_session_parse_for` when the
-  adapter declares nothing usable.
-  """
-  adapter = stage.adapters().get(adapter_cls.LANGUAGE_NAME)
-  if adapter is None:
-    return ()
-  declared = adapter.declared_source_files(stage._manifests)
-  return tuple(declared) if declared else ()
-
-
-def _order_sv_files(files, sv_order):
-  """Manifest-ordered subset of `files` (Q1), walk order for the rest."""
-  if not sv_order:
-    return files
-  rank = {rel: i for i, rel in enumerate(sv_order)}
-  return sorted(files, key=lambda rel: (rank.get(rel, len(rank)), rel))
-
-
-def _merge_outcomes(outcomes):
-  """Merge per-backend outcomes into one ParseOutcome (mixed packages).
-
-  Symbols/imports/events/roots are concatenated in pass order;
-  ``tus_parsed``/``files_covered`` sum; ``parse_time_s`` sums; the
-  merged backend label joins the per-pass labels. The single-pass
-  case never reaches here (returned verbatim by `_session_parse`).
-  """
-  from ai_librarian.parsing.proto import ParseOutcome
-
-  symbols = []
-  events = []
-  imports = {}
-  parse_time_s = 0.0
-  tus = 0
-  covered = 0
-  labels = []
-  for outcome in outcomes:
-    symbols.extend(outcome.symbols)
-    events.extend(outcome.resolve_events)
-    for rel, raws in (outcome.imports_by_file or {}).items():
-      imports.setdefault(rel, set()).update(raws)
-    parse_time_s += outcome.parse_time_s or 0.0
-    tus += outcome.tus_parsed or 0
-    covered += outcome.files_covered or 0
-    labels.append(outcome.backend or "")
-  return ParseOutcome(
-      symbols=tuple(symbols),
-      resolve_events=tuple(events),
-      imports_by_file={
-          rel: sorted(raws) for rel, raws in imports.items()
-      },
-      parse_time_s=parse_time_s,
-      backend="+".join(label for label in labels if label) or "session",
-      tus_parsed=tus,
-      files_covered=covered,
-  )
 
 
 class ParseStage:
@@ -221,10 +144,9 @@ class ParseStage:
         adapter_cls = adapter_for_language(language)
         if adapter_cls is None:
           continue
-        if adapter_cls.REQUIRES_SESSION_PARSE:
-          built[language] = adapter_cls(self._workspace, rescue_fn=self._rescue_parse)
-        else:
-          built[language] = adapter_cls(self._workspace)
+        built[language] = adapter_cls(self._workspace)
+        # The ParseContext (worker wiring) is attached per run by
+        # `_parse_context`; instances here are scope/naming-bound only.
       for adapter in built.values():
         roots, origin = adapter.detected_roots
         if roots and not tuple(getattr(self._package, "import_roots", ()) or ()):
@@ -323,210 +245,18 @@ class ParseStage:
     _LOG.info("Compile-db %s for %s", source, package_root)
     return self._flag_groups
 
-  def _session_parse(self):
-    """One isolated parse pass per session backend; outcome|None.
-
-    The package parse runs in a freshly spawned child (see
-    parsing/executor.py): the parent never loads libclang or pyslang.
-    The injected ``clang_session`` stays the clang-capability flag
-    and the system-include probe source; the slang capability is
-    probed by module availability (``find_spec``, never imported).
-    On executor failure (crash/exception/hang) the run raises — a
-    session-backed language has no structural fallback to degrade
-    into. Mixed ``cpp``+``sv`` packages run both passes; outcomes
-    merge by relative path with per-language file filtering.
-    """
-    # Only adapters declaring REQUIRES_SESSION_PARSE opt this package
-    # into the session passes at all; a missing backend capability is
-    # raised by `run()` before this point.
-    package = self._package
-    session_languages = [
-        language for language in package.languages
-        if (adapter_for_language(language) is not None and
-            adapter_for_language(language).REQUIRES_SESSION_PARSE)
-    ]
-    if not session_languages:
-      return None
-    outcomes = []
-    for language in session_languages:
-      outcome = self._session_parse_for(language)
-      if outcome is not None:
-        outcomes.append(outcome)
-    if not outcomes:
-      return None
-    if len(outcomes) == 1:
-      return outcomes[0]
-    return _merge_outcomes(outcomes)
-
-  def _session_parse_for(self, language):
-    """One backend's isolated parse for one language; outcome|None."""
-    adapter_cls = adapter_for_language(language)
-    backend = _session_backend_of(adapter_cls)
-    if backend == "clang" and self._clang_session is None:
-      return None
-    if backend == "slang" and not _slang_available(adapter_cls):
-      return None
-    # Per-file opt-in mirrors the language-level one: in a mixed
-    # package only this backend's language files enter its pass; the
-    # rest keep their structural parse (or their own backend's pass)
-    # below. SV files keep manifest order verbatim (Q1); the sorted
-    # fallback comes from `walk_source_files` order when no filelist
-    # declares an order.
-    sv_order = _sv_manifest_order(self, adapter_cls) if backend == "slang" else ()
-    files = []
-    for rel, _full in walk_source_files(self._workspace):
-      file_adapter = get_adapter(rel)
-      if (file_adapter is not None and
-          file_adapter.LANGUAGE_NAME == adapter_cls.LANGUAGE_NAME and
-          _session_backend_of(file_adapter) == backend and self._in_scope(rel)):
-        files.append(rel)
-    files = _order_sv_files(files, sv_order)
-    if not files:
-      return None
-    workspace = os.path.realpath(self._workspace)
-    if backend == "slang":
-      adapter = self.adapters().get(adapter_cls.LANGUAGE_NAME)
-      request = ParseRequest(
-          package_root=workspace,
-          files=files,
-          texts_by_rel=None,
-          cache_dir=None,
-          flag_groups=None,
-          flags_schema=None,
-          include_dirs=(),
-          backend="slang",
-          defines=tuple(getattr(adapter, "declared_defines", lambda: ())()),
-          sv_include_dirs=tuple(
-              getattr(adapter, "declared_include_dirs", lambda: ())()),
-      )
-    else:
-      flag_groups = self._flag_groups_for(workspace)
-      request = ParseRequest(
-          package_root=workspace,
-          files=files,
-          texts_by_rel=None,
-          cache_dir=self._session_cache_dir,
-          flag_groups=flag_groups,
-          # DB flags parse under the cdb-v1 cache schema so a future
-          # flag-semantics bump invalidates only those caches (heuristic
-          # keys stay byte-identical, warm caches keep hitting).
-          flags_schema=self._flags_schema_for(flag_groups),
-          include_dirs=self._env_include_dirs,
-          backend="clang",
-      )
-    try:
-      reply = ParseExecutor(idle_timeout_s=self._parse_idle_timeout_s).run(request)
-    except Exception as exc:
-      raise IndexingError(
-          f"Parse executor failed for {self._package.package_id}: "
-          f"{exc} — session indexing has no structural fallback to degrade "
-          "into") from exc
-    if reply.failure is not None:
-      raise IndexingError(
-          f"Isolated parse failed for {self._package.package_id}: "
-          f"{reply.failure.reason} ({reply.failure.detail}) — session indexing "
-          "has no structural fallback to degrade into")
-    # The child's outcome is already the record the pipeline consumes
-    # (symbols, resolve_events, imports_by_file, tus_parsed); downstream
-    # stages are unchanged, and the per-file rescue ladder keeps
-    # existing untouched for clang-down environments.
-    return reply.outcome
-
   def _run_parse(self, request):
     """Run one ParseRequest; pool when wired, else a one-shot child.
 
     Both paths watch the same idle watchdog: a silent child dies at
     ``parse_idle_timeout_s`` of no heartbeats regardless of which
-    runner owns it.
+    runner owns it. This is the ``run_parse`` wiring handed to the
+    adapters via the ParseContext — the stage runs requests, the
+    adapters decide what requests exist.
     """
     if self._parse_pool is not None:
       return self._parse_pool.run(request)
     return ParseExecutor(idle_timeout_s=self._parse_idle_timeout_s).run(request)
-
-  def _rescue_parse(self, target, content, package_root=None):
-    """Single-file rescue through the spawned child; ParseResult|None.
-
-    Signature matches the adapters' ``rescue_fn`` hook (the adapter
-    resolves ``target`` to an absolute path; the child re-derives the
-    package-root-relative name via realpath, so either form works).
-    ``None`` (clang down, child crash/hang, or every parse fatal)
-    degrades to the structural result — the adapters' documented
-    fallback contract.
-
-    Symbols are filtered to the target file: the session walk
-    attributes each cursor by its defining ``location.file``, so the
-    outcome also carries the closure's headers — whereas the old
-    per-file wrapper parse over-attributed them to the rescue target.
-    Resolve events from a rescue parse are dropped: the package-level
-    session pass already produced the run's verdict evidence, and the
-    old per-file backend never fed the run's event ledger either.
-    """
-    real_root = os.path.realpath(package_root or os.path.dirname(target))
-    rel = os.path.relpath(target, real_root).replace(os.sep, "/")
-    flag_groups = self._flag_groups_for(real_root)
-    request = ParseRequest(package_root=real_root,
-                           files=[rel],
-                           texts_by_rel={rel: content},
-                           cache_dir=self._session_cache_dir,
-                           flag_groups=flag_groups,
-                           flags_schema=self._flags_schema_for(flag_groups),
-                           include_dirs=self._env_include_dirs)
-    reply = self._run_parse(request)
-    if reply.failure is not None:
-      return None
-    outcome = reply.outcome
-    symbols = [s for s in outcome.symbols if s.relative_path == rel]
-    if not symbols:
-      return None
-    imports = outcome.imports_by_file.get(rel) or ()
-    adapter_cls = get_adapter(rel)
-    grouped = (adapter_cls.session_import_groups(imports)
-               if adapter_cls is not None else {})
-    # `backend="libclang"` stays literal: this function *is* the
-    # clang rescue, so the tag names the implementation, not a
-    # language branch.
-    return ParseResult(symbols=symbols,
-                       module_imports=ModuleImports.build(imports=grouped),
-                       module_header=None,
-                       backend="libclang")
-
-  def _parse_admitted_slang(self, rel, adapter_cls):
-    """Single-file slang session for a reachability-admitted file.
-
-    Mirrors ``_rescue_parse``: dispatch one file through the worker
-    (``backend="slang"``), keep only ``rel``'s symbols and imports,
-    and build the ``ParseResult`` in session shape. Returns ``None``
-    when the child fails (failure → caller records nothing, the
-    admitted file stays unparsed rather than blocking the run).
-    """
-    adapter = self.adapters().get(adapter_cls.LANGUAGE_NAME)
-    defines = ()
-    incdirs = ()
-    if adapter is not None:
-      try:
-        defines = tuple(getattr(adapter, "declared_defines", lambda: ())() or ())
-      except Exception:
-        defines = ()
-      try:
-        incdirs = tuple(getattr(adapter, "declared_include_dirs", lambda: ())() or ())
-      except Exception:
-        incdirs = ()
-    request = ParseRequest(package_root=self._workspace,
-                           files=(rel,),
-                           backend="slang",
-                           defines=defines,
-                           sv_include_dirs=incdirs)
-    reply = self._run_parse(request)
-    if reply.failure is not None:
-      return None
-    outcome = reply.outcome
-    symbols = [s for s in outcome.symbols if s.relative_path == rel]
-    imports = outcome.imports_by_file.get(rel) or ()
-    grouped = adapter_cls.session_import_groups(imports)
-    return ParseResult(symbols=symbols,
-                       module_imports=ModuleImports.build(imports=grouped),
-                       module_header=None,
-                       backend="slang-session")
 
   def _scope_sets(self):
     """(declared, fallback) path sets from the adapters' scope hooks.
@@ -663,18 +393,16 @@ class ParseStage:
       with open(full, "rb") as handle:
         source_bytes = handle.read()
       source_text = source_bytes.decode("utf-8", errors="replace")
-      if _session_backend_of(adapter_cls) == "slang":
-        # Slang is session-only now: dispatch a single-file session
-        # through the worker (same pool path as `_rescue_parse`) and
-        # keep only this file's symbols/imports.
-        result = self._parse_admitted_slang(rel, adapter_cls)
-        if result is None:
-          return
-      else:
-        adapter = self.adapters().get(adapter_cls.LANGUAGE_NAME)
-        if adapter is None:
-          return
-        result = adapter.extract_file(rel, source_text, package_root=self._workspace)
+      # One-file batch through the owning adapter's public parse —
+      # the strategy (slang single-file pass, clang synthetic TU) is
+      # the adapter's business, invisible here.
+      adapter = self.adapters().get(adapter_cls.LANGUAGE_NAME)
+      if adapter is None:
+        return
+      outcome = adapter.parse([rel])
+      result = outcome.get(rel)
+      if result is None:
+        return
     except Exception as error:  # parse failure never kills the run
       _LOG.warning("Parse failed for %s: %s", rel, error)
       return
@@ -694,54 +422,49 @@ class ParseStage:
     Parse stage of the pipeline. Produces one ParseResult per source file
     containing ExtractedSymbol records and ModuleImports.
 
-    C++ packages hard-require the clang session: without it the stage
-    raises (install the indexer extra) — attribution needs real
-    declaration evidence, and structural spelling-only parsing cannot
-    provide it. With it, the single covering pass replaces
-    O(files x closure) per-file parses; the per-file ladder stays as
-    the fallback for any file the session could not cover.
+    Worker-backed languages (C++ via libclang, SV via pyslang) hard-
+    require their backend: without it the stage raises (install the
+    indexer extra) — attribution needs real semantic evidence. The
+    stage itself only collects, stamps, and dispatches: how each
+    language parses lives inside its adapter's batch ``parse``.
 
-    Parse flow per file:
+    Parse flow:
 
-      source_bytes (open in binary) -> utf-8 decode (replace errors)
-      -> adapter_cls.parse(full, source_text) -> ParseResult
-        - symbols: ExtractedSymbol per definition (name, qualified_name,
-          kind, signature, parameters, line spans, ast_hash)
-        - module_imports: raw import/include strings from the file header
-        - module_header: comments/docstrings at top of file
+      walk (scope filter) -> per-language batch -> adapter.parse(files)
+        - each entry: ParseResult (symbols, module_imports, backend)
+        - imports keep written bracket spellings (<...> system,
+          "..." local) so the gate can distinguish them later
+        - symbols are keyed by relative path (posix separators) so
+          they match the gate's import roots
 
     Non-source files (manifests, docs) are skipped silently — they are
     not parse targets.
 
     Failure handling:
       - Decode/read errors: logged, file skipped, continue
-      - Adapter exceptions: logged, file skipped, continue
-      - Session-derived imports keep bracket spellings (<...> for
-        system includes, "..." for local) so the gate can distinguish
-        them later
-      - Symbols are keyed by relative path (posix separators) so they
-        match the gate's import roots
+      - Whole-batch adapter failures: logged per file, run continues
+      - Per-file soft failures (``None`` entries): parse exceptions
     """
-    # A session-backed language without its backend is a hard fail,
-    # never a silent structural degradation: declaration evidence
-    # cannot be invented from spelling alone. Capability is
-    # per-backend: clang needs the injected session, slang needs
-    # the pyslang module present.
+    # A worker-backed language without its backend capability is a
+    # hard fail, never a silent degradation: declaration evidence
+    # cannot be invented from spelling alone. The check is per
+    # WORKER_KIND — pure infrastructure, not a parse strategy.
     for language in self._package.languages:
       adapter_cls = adapter_for_language(language)
-      if not _session_capable(self, adapter_cls):
-        backend = adapter_cls.SESSION_BACKEND or "a session backend"
+      if adapter_cls is None or not adapter_cls.WORKER_KIND:
+        continue
+      if adapter_cls.WORKER_KIND == "clang" and self._clang_session is None:
         raise IndexingError(
-            f"{adapter_cls.LANGUAGE_NAME} indexing requires {backend}: "
-            "install the indexer extra (pip install 'ai-librarian[index]') "
-            f"— package {self._package.package_id} cannot be parsed")
-    session = self._session_parse()
-    by_rel = {}
-    if session is not None:
-      for symbol in session.symbols:
-        by_rel.setdefault(symbol.relative_path, []).append(symbol)
+            f"cpp indexing requires libclang: install the indexer extra "
+            f"(pip install 'ai-librarian[index]') — package "
+            f"{self._package.package_id} cannot be parsed")
+      if adapter_cls.WORKER_KIND == "slang" and not _slang_available(adapter_cls):
+        raise IndexingError(f"sv indexing requires pyslang: install the indexer extra "
+                            f"(pip install 'ai-librarian[index]') — package "
+                            f"{self._package.package_id} cannot be parsed")
+    ctx = self._parse_context()
     (results, parsed, parse_exceptions, zero_symbol_files,
-     present_files) = self._walk_and_parse(state, session, by_rel)
+     present_files) = self._walk_and_parse(state, ctx)
     declared, fallback = self._scope_sets()
     excluded = self._admit_reached(results, state)
     state.parse.scope_fallback_files = tuple(sorted(fallback))
@@ -751,8 +474,8 @@ class ParseStage:
     state.parse.parse_errors = dict(parse_exceptions, **zero_symbol_files)
     state.parse.parse_exceptions = parse_exceptions
     state.parse.zero_symbol_files = zero_symbol_files
-    state.parse.resolve_events = session.resolve_events if session else []
-    state.parse.session_files_covered = (session.files_covered if session else 0)
+    state.parse.resolve_events = list(ctx.resolve_events)
+    state.parse.session_files_covered = ctx.files_covered
     for manifest_path in STORED_MANIFEST_PATHS:
       if os.path.isfile(os.path.join(self._workspace, manifest_path)):
         present_files.add(manifest_path)
@@ -764,24 +487,40 @@ class ParseStage:
     state.parse.flag_groups = self._flag_groups
     state.parse.flag_source = self._flag_source
     state.parse.compile_db_fallbacks = list(self._compile_db_fallbacks)
-    _LOG.info("Parsed %s files (%s session TUs)", parsed,
-              session.tus_parsed if session else "no")
+    _LOG.info("Parsed %s files (%s worker TUs)", parsed, ctx.tus_parsed)
     return results
 
-  def _walk_and_parse(self, state, session, by_rel):
-    """Walk the workspace and parse every in-scope dispatchable file.
+  def _parse_context(self):
+    """The ParseContext handed to the adapters: wiring, not strategy."""
+    ctx = ParseContext(run_parse=self._run_parse,
+                       flag_groups_for=self._flag_groups_for,
+                       flags_schema_for=self._flags_schema_for,
+                       session_cache_dir=self._session_cache_dir,
+                       env_include_dirs=self._env_include_dirs,
+                       manifests=self._manifests)
+    for adapter in self.adapters().values():
+      adapter.parse_ctx = ctx
+    return ctx
 
-    Session-attributed symbols (``by_rel``) ride along for files the
-    session covered; everything else goes through its adapter. Parse
-    failures are recorded, never raised. Returns the accumulated
-    ``(results, parsed, parse_exceptions, zero_symbol_files,
-    present_files)`` for `run` to stamp scope state onto.
+  def _walk_and_parse(self, state, ctx):
+    """Collect the in-scope file set, then parse it per language.
+
+    The walk only *collects* (scope filter, text pre-read, stamps);
+    parsing itself is one batch ``adapter.parse(files)`` per language —
+    the stage never reasons about how a language parses. Returns the
+    accumulated ``(results, parsed, parse_exceptions,
+    zero_symbol_files, present_files)`` for `run` to stamp scope
+    state onto.
     """
     results = {}
-    parsed = 0
     parse_exceptions = {}
     zero_symbol_files = {}
     present_files = set()
+    # Collect: group in-scope files by language, pre-reading each
+    # file's text (the adapters receive it via ``ctx.texts`` instead
+    # of re-reading) and storing the per-file stamps as we go.
+    by_language = {}
+    order = []
     for rel, full in walk_source_files(self._workspace):
       adapter_cls = get_adapter(rel)
       if adapter_cls is None:
@@ -792,44 +531,10 @@ class ParseStage:
         with open(full, "rb") as handle:
           source_bytes = handle.read()
         source_text = source_bytes.decode("utf-8", errors="replace")
-        if session is not None and rel in by_rel:
-          # Session-derived imports keep the written bracket spellings;
-          # the owning adapter groups them into identical raw strings.
-          raws = session.imports_by_file.get(rel, ())
-          result = ParseResult(symbols=list(by_rel[rel]),
-                               module_imports=ModuleImports.build(
-                                   imports=adapter_cls.session_import_groups(raws)),
-                               module_header=None,
-                               backend="clang-session")
-        elif _session_backend_of(adapter_cls) == "slang":
-          # Slang is session-only now: the structural per-file path is
-          # gone. Files the session did not cover (empty result) get
-          # an empty-but-stored result built from the session shape —
-          # file text/filestamp still stored, recorded zero-symbol.
-          raws = session.imports_by_file.get(rel, ()) if session else ()
-          result = ParseResult(symbols=[],
-                               module_imports=ModuleImports.build(
-                                   imports=adapter_cls.session_import_groups(raws)),
-                               module_header=None,
-                               backend="slang-session")
-        else:
-          adapter = self.adapters().get(adapter_cls.LANGUAGE_NAME)
-          if adapter is None:
-            adapter = adapter_cls(self._workspace, rescue_fn=self._rescue_parse)
-          result = adapter.extract_file(rel, source_text, package_root=self._workspace)
-      except Exception as error:  # parse failure never kills the run
+      except Exception as error:
         parse_exceptions[rel] = str(error)
-        _LOG.warning("Parse failed for %s: %s", rel, error)
+        _LOG.warning("Read failed for %s: %s", rel, error)
         continue
-      if not result.symbols and result.module_imports is not None:
-        # A parsed-but-empty result on a non-trivial file is how
-        # structural parse degradation surfaces (the whole file
-        # devolves into one error node); never silently zero-symbol.
-        empty_note = ("Parsed but produced no symbols (possible "
-                      "unparsable region); see parse_health")
-        zero_symbol_files[rel] = empty_note
-        _LOG.warning("Parse produced no symbols for %s: %s", rel, empty_note)
-      results[rel] = result
       state.parse.file_texts[rel] = source_text
       present_files.add(rel)
       self._store.put_file(self._package.package_id, rel, source_text)
@@ -839,5 +544,44 @@ class ParseStage:
               "content_hash":
                   "sha256:" + hashlib.sha256(source_bytes).hexdigest(),
           })
-      parsed += 1
+      language = adapter_cls.LANGUAGE_NAME
+      if language not in by_language:
+        by_language[language] = []
+        order.append(language)
+      by_language[language].append(rel)
+    # Parse: one batch call per language, in walk order. A
+    # fundamentally unusable backend (worker crash, missing grammar)
+    # fails the whole language's batch into parse exceptions —
+    # per-file soft failures come back as ``None`` entries instead.
+    ctx.texts = {
+        rel: state.parse.file_texts[rel] for rels in by_language.values() for rel in rels
+    }
+    for language in order:
+      adapter = self.adapters().get(language)
+      if adapter is None:
+        adapter_cls = adapter_for_language(language)
+        adapter = adapter_cls(self._workspace, parse_ctx=ctx)
+      adapter.parse_ctx = ctx
+      try:
+        language_results = adapter.parse(by_language[language])
+      except Exception as error:  # parse failure never kills the run
+        for rel in by_language[language]:
+          parse_exceptions[rel] = str(error)
+        _LOG.warning("Parse failed for %s batch: %s", language, error)
+        continue
+      for rel in by_language[language]:
+        result = language_results.get(rel)
+        if result is None:
+          parse_exceptions[rel] = (f"{language} parse produced no result "
+                                   "for this file")
+          continue
+        if not result.symbols and result.module_imports is not None:
+          # A parsed-but-empty result on a non-trivial file is how
+          # parse degradation surfaces; never silently zero-symbol.
+          empty_note = ("Parsed but produced no symbols (possible "
+                        "unparsable region); see parse_health")
+          zero_symbol_files[rel] = empty_note
+          _LOG.warning("Parse produced no symbols for %s: %s", rel, empty_note)
+        results[rel] = result
+    parsed = len(results)
     return (results, parsed, parse_exceptions, zero_symbol_files, present_files)

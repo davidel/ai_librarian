@@ -105,14 +105,79 @@ def _require_package_root(package_root):
   return absolute
 
 
+class ParseContext:
+  """Everything a semantic adapter needs from the outside, in one object.
+
+  The parse stage builds one per package and injects it into the
+  adapters (see ``LanguageAdapter.__init__``). It is deliberately a
+  plain bag of values + one callable — adapters never reach back into
+  the stage, and the stage never asks *how* a language parses; the
+  boundary is: "here are the files, the texts, the wiring — give me
+  results."
+
+  Attributes:
+    texts: ``{rel: str}`` — pre-read source texts for the files being
+      parsed (walk order); adapters consume instead of re-reading,
+      and must fall back to disk for files missing here.
+    run_parse: ``(ParseRequest) -> Reply`` — the worker dispatch
+      (shared pool or one-shot executor). Semantic adapters build
+      their spawned-child requests and send them here; ``None`` means
+      no worker is wired (rootless/test construction), which a
+      semantic adapter must treat as "backend unavailable".
+    flag_groups_for: ``(package_root) -> flag_groups | None`` —
+      resolved compile-db/heuristic flags for the C++ pass.
+    flags_schema_for: ``(flag_groups) -> str`` — cache-schema tag for
+      the flags (cdb-v1 vs heuristic).
+    session_cache_dir: AST persistence dir for the clang child.
+    env_include_dirs: extra include dirs from the environment.
+    manifests: package manifest records, for adapter scope/ordering
+      hooks.
+  """
+
+  def __init__(self,
+               texts=None,
+               run_parse=None,
+               flag_groups_for=None,
+               flags_schema_for=None,
+               session_cache_dir=None,
+               env_include_dirs=(),
+               manifests=()):
+    self.texts = dict(texts or {})
+    self.run_parse = run_parse
+    self.flag_groups_for = flag_groups_for
+    self.flags_schema_for = flags_schema_for
+    self.session_cache_dir = session_cache_dir
+    self.env_include_dirs = tuple(env_include_dirs or ())
+    self.manifests = tuple(manifests or ())
+    #: Run-scope accumulators the adapters stamp as their passes
+    #: complete (the pipeline's run stats read these; the stage never
+    #: parses outcomes itself). ``resolve_events`` is the union across
+    #: passes; ``files_covered`` counts attributed files.
+    self.resolve_events = []
+    self.tus_parsed = 0
+    self.files_covered = 0
+
+  def record_outcome(self, outcome):
+    """Fold one worker outcome into the run-scope accumulators."""
+    self.resolve_events.extend(outcome.resolve_events or ())
+    self.tus_parsed += outcome.tus_parsed or 0
+    self.files_covered += outcome.files_covered or 0
+
+
 class LanguageAdapter:
   """Base class for per-language symbol extractors.
 
-  Subclasses implement `extract_file`; they must also set `LANGUAGE_NAME`
-  and `EXTENSIONS` (used by `get_adapter` dispatch). Instances carry
-  per-package context — the package's derived import roots and one
-  optional backend dependency (``rescue_fn``) that only the C++ rescue
-  cascade consumes; structural adapters ignore it. An instance is
+  Subclasses implement `parse` — a *batch* entry point: the caller hands
+  over the whole set of package files belonging to the language, and the
+  adapter alone decides how they are parsed (in-process structural walk,
+  whole-package semantic pass in a spawned child, or synthetic
+  single-file passes for stragglers). Nothing above `parsing/` reasons
+  about *how* a language parses; that is the point of the contract.
+  Subclasses must also set `LANGUAGE_NAME` and `EXTENSIONS` (used by
+  `get_adapter` dispatch). Instances carry per-package context — the
+  package's derived import roots and one optional ``ParseContext`` (the
+  worker-runner wiring, injected by the pipeline; ``None`` for
+  rootless/test use). An instance is
   bound to exactly one package: the pipeline builds one instance per
   language per package and reuses it for that package's parse and for
   the downstream naming hooks (call graph, import gate). Instances
@@ -131,15 +196,12 @@ class LanguageAdapter:
       Downstream stages (the import gate, the websearch lane) iterate
       this declaration instead of hard-coding per-language field
       names, so adding a language never touches those stages.
-    REQUIRES_SESSION_PARSE: Whether this language's files are parsed
-      by the isolated session pass (a whole-workspace pass in a child
-      process) and hard-require its backend. Structural adapters
-      leave this ``False`` and degrade to their structural walk when
-      a backend is missing; session-backed ones (C++ via libclang)
-      cannot degrade — the parse stage raises instead.
-    SESSION_BACKEND: Display label for the session backend (e.g.
-      ``"libclang-ng"``), used in hard-fail messages. Only meaningful
-      when `REQUIRES_SESSION_PARSE` is true.
+    WORKER_KIND: Which isolation worker this language needs, or
+      ``None`` for in-process parsing. Pure infrastructure: the parse
+      stage uses it to pick the spawned-child route (``"clang"`` /
+      ``"slang"``) and to phrase capability errors; it never implies
+      a parse *strategy* — how files are grouped into passes stays
+      inside the adapter's `parse`.
     DECLARED_FILE_ATTRIBUTION: Whether call edges may carry
       ``declared_file`` evidence that the import gate resolves
       through the reverse-include index. A backend property, not a
@@ -159,17 +221,17 @@ class LanguageAdapter:
   BUILTIN_ROOTS = frozenset()
   EXTENSIONS = ()
   IMPORT_GROUPS = ()
-  REQUIRES_SESSION_PARSE = False
-  SESSION_BACKEND = None
+  WORKER_KIND = None
   DECLARED_FILE_ATTRIBUTION = False
 
-  def __init__(self, package_root, rescue_fn=None):
-    #: Optional semantic-rescue hook: ``(file_path, content,
-    #: package_root) -> ParseResult | None``. Only backends with a
-    #: suspect-result cascade use it; ``None`` degrades silently to
-    #: the structural result. Injected by the pipeline so no adapter
-    #: ever links libclang itself (the parsing isolation rule).
-    self.rescue_fn = rescue_fn
+  def __init__(self, package_root, parse_ctx=None):
+    #: Optional :class:`ParseContext` — the parse stage's runner wiring
+    #: (worker dispatch, flag groups, session cache dir, manifests).
+    #: Semantic adapters drive their spawned-child passes through it;
+    #: in-process adapters and rootless/test construction ignore it.
+    #: Injected by the pipeline so no adapter ever links libclang or
+    #: pyslang itself (the parsing isolation rule).
+    self.parse_ctx = parse_ctx
     #: Absolute path of the owning package's root directory. Every
     #: adapter instance is *path-bound*: root detection reads the
     #: tree and manifests under this directory, and the naming hooks
@@ -221,24 +283,31 @@ class LanguageAdapter:
     del package_root
     return (), "unknown"
 
-  def extract_file(self, file_path, content, package_root=None):
-    """Extract symbols + module imports from one file.
+  def parse(self, files):
+    """Parse one language's whole file set for the package.
+
+    The only extraction entry point above `parsing/`. The caller
+    hands over every in-scope file of this language; the adapter
+    alone decides how they are parsed — the strategy (in-process
+    structural walk, one whole-package semantic pass in a spawned
+    child, or synthetic single-file passes for stragglers) is an
+    implementation detail invisible to the caller. Files whose text
+    the caller has already read are handed over in
+    ``self.parse_ctx.texts`` when present.
 
     Args:
-      file_path: Package-root-relative path, used for `ExtractedSymbol`
-        ``relative_path``. The adapter never touches the filesystem;
-        Phase 3 feeds bytes via ``content``.
-      package_root: Absolute workspace root, for adapters whose
-        backends must resolve on-disk includes (the semantic C++
-        backend; purely structural adapters ignore it).
-      content: Source text (str; adapters encode to bytes for tree-sitter).
+      files: Package-root-relative paths, in walk order. Each path is
+        used for `ExtractedSymbol` ``relative_path``.
 
     Returns:
-      ParseResult: ``symbols`` (list of ExtractedSymbol) and
-      ``module_imports`` (a `ModuleImports` for exactly this file).
+      dict[str, ParseResult | None]: one entry per input path.
+      ``None`` marks a file the adapter could not parse (the caller
+      records a parse exception; the run continues).
 
     Raises:
-      ParseError: If the grammar cannot parse or a walker is confused.
+      ParseError: If the grammar or backend is fundamentally unusable
+      (missing toolchain, worker crash). Per-file soft failures must
+      be returned as ``None`` entries, never raised.
     """
     raise NotImplementedError
 
@@ -465,8 +534,8 @@ class LanguageAdapter:
     Returns:
       dict[str, list]: Import group name -> spellings, keyed by the
       adapter's `IMPORT_GROUPS` names. The default emits no groups;
-      an adapter declaring `REQUIRES_SESSION_PARSE` must override
-      this (enforced at registration).
+      an adapter with a spawned-child pass (non-``None`` WORKER_KIND)
+      must override this (enforced at registration).
     """
     del raw_imports
     return {}
@@ -486,25 +555,6 @@ class LanguageAdapter:
     """
     del record, package
     return None
-
-  def resolve_backend(self, file_path, content):
-    """Report which extraction backend this file will route to.
-
-    Adapters may internally host several extraction backends (e.g. a
-    fast structural parser plus a semantic fallback). The choice is a
-    pure function of ``(file_path, content)`` so runs stay
-    deterministic and file stamps remain meaningful. The default routes
-    everything to the structural parser.
-
-    Args:
-      file_path: Package-root-relative path.
-      content: Source text (str).
-
-    Returns:
-      str: Backend tag; purely informational for logging/stats. Upper
-      layers call `extract_file` either way and must not branch on this.
-    """
-    return "tree_sitter"
 
   @staticmethod
   def normalized_serialization(node, source):
@@ -643,15 +693,16 @@ class AdapterRegistry:
       raise ValueError(f"{adapter_cls.__name__} must set LANGUAGE_NAME")
     if not adapter_cls.EXTENSIONS:
       raise ValueError(f"{adapter_cls.__name__} must set EXTENSIONS")
-    # Probe the grouping hook with one spelling per bracket form: a
-    # session-backed adapter that forgets to override it would
-    # silently emit no imports at all, which must fail here — at
-    # registration — rather than as empty gate results at run time.
-    if adapter_cls.REQUIRES_SESSION_PARSE and (adapter_cls.session_import_groups(
-        ["<x>", '"y"']) == {}):
-      raise ValueError(f"{adapter_cls.__name__} declares "
-                       "REQUIRES_SESSION_PARSE but session_import_groups "
-                       "returns no groups")
+    # Probe the grouping hook with one spelling per bracket form: an
+    # adapter with a spawned-child pass (WORKER_KIND set) that forgets
+    # to override it would silently emit no imports at all, which must
+    # fail here — at registration — rather than as empty gate results
+    # at run time.
+    if adapter_cls.WORKER_KIND and (adapter_cls.session_import_groups(["<x>", '"y"'])
+                                    == {}):
+      raise ValueError(f"{adapter_cls.__name__} declares WORKER_KIND="
+                       f"{adapter_cls.WORKER_KIND!r} but "
+                       "session_import_groups returns no groups")
     if not adapter_cls.IMPORT_GROUPS:
       raise ValueError(f"{adapter_cls.__name__} must declare at least one "
                        "IMPORT_GROUPS entry (the names it emits into "

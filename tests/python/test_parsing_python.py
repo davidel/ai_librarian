@@ -13,11 +13,11 @@ from ai_librarian.models import ExtractedSymbol
 from ai_librarian.parsing.base import get_adapter
 from ai_librarian.parsing.python.python_adapter import PythonAdapter
 
-from .conftest import rootless_adapter
+from .conftest import parse_one
 
 
 def _extract(source):
-  return rootless_adapter(PythonAdapter).extract_file("pkg/mod.py", source)
+  return parse_one(PythonAdapter, "pkg/mod.py", source)
 
 
 def _src_adapter(tmp_path):
@@ -358,21 +358,29 @@ def expensive(x):
 
 def test_src_layout_names_drop_the_container_directory(tmp_path):
   adapter = _src_adapter(tmp_path)
-  result = adapter.extract_file("src/pkg/mod.py", "def f():\n  return 1\n")
+  result = parse_one(PythonAdapter,
+                     "src/pkg/mod.py",
+                     "def f():\n  return 1\n",
+                     adapter=adapter)
   names = {s.qualified_name for s in result.symbols}
   assert names == {"pkg.mod.f"}
 
 
 def test_src_layout_package_init_names_the_root_itself(tmp_path):
   adapter = _src_adapter(tmp_path)
-  result = adapter.extract_file("src/pkg/__init__.py", "def f():\n  return 1\n")
+  result = parse_one(PythonAdapter,
+                     "src/pkg/__init__.py",
+                     "def f():\n  return 1\n",
+                     adapter=adapter)
   names = {s.qualified_name for s in result.symbols}
   assert names == {"pkg.f"}
 
 
 def test_no_roots_keeps_verbatim_path_naming(tmp_path):
-  result = PythonAdapter(str(tmp_path)).extract_file("src/pkg/mod.py",
-                                                     "def f():\n  return 1\n")
+  result = parse_one(PythonAdapter,
+                     "src/pkg/mod.py",
+                     "def f():\n  return 1\n",
+                     adapter=PythonAdapter(str(tmp_path)))
   names = {s.qualified_name for s in result.symbols}
   assert names == {"src.pkg.mod.f"}
 
@@ -381,14 +389,20 @@ def test_flat_layout_names_unchanged_by_roots(tmp_path):
   (tmp_path / "pkg").mkdir()
   (tmp_path / "pkg" / "mod.py").write_text("def f():\n  return 1\n")
   adapter = PythonAdapter(str(tmp_path))
-  result = adapter.extract_file("pkg/mod.py", "def f():\n  return 1\n")
+  result = parse_one(PythonAdapter,
+                     "pkg/mod.py",
+                     "def f():\n  return 1\n",
+                     adapter=adapter)
   names = {s.qualified_name for s in result.symbols}
   assert names == {"pkg.mod.f"}
 
 
 def test_segment_prefix_is_not_a_root_match(tmp_path):
   adapter = _src_adapter(tmp_path)
-  result = adapter.extract_file("src/pkgx/mod.py", "def f():\n  return 1\n")
+  result = parse_one(PythonAdapter,
+                     "src/pkgx/mod.py",
+                     "def f():\n  return 1\n",
+                     adapter=adapter)
   names = {s.qualified_name for s in result.symbols}
   assert names == {"src.pkgx.mod.f"}
 

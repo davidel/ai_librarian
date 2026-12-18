@@ -8,8 +8,8 @@ libclang backend routes such *suspect* files through a real Clang
 frontend (wrapper TU, real preprocessor), so names come out
 ``fmt::``-correct by construction.
 
-Every test uses only public entry points (`CppAdapter.extract_file`,
-`resolve_backend`) — never the private cascade internals. No network;
+Every test uses only public entry points (`CppAdapter.parse`) —
+never adapter internals. No network;
 libclang ships statically inside the ``libclang-ng`` wheel (a hard
 dependency since this suite must import it unconditionally).
 """
@@ -22,6 +22,8 @@ from ai_librarian.parsing.base import ParseResult
 from ai_librarian.parsing.cpp.clang_ng_backend import ClangUnavailable
 from ai_librarian.parsing.cpp.clang_session import ClangSession
 from ai_librarian.parsing.cpp.cpp_adapter import CppAdapter
+
+from .conftest import parse_one
 
 
 @pytest.fixture(scope="module")
@@ -97,13 +99,10 @@ def test_macro_namespace_openers_rescue_with_correct_names(clang, tmp_path):
   with open(os.path.join(root, "widget.h"), "w", encoding="utf-8") as fh:
     fh.write(MACRO_HEADER)
 
-  result = CppAdapter(str(tmp_path),
-                      rescue_fn=_real_rescue(clang)).extract_file("widget.h",
-                                                                  MACRO_HEADER,
-                                                                  package_root=root)
+  result = parse_one(CppAdapter, "widget.h", MACRO_HEADER, package_root=root)
 
   names = {s.qualified_name for s in result.symbols}
-  assert result.backend == "libclang"
+  assert result.backend == "clang-session"
   # Namespace context recovered through the real preprocessor.
   assert any(n.startswith("widget::") for n in names), names
   assert "widget::detail::pump" in names
@@ -112,61 +111,19 @@ def test_macro_namespace_openers_rescue_with_correct_names(clang, tmp_path):
   assert not any("v1::" in n for n in names)
 
 
-def test_structural_parse_is_suspect_but_rescued(clang, tmp_path):
-  """Zero-symbol structural result on real code must not survive."""
+def test_macro_only_header_yields_macro_symbols(clang, tmp_path):
+  """Macro definitions (DETAILED_PREPROCESSING_RECORD) become symbols."""
   root = str(tmp_path)
   with open(os.path.join(root, "widget.h"), "w", encoding="utf-8") as fh:
-    fh.write(MACRO_HEADER)
-
-  adapter = CppAdapter(str(tmp_path), rescue_fn=_real_rescue(clang))
-  structural, _tree, _bytes = adapter._extract_structural("widget.h", MACRO_HEADER)
-  # Partial-loss shape: gadget recovers WITHOUT its namespace; pump
-  # (inside the mis-read region) is lost entirely.
-  assert [s.qualified_name for s in structural.symbols] == ["gadget", "gadget.beep"]
-  # The rescue pass writes the macro definitions to disk so libclang
-  # can resolve the include chain (names are namespace-correct only
-  # when the cross-file macro is visible to the preprocessor).
-  with open(os.path.join(root, "widget_defs.h"), "w", encoding="utf-8") as fh:
-    fh.write(MACRO_DEFS)
-  result = adapter.extract_file("widget.h", MACRO_HEADER, package_root=root)
-  assert result.backend == "libclang"
-  assert "widget::gadget" in {s.qualified_name for s in result.symbols}
-
-
-def test_plausible_files_never_route_to_libclang(tmp_path):
-  """Files with symbols must stay on the structural backend."""
-  root = str(tmp_path)
-  with open(os.path.join(root, "simple.h"), "w", encoding="utf-8") as fh:
-    fh.write(PLAIN_HEADER)
-
-  result = CppAdapter(str(tmp_path), rescue_fn=_real_rescue(clang)).extract_file(
-      "simple.h", PLAIN_HEADER)
-  assert result.backend == "tree_sitter"
-  assert [s.qualified_name for s in result.symbols] == ["simple", "simple.do_it"]
-
-
-def test_resolve_backend_tags_route_without_extracting(clang, tmp_path):
-  root = str(tmp_path)
-  with open(os.path.join(root, "widget.h"), "w", encoding="utf-8") as fh:
-    fh.write(MACRO_HEADER)
-  with open(os.path.join(root, "simple.h"), "w", encoding="utf-8") as fh:
-    fh.write(PLAIN_HEADER)
-
-  adapter = CppAdapter(str(tmp_path), rescue_fn=_real_rescue(clang))
-  assert adapter.resolve_backend("widget.h", MACRO_HEADER) == "libclang"
-  assert adapter.resolve_backend("simple.h", PLAIN_HEADER) == "tree_sitter"
-
-
-def test_pure_include_shim_stays_unrescued(tmp_path):
-  """A no-code header yields zero symbols and that is correct."""
-  root = str(tmp_path)
-  with open(os.path.join(root, "simple.h"), "w", encoding="utf-8") as fh:
-    fh.write(PLAIN_HEADER)
-
-  result = CppAdapter(str(tmp_path), rescue_fn=_real_rescue(clang)).extract_file(
-      "shim.h", SHIM_HEADER)
-  assert result.backend == "tree_sitter"
-  assert result.symbols == []
+    fh.write("#define WIDGET_MAX 42\n")
+  result = parse_one(CppAdapter,
+                     "widget.h",
+                     "#define WIDGET_MAX 42\n",
+                     package_root=root)
+  names = {s.qualified_name for s in result.symbols}
+  assert "WIDGET_MAX" in names
+  sig = next(s.signature for s in result.symbols if s.qualified_name == "WIDGET_MAX")
+  assert sig == "#define WIDGET_MAX 42"
 
 
 def _write_header(root, name, content):
@@ -222,7 +179,7 @@ def test_libclang_ast_hash_is_usr_based(clang, tmp_path):
   assert len(set(hashes.values())) == len(hashes)
 
 
-def test_libclang_imports_match_structural_spelling(tmp_path):
+def test_clang_imports_match_written_spellings(tmp_path):
   """Clang-path imports must carry raw spellings, not resolved files.
 
   The import gate (Phase 3) classifies from the *written* form:
@@ -255,14 +212,8 @@ def test_libclang_imports_match_structural_spelling(tmp_path):
   with open(os.path.join(root, "suspect.h"), "w", encoding="utf-8") as fh:
     fh.write(macro_probe)
 
-  rescue = CppAdapter(str(tmp_path),
-                      rescue_fn=_real_rescue(clang)).extract_file("suspect.h",
-                                                                  macro_probe,
-                                                                  package_root=root)
-  structural = CppAdapter(str(tmp_path),
-                          rescue_fn=_real_rescue(clang)).extract_file("reader.h",
-                                                                      source,
-                                                                      package_root=root)
+  rescue = parse_one(CppAdapter, "suspect.h", macro_probe, package_root=root)
+  structural = parse_one(CppAdapter, "reader.h", source, package_root=root)
   got = rescue.module_imports.to_dict()
   want = structural.module_imports.to_dict()
   got_imports = got["imports"]
@@ -314,14 +265,7 @@ def test_backend_skips_function_locals_but_keeps_globals(clang, tmp_path):
 
 
 def test_parse_result_backend_tag_default(tmp_path):
-  """Structural results keep the default tag; interface default holds."""
-  from ai_librarian.parsing.base import LanguageAdapter
-
-  class _Adapter(LanguageAdapter):
-    LANGUAGE_NAME = "dummy"
-    EXTENSIONS = (".x",)
-
-  assert _Adapter(str(tmp_path)).resolve_backend("f.x", "int x;\n") == "tree_sitter"
+  """ParseResult keeps its default backend tag (interface default)."""
   result = ParseResult(symbols=[], module_imports=None)
   assert result.backend == "tree_sitter"
   del tmp_path

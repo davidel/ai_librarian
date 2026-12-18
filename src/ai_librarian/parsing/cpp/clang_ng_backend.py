@@ -198,7 +198,11 @@ class ClangBackend:
           # KEEP_GOING: fmt-style headers have recoverable diags; a hard
           # fatal would abort symbol extraction entirely.
           # SKIP_FUNCTION_BODIES: speed — bodies are re-walked lazily.
-          options=cindex.TranslationUnit.PARSE_SKIP_FUNCTION_BODIES,
+          # DETAILED_PREPROCESSING_RECORD: MACRO_DEFINITION cursors
+          # become part of the walk (the symbol layer emits ``#define``
+          # globals and header constants from them).
+          options=(cindex.TranslationUnit.PARSE_SKIP_FUNCTION_BODIES |
+                   cindex.TranslationUnit.PARSE_DETAILED_PROCESSING_RECORD),
       )
     except cindex.TranslationUnitLoadError as exc:
       raise ClangUnavailable(f"TU load failed for {tu_path}: {exc}") from exc
@@ -233,7 +237,8 @@ class ClangBackend:
     comments_by_file = comment_index(tu, [(real, len(content.encode("utf-8")))])
     self.walk_symbols(tu.cursor, symbols, real, root, comments_by_file)
     imports = _scan_imports(content)
-    return _make_result(symbols, imports)
+    header = _collect_header(tu.cursor, real)
+    return _make_result(symbols, imports, header)
 
   def walk_symbols(self, cursor, out, file_path, package_root, comments_by_file=()):
     """Pre-order extraction: map clang cursors into ExtractedSymbol.
@@ -254,8 +259,9 @@ class ClangBackend:
       if mapped is None:
         continue
       ckind, _ = mapped
-      # Only symbols defined in the target file (wrapper chain re-includes
-      # stdlib headers; those decls must not be re-extracted per file).
+      # Macro cursors attribute to the defining file too, but their
+      # location.file is the *preprocessing* record's file; same filter
+      # applies. Macro spellings never carry the ``std::`` guard noise.
       loc = c.location.file
       if loc is None or os.path.realpath(loc.name) != target_real:
         continue
@@ -279,8 +285,19 @@ class ClangBackend:
           # Parent class was filtered out (e.g. defined in another file in
           # a multi-header chain): the method cannot anchor without it.
           continue
-      start = c.extent.start.line + 1
-      end = c.extent.end.line + 1
+      # clang line numbers are 1-based already (unlike tree-sitter's
+      # 0-based points) — no offset here.
+      start = c.extent.start.line
+      end = c.extent.end.line
+      # Full-declaration signature (``constexpr double kPi = 3.14159;``
+      # instead of just ``kPi``): slice the raw tokens the cursor
+      # covers. Macro cursors already spell the full directive.
+      if kind == "MACRO_DEFINITION":
+        # Spelling is the name; the extent carries ``#define NAME value``.
+        tokens = [t.spelling for t in c.get_tokens()]
+        signature = " ".join(tokens) if tokens else c.spelling
+      else:
+        signature = _extent_text(c)
       from ai_librarian.models import ExtractedSymbol
 
       symbol_id = ExtractedSymbol.make_symbol_id("", qname)
@@ -294,7 +311,7 @@ class ClangBackend:
               symbol_id=symbol_id,
               kind=ckind,
               qualified_name=qname,
-              signature=c.spelling,
+              signature=signature,
               relative_path=rel,
               start_line=start,
               end_line=end,
@@ -421,9 +438,14 @@ KIND_MAP = {
     "TYPE_ALIAS_DECL": ("global", False),
     # Named enums land as "global" like typedefs (no dedicated symbol
     # kind); the empty-spelling guard drops anonymous ``enum { ... }``.
-    # Enumerators (ENUM_CONSTANT_DECL) stay unemitted on purpose —
-    # per-constant rows would flood the store with low-value noise.
     "ENUM_DECL": ("global", True),
+    # Enumerators ARE emitted (``const Mode::kFast = 2`` rows, like the
+    # structural extractor produced): the summarization lane pins
+    # enum-constant bindings, so dropping them was a capability loss.
+    "ENUM_CONSTANT_DECL": ("global", True),
+    # Macro definitions (``#define MAX_LEVEL 8``) reach the walk only
+    # with PARSE_DETAILED_PREPROCESSING_RECORD (set in parse_tu).
+    "MACRO_DEFINITION": ("global", True),
     # ``using std::any;`` style using-declarations introduce a name and
     # carry a symbol. Using-*directives* (``using namespace std;``) are
     # a different cursor kind (USING_DIRECTIVE) and stay unmapped.
@@ -452,6 +474,65 @@ def is_function_local(cursor):
   """True when ``cursor`` is a variable local to a callable body."""
   parent = cursor.semantic_parent
   return parent is not None and parent.kind.name in _CALLABLE_PARENT_KINDS
+
+
+def _extent_text(cursor):
+  """The raw source text one cursor covers (single-line signature).
+
+  Slices the cursor extent's first line, whitespace-collapsed —
+  ``constexpr double kPi = 3.14159;`` instead of the bare spelling
+  ``kPi``. Multi-line extents (function bodies skipped by the parse
+  flag; long initializers) collapse to the declaration head, which is
+  the summarization-relevant part.
+  """
+  tu = cursor.translation_unit
+  if tu is None:
+    return cursor.spelling
+  try:
+    tokens = list(cursor.get_tokens())
+  except Exception:
+    return cursor.spelling
+  if not tokens:
+    return cursor.spelling
+  first_line = tokens[0].location.line
+  parts = [t.spelling for t in tokens if t.location.line == first_line]
+  return " ".join(parts) if parts else cursor.spelling
+
+
+def _directive_text(cursor, kind=None):
+  """Preprocessor-directive text from tokens.
+
+  ``#include <vector>`` reads naturally as ``#<cmd>`` + argument. A
+  macro cursor's tokens start at the *name* (clang drops ``#define``),
+  so a MACRO_DEFINITION restores that prefix explicitly.
+  """
+  tokens = [t.spelling for t in cursor.get_tokens()]
+  if kind == "MACRO_DEFINITION":
+    name = cursor.spelling
+    body = tokens[1:] if tokens and tokens[0] == name else tokens
+    return f"#define {name} " + " ".join(body)
+  if len(tokens) < 2 or tokens[0] != "#":
+    return " ".join(tokens) or cursor.spelling
+  return f"#{tokens[1]} " + "".join(tokens[2:])
+
+
+def _joined_extents(cursor):
+  """Full-cursor extent text, per line, token-joined (multi-line safe).
+
+  Unlike ``_extent_text`` (first line only), this keeps every line the
+  cursor covers — the right shape for using-directives and include
+  lines, which are single-line anyway but must not lose the ``#``.
+  """
+  try:
+    tokens = list(cursor.get_tokens())
+  except Exception:
+    return cursor.spelling
+  if not tokens:
+    return cursor.spelling
+  lines = {}
+  for t in tokens:
+    lines.setdefault(t.location.line, []).append(t.spelling)
+  return "\n".join(" ".join(parts) for _line, parts in sorted(lines.items()))
 
 
 def qualified_name(cursor):
@@ -539,9 +620,22 @@ def collect_calls(cursor):
       decl_loc = ref.location.file
       if decl_loc is not None and decl_loc.name:
         declared_file = os.path.realpath(decl_loc.name)
+    # Member-call shape from the expression's own tokens: ``t.f(x)``
+    # carries the receiver before the ``.``/``->`` operator, while a
+    # plain ``f(x)`` opens with the callee name and an immediate paren.
+    call_kind = "plain"
+    receiver = ""
+    expr_tokens = [t.spelling for t in child.get_tokens()]
+    if expr_tokens and expr_tokens[0] != name:
+      operator = "." if "." in expr_tokens else ("->" if "->" in expr_tokens else None)
+      if operator is not None:
+        op_index = expr_tokens.index(operator)
+        receiver = "".join(expr_tokens[:op_index])
+        call_kind = "attribute"
     edges.append(
-        CallEdge(callee_name=name,
-                 call_kind="plain",
+        CallEdge(receiver=receiver,
+                 callee_name=name,
+                 call_kind=call_kind,
                  declared_path=declared_path,
                  declared_file=declared_file))
   return tuple(edges)
@@ -599,10 +693,47 @@ def _scan_imports(content):
   return ModuleImports.build(imports={"cpp_system": system, "cpp_local": local})
 
 
-def _make_result(symbols, imports):
+def _collect_header(tu_cursor, target_real):
+  """ModuleHeader for one file: single pass, one cursor at a time.
+
+  Constants fold macro definitions and namespace-scope variable
+  initializers into ``(name, value_preview)`` pairs; using-*directives*
+  and include lines round out the prompt-context header.
+  """
+  from ai_librarian.parsing.base import ModuleHeader
+
+  constants, using, import_lines = [], [], []
+  for c in tu_cursor.walk_preorder():
+    loc = c.location.file
+    if loc is None or os.path.realpath(loc.name) != target_real:
+      continue
+    kind = c.kind.name
+    if kind == "USING_DIRECTIVE":
+      using.append(_joined_extents(c))
+    elif kind == "MACRO_DEFINITION":
+      name = c.spelling
+      directive = _directive_text(c, kind)
+      value = directive[len(f"#define {name}"):].strip()
+      constants.append((name, value))
+    elif kind == "INCLUSION_DIRECTIVE":
+      import_lines.append(_directive_text(c))
+    elif kind == "ENUM_CONSTANT_DECL":
+      constants.append((c.spelling, _extent_text(c)))
+    elif kind == "VAR_DECL" and not is_function_local(c):
+      tokens = [t.spelling for t in c.get_tokens()]
+      if "=" in tokens:
+        value = " ".join(tokens[tokens.index("=") + 1:])
+        constants.append((c.spelling, value.rstrip(";")))
+  return ModuleHeader(import_lines=tuple(import_lines),
+                      bindings=(),
+                      using_directives=tuple(using),
+                      constants=tuple(constants))
+
+
+def _make_result(symbols, imports, header=None):
   from ai_librarian.parsing.base import ModuleHeader, ParseResult
 
   return ParseResult(symbols=symbols,
                      module_imports=imports,
-                     module_header=ModuleHeader(),
+                     module_header=header or ModuleHeader(),
                      backend="libclang")

@@ -10,7 +10,7 @@ Two surfaces, per the slang-session migration:
   packages), mirroring ``test_sv_slang_session.py``. No
   ``_``-prefixed internals are poked, per project test policy.
 
-Extraction through ``extract_file`` is gone: ``SvAdapter`` now
+Per-file extraction is gone: ``SvAdapter`` now
 fails loudly there (tested), so no test may call it.
 """
 
@@ -22,7 +22,11 @@ pytest.importorskip("pyslang")
 
 from ai_librarian.indexer.lanes import lane_language, lane_root
 from ai_librarian.parsing.adapters import ensure_adapters_registered
-from ai_librarian.parsing.base import adapter_for_language, get_adapter
+from ai_librarian.parsing.base import (
+    ParseError,
+    adapter_for_language,
+    get_adapter,
+)
 from ai_librarian.parsing.proto import ParseRequest
 from ai_librarian.parsing.sv.sv_adapter import SvAdapter
 from ai_librarian.parsing.worker import serve
@@ -73,20 +77,16 @@ def test_registry_routes_sv_extensions():
   assert adapter_for_language("sv") is SvAdapter
 
 
-def test_adapter_declares_slang_session_backend():
-  assert SvAdapter.REQUIRES_SESSION_PARSE is True
-  assert SvAdapter.SESSION_BACKEND == "pyslang"
-  # resolve_backend reports the session, never tree-sitter.
-  assert rootless_adapter(SvAdapter).resolve_backend(
-      "top.sv", "module m; endmodule") == "slang-session"
+def test_adapter_declares_slang_worker():
+  assert SvAdapter.WORKER_KIND == "slang"
+  # The adapter module is probed (never imported) by the parent.
+  assert SvAdapter.SESSION_MODULE == "pyslang"
 
 
-def test_extract_file_fails_loudly():
-  # Per-file structural extraction is removed; any generic path
-  # reaching it is a routing bug and must surface, not silently
-  # inherit the base-class stub.
-  with pytest.raises(NotImplementedError):
-    rootless_adapter(SvAdapter).extract_file("top.sv", "module m; endmodule\n")
+def test_parse_requires_wired_context():
+  # No parse_ctx wiring: SV has no fallback, so parse raises.
+  with pytest.raises(ParseError):
+    rootless_adapter(SvAdapter).parse(["top.sv"])
 
 
 def test_import_roots_and_builtins():

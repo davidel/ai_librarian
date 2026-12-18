@@ -24,6 +24,8 @@ from ai_librarian.parsing.sv.sv_adapter import SvAdapter
 from ai_librarian.parsing.worker import serve
 from ai_librarian.storage.sqlite_store import SQLiteIndexStore
 
+from .conftest import parse_one
+
 
 def _serve_slang(root, files):
   """One slang-session outcome for `files` under `root` (public API)."""
@@ -128,7 +130,10 @@ def _run(tmp_path,
 
 def _names(adapter, rel, root):
   content = (root / rel).read_text(encoding="utf-8")
-  result = adapter.extract_file(rel, content, str(root))
+  # Reuse the caller's adapter: its package_root binding drives root
+  # detection (Python) and the parse's package pass (C++).
+  cls = type(adapter)
+  result = parse_one(cls, rel, content, package_root=str(root), adapter=adapter)
   return {s.qualified_name for s in result.symbols}
 
 
@@ -188,11 +193,10 @@ def test_n3_cpp_declared_names(tmp_path):
   adapter = CppAdapter(str(tmp_path))
   assert adapter.module_prefix("src/cls.cpp") == ""
   names = _names(adapter, "src/cls.cpp", tmp_path)
-  # Structural walk names the out-of-line definition without the
-  # namespace prefix; declared-file attribution (libclang) restores
-  # `ns::Cls::m` in the pipeline — pinned exactly in
-  # test_cpp_declared_attribution.
-  assert "Cls.m" in names, names
+  # clang names the out-of-line definition by its full semantic-parent
+  # chain (`ns::Cls::m`); the structural dotted form is gone with the
+  # tree-sitter path — declared attribution is now the only emitter.
+  assert "ns::Cls::m" in names, names
   assert not any(name.startswith("src.") for name in names), names
 
 

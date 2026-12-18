@@ -17,7 +17,7 @@ from ai_librarian.llm.transport import FakeLLM
 from ai_librarian.models import PackageRecord
 from ai_librarian.parsing.cpp.cpp_adapter import CppAdapter
 
-from .conftest import rootless_adapter
+from .conftest import parse_one
 
 # C++ files must contribute directory and file-name anchors to the
 # gate's local-modules set, so quoted sibling includes ("core.h",
@@ -147,7 +147,7 @@ def test_cpp_dir_anchor_resolves_nested_quoted_include(store, clang, tmp_path):
 def test_function_pointer_survives_extraction():
   """Fix 2 (public seam): function pointer decls don't crash."""
   source = "typedef int (*handler_t)(int);\nhandler_t table[2] = {0, 0};\n"
-  result = rootless_adapter(CppAdapter).extract_file("fp.h", source)
+  result = parse_one(CppAdapter, "fp.h", source)
   names = [s.qualified_name for s in result.symbols]
   assert all(names), "no symbol may carry an empty qualified_name"
 
@@ -157,7 +157,7 @@ def test_function_pointer_mixed_with_real_function():
   source = ("typedef int (*handler_t)(int);\n"
             "handler_t table[2] = {0, 0};\n"
             "int real_function(int v) { return v; }\n")
-  result = rootless_adapter(CppAdapter).extract_file("fp.h", source)
+  result = parse_one(CppAdapter, "fp.h", source)
   names = [s.qualified_name for s in result.symbols]
   assert "real_function" in names
 
@@ -176,11 +176,11 @@ def test_template_class_members_extracted():
             " private:\n"
             "  T items_[4];\n"
             "};\n")
-  result = rootless_adapter(CppAdapter).extract_file("buf.h", source)
+  result = parse_one(CppAdapter, "buf.h", source)
   names = [s.qualified_name for s in result.symbols]
   assert "buffer" in names
-  assert "buffer.push_back" in names
-  assert "buffer.size" in names
+  assert "buffer::push_back" in names
+  assert "buffer::size" in names
 
 
 def test_namespaced_template_class_members_extracted():
@@ -192,10 +192,10 @@ def test_namespaced_template_class_members_extracted():
             "  void push_back(char c);\n"
             "};\n"
             "}  // namespace detail\n")
-  result = rootless_adapter(CppAdapter).extract_file("cb.h", source)
+  result = parse_one(CppAdapter, "cb.h", source)
   names = [s.qualified_name for s in result.symbols]
   assert "detail::container_buffer" in names
-  assert "detail::container_buffer.push_back" in names
+  assert "detail::container_buffer::push_back" in names
 
 
 # Include guards wrap the entire body of real-world headers; a walker
@@ -210,20 +210,20 @@ def test_include_guard_does_not_hide_symbols():
             "int answer(void) { return 42; }\n"
             "}  // namespace guarded\n"
             "#endif\n")
-  result = rootless_adapter(CppAdapter).extract_file("guard.h", source)
+  result = parse_one(CppAdapter, "guard.h", source)
   names = [s.qualified_name for s in result.symbols]
   assert "guarded::answer" in names
 
 
 def test_ifdef_branch_descent_finds_classes():
-  """A class inside #ifdef is still extracted."""
-  source = (
-      "#ifdef ENABLE_CODEC\nclass sep_codec {\n public:\n  int parse(void);\n};\n#endif\n"
-  )
-  result = rootless_adapter(CppAdapter).extract_file("cond.h", source)
+  """A class inside #ifdef is still extracted (with the macro defined)."""
+  source = ("#define ENABLE_CODEC 1\n"
+            "#ifdef ENABLE_CODEC\nclass sep_codec {\n public:\n"
+            "  int parse(void);\n};\n#endif\n")
+  result = parse_one(CppAdapter, "cond.h", source)
   names = [s.qualified_name for s in result.symbols]
   assert "sep_codec" in names
-  assert "sep_codec.parse" in names
+  assert "sep_codec::parse" in names
 
 
 # --- fix 6: zero-symbol parses surface in stats["parse_errors"] ------
@@ -242,7 +242,8 @@ def test_zero_symbol_cpp_file_flagged_in_parse_errors(store, clang, tmp_path):
                         clang_session=clang).run()
   assert stats["parse_errors"], "zero-symbol file must be flagged"
   assert sorted(stats["parse_errors"]) == ["mystery.h"]
-  assert "possible unparsable region" in stats["parse_errors"]["mystery.h"]
+  # A clang-empty file lands as a soft parse exception (no result).
+  assert "no result" in stats["parse_errors"]["mystery.h"]
 
 
 def test_clean_package_has_no_parse_errors(store, clang, tmp_path):
@@ -278,10 +279,12 @@ def test_friend_operator_long_class_name_no_crash():
             "  friend testxxxxxx12 operator/(const testxxxxxx12& l,"
             " const testxxxxxx12& r) { return l; }\n"
             "};\n")
-  result = rootless_adapter(CppAdapter).extract_file("t.hpp", source)
+  result = parse_one(CppAdapter, "t.hpp", source)
   names = [s.qualified_name for s in result.symbols]
-  assert "operator/" in names
-  assert "operator/=" in names
+  # clang qualifies the operators by their namespace; the class-level
+  # friend operator resolves as the namespace-level free function.
+  assert "nlohmann::operator/" in names
+  assert "nlohmann::testxxxxxx12::operator/=" in names
   # Both operators are free functions of the file's namespace —
   # no IndexError, no bogus member nesting (the template class
   # itself extracts only under a real namespace, a pre-existing
@@ -300,16 +303,17 @@ def test_friend_operator_namespaced_return_type():
             " { return l; }\n"
             "};\n"
             "}\n")
-  result = rootless_adapter(CppAdapter).extract_file("t.hpp", source)
+  result = parse_one(CppAdapter, "t.hpp", source)
   names = [s.qualified_name for s in result.symbols]
   assert "n::operator+" in names
 
 
 def test_out_of_line_member_still_method():
   """True out-of-line definitions keep their member classification."""
-  result = rootless_adapter(CppAdapter).extract_file(
+  result = parse_one(
+      CppAdapter,
       "shape.hpp",
       "class Shape {\n public:\n  void helper(void);\n};\nvoid Shape::helper(void) { }\n",
   )
   names = [s.qualified_name for s in result.symbols]
-  assert "Shape.helper" in names
+  assert "Shape::helper" in names

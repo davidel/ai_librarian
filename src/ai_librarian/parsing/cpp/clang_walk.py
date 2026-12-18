@@ -12,6 +12,8 @@ import os
 from ai_librarian.parsing.cpp.clang_ng_backend import (
     KIND_MAP,
     SKIP_KINDS,
+    _directive_text,
+    _extent_text,
     collect_calls,
     is_function_local,
     leading_comments_for,
@@ -109,8 +111,18 @@ def _walk_one(c, out, seen_ids, package_root, def_keys=None, comments_by_file=()
     parent_id = seen_ids.get(parent_key)
     if parent_id is None:
       return
-  start = c.extent.start.line + 1
-  end = c.extent.end.line + 1
+  # clang line numbers are 1-based already (unlike tree-sitter's
+  # 0-based points) — no offset here.
+  start = c.extent.start.line
+  end = c.extent.end.line
+  # Full-declaration signature (``constexpr double kPi = 3.14159;``
+  # instead of just ``kPi``): slice the tokens the cursor covers.
+  # Macro cursors already spell the full directive.
+  if kind == "MACRO_DEFINITION":
+    # Spelling is the name; the extent carries ``#define NAME value``.
+    signature = _directive_text(c, kind)
+  else:
+    signature = _extent_text(c)
   symbol_id = ExtractedSymbol.make_symbol_id("", qname)
   seen_ids[(kind, str(c.get_usr()))] = symbol_id
   is_callable = ckind in ("function", "method")
@@ -124,7 +136,7 @@ def _walk_one(c, out, seen_ids, package_root, def_keys=None, comments_by_file=()
           symbol_id=symbol_id,
           kind=ckind,
           qualified_name=qname,
-          signature=c.spelling,
+          signature=signature,
           relative_path=rel,
           start_line=start,
           end_line=end,

@@ -60,7 +60,11 @@ from ai_librarian.parsing.cpp.clang_cache import (
 from ai_librarian.parsing.cpp.clang_ng_backend import (
     ClangBackend,
     ClangUnavailable,
+    _directive_text,
+    _extent_text,
+    _joined_extents,
     comment_index,
+    is_function_local,
 )
 from ai_librarian.parsing.cpp.clang_plan import (
     _BATCH_SIZE,
@@ -74,6 +78,70 @@ from ai_librarian.parsing.cpp.clang_plan import (
 )
 from ai_librarian.parsing.cpp.clang_walk import walk_symbols
 from ai_librarian.parsing.proto import ParseOutcome, ResolveEvent
+
+
+def _collect_headers(tu_cursor, headers_by_file, package_root):
+  """Fold one batch TU's module-header context into ``headers_by_file``.
+
+  Single pass: each cursor is classified once and attributed to its
+  defining file (realpath-mapped package-relative, same rule as
+  ``walk_symbols``). Cursors outside the package root are skipped —
+  ``module_header`` feeds prompt context for *package* files, so
+  stdlib/abs-elsewhere headers from the closure contribute nothing and
+  the walk cost stays proportional to package cursors only.
+  """
+  root_real = os.path.realpath(package_root)
+  for c in tu_cursor.walk_preorder():
+    loc = c.location.file
+    if loc is None:
+      continue
+    real = os.path.realpath(loc.name)
+    if not real.startswith(root_real + os.sep):
+      continue
+    rel = os.path.relpath(real, root_real).replace(os.sep, "/")
+    kind = c.kind.name
+    if kind == "USING_DIRECTIVE":
+      entry = headers_by_file.setdefault(rel, {
+          "constants": [],
+          "using_directives": [],
+          "import_lines": []
+      })
+      entry["using_directives"].append(_joined_extents(c))
+    elif kind == "MACRO_DEFINITION":
+      name = c.spelling
+      directive = _directive_text(c, kind)
+      value = directive[len(f"#define {name}"):].strip()
+      entry = headers_by_file.setdefault(rel, {
+          "constants": [],
+          "using_directives": [],
+          "import_lines": []
+      })
+      entry["constants"].append((name, value))
+    elif kind == "INCLUSION_DIRECTIVE":
+      entry = headers_by_file.setdefault(rel, {
+          "constants": [],
+          "using_directives": [],
+          "import_lines": []
+      })
+      entry["import_lines"].append(_directive_text(c))
+    elif kind == "ENUM_CONSTANT_DECL":
+      entry = headers_by_file.setdefault(rel, {
+          "constants": [],
+          "using_directives": [],
+          "import_lines": []
+      })
+      entry["constants"].append((c.spelling, _extent_text(c)))
+    elif kind == "VAR_DECL" and not is_function_local(c):
+      tokens = [t.spelling for t in c.get_tokens()]
+      if "=" not in tokens:
+        continue
+      value = " ".join(tokens[tokens.index("=") + 1:]).rstrip(";")
+      entry = headers_by_file.setdefault(rel, {
+          "constants": [],
+          "using_directives": [],
+          "import_lines": []
+      })
+      entry["constants"].append((c.spelling, value))
 
 
 class ClangSession:
@@ -111,7 +179,13 @@ class ClangSession:
         options=cindex.TranslationUnit.PARSE_DETAILED_PROCESSING_RECORD,
     )
 
-  def _reload_cached(self, ast_dir, symbols, events, package_root, rel_files):
+  def _reload_cached(self,
+                     ast_dir,
+                     symbols,
+                     events,
+                     package_root,
+                     rel_files,
+                     headers_by_file=None):
     """Reload a full prior session: per-batch ASTs + events side file.
 
     Symbols and resolve events reload from the ASTs / events file;
@@ -127,7 +201,8 @@ class ClangSession:
     Returns False when any batch AST is missing — the events side file
     is only trusted when every batch AST replays, mirroring the whole
     plan's ASTs being present (a crash between the two writes falls
-    through to a fresh parse).
+    through to a fresh parse). Module-header context folds into
+    ``headers_by_file`` (when given) from the re-opened ASTs.
     """
     try:
       ast_paths = sorted(name for name in os.listdir(ast_dir) if name.endswith(".ast"))
@@ -148,6 +223,7 @@ class ClangSession:
                      symbols, {},
                      package_root,
                      comments_by_file=comments_by_file)
+        _collect_headers(tu.cursor, headers_by_file or {}, package_root)
       for line in _read_events(os.path.join(ast_dir, "events")):
         spelling, includer, resolved, diagnosed = line
         events.append(
@@ -281,6 +357,7 @@ class ClangSession:
       # (symbol_id, file, span) of walked definition rows — the
       # definition-preference signal for _fold_definitions.
       def_keys = set()
+      headers_by_file = {}
       if ast_dir and os.path.exists(events_path) and os.path.exists(def_keys_path):
         # Reload path: the persisted events side file already carries
         # the full extraction of the SAME covering plan; symbols reload
@@ -306,7 +383,8 @@ class ClangSession:
               files_covered=len(rel_files))
       (symbols, events, def_keys, tus_parsed,
        covered) = self._run_batches(index, root, rel_files, texts_by_rel, partitions,
-                                    ast_dir, work_dir, include_dirs, progress)
+                                    ast_dir, work_dir, include_dirs, progress,
+                                    headers_by_file)
       if cache_dir:
         _write_def_keys(def_keys_path, def_keys)
         _write_events(events_path, events)
@@ -319,12 +397,13 @@ class ClangSession:
           parse_time_s=time.monotonic() - started,
           backend="clang-session",
           tus_parsed=tus_parsed,
-          files_covered=len(covered))
+          files_covered=len(covered),
+          headers_by_file=headers_by_file)
     finally:
       shutil.rmtree(work_dir, ignore_errors=True)
 
   def _run_batches(self, index, root, rel_files, texts_by_rel, partitions, ast_dir,
-                   work_dir, include_dirs, progress):
+                   work_dir, include_dirs, progress, headers_by_file):
     """Parse every flag partition's batches; accumulate the outcome.
 
     Owns the session's accumulator state (symbols, events, coverage,
@@ -398,6 +477,10 @@ class ClangSession:
                                           for rel in rel_files
                                           if os.path.exists(os.path.join(root, rel))])
         walk_symbols(tu.cursor, symbols, seen_ids, root, def_keys, comments_by_file)
+        # Module-header context rides the same walk: using-directives,
+        # macro/constexpr constants, include lines — collected per
+        # defining file and returned in the outcome.
+        _collect_headers(tu.cursor, headers_by_file, root)
         self._credit_coverage(symbols[before:], covered, covered_in_partition,
                               partition_files)
         # Directive scans need the includer's text — including files

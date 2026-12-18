@@ -15,6 +15,8 @@ import pytest
 
 from ai_librarian.parsing.python.python_adapter import PythonAdapter
 
+from .conftest import parse_one
+
 
 def _write(root, rel, text):
   path = root / rel
@@ -24,7 +26,7 @@ def _write(root, rel, text):
 
 
 def _names(adapter, rel):
-  result = adapter.extract_file(rel, "def f():\n  return 1\n")
+  result = parse_one(PythonAdapter, rel, "def f():\n  return 1\n", adapter=adapter)
   return {s.qualified_name for s in result.symbols}
 
 

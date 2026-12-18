@@ -13,7 +13,7 @@ import pytest
 from ai_librarian.indexer.graph import SymbolGraph
 from ai_librarian.parsing.python.python_adapter import PythonAdapter
 
-from .conftest import rootless_adapter
+from .conftest import parse_one, rootless_adapter
 
 
 def _adapter():
@@ -23,7 +23,7 @@ def _adapter():
 def _graph(source, path="mod.py"):
   adapter = _adapter()
   graph = SymbolGraph(adapters={"python": adapter})
-  graph.add_symbols(adapter.extract_file(path, source).symbols)
+  graph.add_symbols(parse_one(PythonAdapter, path, source, adapter=adapter).symbols)
   return graph
 
 
@@ -137,12 +137,12 @@ def test_ambiguous_same_name_in_two_modules_does_not_resolve():
   adapter = _adapter()
   graph = SymbolGraph(adapters={"python": adapter})
   graph.add_symbols(
-      adapter.extract_file("mod_a.py", "def helper(x):\n    return 1\n").symbols)
+      parse_one(PythonAdapter, "mod_a.py", "def helper(x):\n    return 1\n").symbols)
   graph.add_symbols(
-      adapter.extract_file("mod_b.py", "def helper(x):\n    return 9\n").symbols)
+      parse_one(PythonAdapter, "mod_b.py", "def helper(x):\n    return 9\n").symbols)
   graph.add_symbols(
-      adapter.extract_file("mod_caller.py",
-                           "def caller():\n    return helper(1)\n").symbols)
+      parse_one(PythonAdapter, "mod_caller.py",
+                "def caller():\n    return helper(1)\n").symbols)
   assert ("|mod_caller.caller", "|mod_a.helper") not in set(graph.edges())
   assert ("|mod_caller.caller", "|mod_b.helper") not in set(graph.edges())
 
@@ -153,13 +153,13 @@ def test_duplicate_symbol_id_guard_rejects_overload_collision():
   adapter = _adapter()
   graph = SymbolGraph(adapters={"python": adapter})
   graph.add_symbols(
-      adapter.extract_file("m.py", "def helper(x):\n    return 1\n").symbols)
+      parse_one(PythonAdapter, "m.py", "def helper(x):\n    return 1\n").symbols)
   with pytest.raises(ValueError):
     graph.add_symbols(
-        adapter.extract_file("m.py", "def helper(x, y):\n    return 2\n").symbols)
+        parse_one(PythonAdapter, "m.py", "def helper(x, y):\n    return 2\n").symbols)
   # Identical re-adds stay idempotent (Phase 3 re-indexing).
   graph.add_symbols(
-      adapter.extract_file("m.py", "def helper(x):\n    return 1\n").symbols)
+      parse_one(PythonAdapter, "m.py", "def helper(x):\n    return 1\n").symbols)
 
 
 def test_dependency_tree_hash_stable_and_sensitive():
