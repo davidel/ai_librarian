@@ -274,6 +274,17 @@ def _fold_definitions(symbols, def_keys):
   Rows of a group win in this order: walked definition (def_keys),
   ``has_body``, then lexically-first. Deterministic output order:
   (relative_path, symbol_id, start_line).
+
+  A group carrying TWO OR MORE walked definitions in DIFFERENT files is
+  not a declaration/definition pair: same-qualified-name definitions in
+  separate TUs are distinct entities libclang's USR cannot tell apart
+  (every standalone tool defines ``::main``; static/internal-linkage
+  helpers collide the same way). Folding those would drop real symbol
+  coordinates and misreport the losing file as zero-symbol, so all
+  defining rows are kept — the id suffixing for same-name entries is
+  disambiguate_overloads' job downstream. Decl rows in such a group are
+  still dropped: they spell the same name and their definition is now
+  one of the kept rows.
   """
   if not def_keys:
     return symbols
@@ -285,6 +296,13 @@ def _fold_definitions(symbols, def_keys):
   for rows in groups.values():
     if len(rows) == 1:
       out.append(rows[0])
+      continue
+    defining = [
+        s for s in rows if (s.symbol_id, s.relative_path, s.start_line) in def_rows
+    ]
+    def_files = {s.relative_path for s in defining}
+    if len(defining) > 1 and len(def_files) > 1:
+      out.extend(defining)
       continue
     ordered = sorted(rows,
                      key=lambda s: (
