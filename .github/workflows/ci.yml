@@ -66,6 +66,12 @@ jobs:
         run: ruff check src/ tests/
       - name: yapf --diff (style check)
         run: yapf --diff --recursive src/ tests/
+      # pgserver (embedded-Postgres backend) needs a writable XDG runtime
+      # dir; without it it falls back to /tmp/runtime-<uid> and warns.
+      # Setting it explicitly keeps the run quiet and the socket dir
+      # predictable.
+      - name: Configure embedded-Postgres runtime dir
+        run: echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/xdg-runtime" >> "$GITHUB_ENV"
       - name: pytest
         run: pytest tests/python/
 

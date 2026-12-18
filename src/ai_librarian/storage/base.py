@@ -307,16 +307,32 @@ def parse_index_store_uri(uri):
 def open_index_store(uri, **kwargs):
   """Open a store from `index_store_uri`.
 
-  `sqlite:<path>` opens the v1 embedded backend (`~` expands to the
-  home directory). Unknown schemes raise `UnsupportedCapabilityError`
-  with a loud diagnostic naming the scheme.
+  Schemes:
+
+  - `sqlite:<path>` — the v1 embedded backend (`~` expands to the home
+    directory).
+  - `postgres://user:pass@host:port/db` — a PostgreSQL backend on an
+    external server (apt/Docker/managed).
+  - `postgres-embed:<data-dir>` — the same PostgreSQL backend on an
+    embedded pgserver instance booted in `<data-dir>` (Unix socket).
+    Requires the `pgserver` wheel (CPython 3.9-3.12 only) and `psycopg`.
+
+  Unknown schemes raise `UnsupportedCapabilityError` with a loud
+  diagnostic naming the scheme.
   """
   scheme, _ = parse_index_store_uri(uri)
   if scheme == "sqlite":
     from ai_librarian.storage.sqlite_store import SQLiteIndexStore
     return SQLiteIndexStore(uri=uri, **kwargs)
+  if scheme == "postgres":
+    from ai_librarian.storage.postgres_store import PostgresIndexStore
+    return PostgresIndexStore(uri=uri, **kwargs)
+  if scheme == "postgres-embed":
+    from ai_librarian.storage.postgres_embed import open_embedded
+    return open_embedded(uri, **kwargs)
   raise UnsupportedCapabilityError(
-      f"Unknown index_store_uri scheme {scheme!r} (supported: 'sqlite')")
+      f"Unknown index_store_uri scheme {scheme!r} "
+      "(supported: 'sqlite', 'postgres', 'postgres-embed')")
 
 
 @contextlib.contextmanager
