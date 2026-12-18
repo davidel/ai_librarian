@@ -57,6 +57,7 @@ with open(REGISTRY, encoding="utf-8") as _fh:
 FETCH_SPECS = REGISTRY_DATA["fetch"]
 PROVIDERS = REGISTRY_DATA["providers"]
 QUERIES = REGISTRY_DATA["queries"]
+QUERIES_AGENT = REGISTRY_DATA.get("queries_agent", {})
 FIXTURE_SETS = REGISTRY_DATA["fixtures"]
 LANG_FIXTURES = {lang: name for name, (lang, _) in FIXTURE_SETS.items()}
 
@@ -545,7 +546,14 @@ def cmd_score(args):
           file=sys.stderr)
     return 1
   language, query_name = FIXTURE_SETS[fixture]
-  query_set = QUERIES[query_name]
+  mode = getattr(args, "mode", "online")
+  if mode == "online" and query_name in QUERIES_AGENT:
+    query_set = QUERIES_AGENT[query_name]
+  else:
+    if mode == "online":
+      print(f"note: no agent-style queries for {fixture!r}; "
+            f"falling back to terse queries", file=sys.stderr)
+    query_set = QUERIES[query_name]
 
   rows = []
   passed = 0
@@ -657,6 +665,11 @@ def main():
 
   p_score = sub.add_parser("score", help="query-recall scoring (online)")
   p_score.add_argument("--fixture", default=None)
+  p_score.add_argument("--mode",
+                       choices=("offline", "online"),
+                       default="online",
+                       help="offline uses terse queries, online uses "
+                            "agent-style queries when available")
   p_score.add_argument("--lang", default=None, help="legacy selector: python|cpp|sv")
   p_score.add_argument("--config", default="scripts/e2e/config.yaml")
   p_score.add_argument("--limit", type=int, default=5)

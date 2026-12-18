@@ -259,3 +259,20 @@ queries:
     ["check whether a JSON object contains a key",
      "nlohmann::basic_json::contains"],
   ]
+
+# Agent-style queries for online scoring: the phrasings a real coding
+# LLM emits through the MCP/API search tool mid-task, carrying task
+# context and intent rather than terse keyword lists. Same ground truth
+# as the `queries` entries. Fixtures without an agent set fall back to
+# `queries` (a warning is printed by the scorer).
+queries_agent:
+  verilog-ethernet: [
+    ["I'm building a 10GbE Ethernet MAC and need the top-level module that exposes AXI4-Stream TX and RX interfaces with 64-bit data width so I can wire it into my datapath", "eth_mac_10g"],
+    ["I need a 1-gigabit Ethernet MAC that supports all the common PHY interfaces — MII, GMII and RGMII — to drop into my SoC design", "eth_mac_1g"],
+    ["My design receives Ethernet frames on an AXI-Stream interface and I need the module that converts the received frames into the internal bus format this repo uses", "eth_axis_rx"],
+    ["I have the parsed MAC header fields and the AXI-Stream payload and need to combine them into a complete outgoing Ethernet frame for transmission", "eth_axis_tx"],
+    ["On my AXI4-Stream Ethernet datapath I need to compute and append the frame check sequence (32-bit CRC) on transmit, and I may also need to strip it on receive", "axis_eth_fcs"],
+    ["I'm implementing ARP support and need the cache that resolves IPv4 addresses to MAC addresses with neighbor lookup", "arp"],
+    ["For my 10GbE MAC I need the 64-bit-wide transmit pipeline that sends UDP payloads encapsulated in IPv4 packets", "udp_ip_tx_64"],
+    ["I need a linear feedback shift register module to generate pseudo-random sequences for a scrambler in my design", "lfsr"],
+  ]
