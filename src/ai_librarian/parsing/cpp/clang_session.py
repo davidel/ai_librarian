@@ -91,11 +91,30 @@ def _collect_headers(tu_cursor, headers_by_file, package_root):
   the walk cost stays proportional to package cursors only.
   """
   root_real = os.path.realpath(package_root)
-  for c in tu_cursor.walk_preorder():
+  # Explicit stack, not ``walk_preorder``: the recursive binding
+  # generator throws RecursionError inside its ctypes visitor on deep
+  # template ASTs (abseil-style), silently truncating the walk. Same
+  # traversal order, bounded Python depth. realpath is memoized: a
+  # 346k-cursor TU repeats a handful of file names, and the syscall per
+  # cursor dominated the walk (measured: the filter was ~6s of a 6s
+  # batch walk before memoization).
+  realpath_memo = {}
+  stack = [tu_cursor]
+  while stack:
+    c = stack.pop()
+    # Children always join the stack: the recursive walk yielded
+    # descendants of out-of-package cursors too (a macro expansion or
+    # instantiation can anchor a child back inside the package), and
+    # the loop body's ``continue`` never pruned recursion.
+    stack.extend(reversed(list(c.get_children())))
     loc = c.location.file
     if loc is None:
       continue
-    real = os.path.realpath(loc.name)
+    name = loc.name
+    real = realpath_memo.get(name)
+    if real is None:
+      real = os.path.realpath(name)
+      realpath_memo[name] = real
     if not real.startswith(root_real + os.sep):
       continue
     rel = os.path.relpath(real, root_real).replace(os.sep, "/")
@@ -185,7 +204,8 @@ class ClangSession:
                      events,
                      package_root,
                      rel_files,
-                     headers_by_file=None):
+                     headers_by_file=None,
+                     progress=None):
     """Reload a full prior session: per-batch ASTs + events side file.
 
     Symbols and resolve events reload from the ASTs / events file;
@@ -210,15 +230,24 @@ class ClangSession:
       return False
     if not ast_paths:
       return False
+    # The comment-index candidate list is AST-independent: building it
+    # once, not once per reloaded TU (it was O(tus x files) stat calls).
+    comment_files = [(os.path.realpath(os.path.join(package_root, rel)),
+                      os.path.getsize(os.path.join(package_root, rel)))
+                     for rel in rel_files
+                     if os.path.exists(os.path.join(package_root, rel))]
     try:
-      for name in ast_paths:
+      for i, name in enumerate(ast_paths):
         ast_path = os.path.join(ast_dir, name)
+        if progress is not None:
+          # Heartbeat per reloaded TU: a reload re-walks every batch
+          # AST (parse-strength work) with no batch-boundary heartbeats
+          # of its own, so without this the idle watchdog killed
+          # healthy warm children and misreported the run as
+          # "hang ... startup".
+          progress(i, [name])
         tu = self.backend.index().read(ast_path)
-        comments_by_file = comment_index(
-            tu, [(os.path.realpath(os.path.join(
-                package_root, rel)), os.path.getsize(os.path.join(package_root, rel)))
-                 for rel in rel_files
-                 if os.path.exists(os.path.join(package_root, rel))])
+        comments_by_file = comment_index(tu, comment_files)
         walk_symbols(tu.cursor,
                      symbols, {},
                      package_root,
@@ -365,7 +394,12 @@ class ClangSession:
         # (a crash between event and AST writes), fall through to the
         # full parse. Written spellings are re-derived above, so the
         # reload outcome is complete without touching the ASTs.
-        if self._reload_cached(ast_dir, symbols, events, root, rel_files):
+        if self._reload_cached(ast_dir,
+                               symbols,
+                               events,
+                               root,
+                               rel_files,
+                               progress=progress):
           # def_keys are replayed from the side file, NOT re-derived
           # from the saved ASTs: libclang deserializes function bodies
           # lazily, so is_definition() on a re-opened AST can differ
@@ -419,6 +453,12 @@ class ClangSession:
     covered = set()
     seen_events = {}
     tus_parsed = 0
+    # Comment-index candidates are batch-independent (see the
+    # per-batch comment_index call): realpath + stat once per session.
+    comment_files = [(os.path.realpath(os.path.join(root, rel)),
+                      os.path.getsize(os.path.join(root, rel)))
+                     for rel in rel_files
+                     if os.path.exists(os.path.join(root, rel))]
     # (symbol_id, file, span) of walked definition rows — the
     # definition-preference signal for _fold_definitions.
     def_keys = set()
@@ -470,12 +510,10 @@ class ClangSession:
         # Leading-comment index for this TU (see
         # ``clang_ng_backend.comment_index``): every package file is
         # offered, files outside this batch's closure are skipped by
-        # the helper's ``get_file`` probe.
-        comments_by_file = comment_index(tu,
-                                         [(os.path.realpath(os.path.join(root, rel)),
-                                           os.path.getsize(os.path.join(root, rel)))
-                                          for rel in rel_files
-                                          if os.path.exists(os.path.join(root, rel))])
+        # the helper's ``get_file`` probe. The candidate list is
+        # batch-independent, so it is built once per session, not per
+        # batch (it was O(batches x files) stat calls).
+        comments_by_file = comment_index(tu, comment_files)
         walk_symbols(tu.cursor, symbols, seen_ids, root, def_keys, comments_by_file)
         # Module-header context rides the same walk: using-directives,
         # macro/constexpr constants, include lines — collected per
@@ -483,6 +521,15 @@ class ClangSession:
         _collect_headers(tu.cursor, headers_by_file, root)
         self._credit_coverage(symbols[before:], covered, covered_in_partition,
                               partition_files)
+        if progress is not None:
+          # Heartbeat AFTER the batch's walk: the idle watchdog
+          # measures silence, and a slow-but-progressing walk (a
+          # 346k-cursor template-heavy TU takes minutes of CPU) must
+          # never look hung. The pre-parse heartbeat alone left the
+          # whole walk window silent, so the watchdog killed healthy
+          # children mid-batch and misreported the failure as
+          # "hang ... startup".
+          progress(tus_parsed, list(batch))
         # Directive scans need the includer's text — including files
         # covered by RESOLUTION (not batch membership): their records
         # still stream directives whose written spelling the verdict

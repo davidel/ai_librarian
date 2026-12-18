@@ -598,7 +598,14 @@ def collect_calls(cursor):
   # libclang reports member/operator/constructor calls as CALL_EXPR.
   kinds = {cindex.CursorKind.CALL_EXPR}
   edges = []
-  for child in cursor.walk_preorder():
+  # Explicit stack, not ``walk_preorder``: the recursive binding
+  # generator throws RecursionError inside its ctypes visitor on deep
+  # template bodies (abseil-style), truncating call extraction
+  # mid-function. Same pre-order, bounded Python depth.
+  stack = [cursor]
+  while stack:
+    child = stack.pop()
+    stack.extend(reversed(list(child.get_children())))
     if child.kind not in kinds:
       continue
     ref = child.referenced

@@ -50,14 +50,25 @@ def walk_symbols(cursor,
   # template instantiations deep enough to overflow Python's recursion
   # limit through fresh closures — the failed ctypes visitor callback
   # silently drops the subtree it was visiting.
+  # realpath memo: a 346k-cursor TU repeats a handful of file names
+  # (headers + instantiations), and an os.path.realpath syscall per
+  # cursor was the dominant walk cost (measured ~17µs/cursor before
+  # memoization). Keyed by the raw location name; the mapping is pure.
+  realpath_memo = {}
   stack = [cursor]
   while stack:
     c = stack.pop()
-    _walk_one(c, out, seen_ids, package_root, def_keys, comments_by_file)
+    _walk_one(c, out, seen_ids, package_root, def_keys, comments_by_file, realpath_memo)
     stack.extend(reversed(list(c.get_children())))
 
 
-def _walk_one(c, out, seen_ids, package_root, def_keys=None, comments_by_file=()):
+def _walk_one(c,
+              out,
+              seen_ids,
+              package_root,
+              def_keys=None,
+              comments_by_file=(),
+              realpath_memo=None):
   """Map one cursor into ExtractedSymbol (backend-walk semantics)."""
   from ai_librarian.models import ExtractedSymbol
 
@@ -78,7 +89,13 @@ def _walk_one(c, out, seen_ids, package_root, def_keys=None, comments_by_file=()
   # analysis execroot (a symlink farm whose targets are the real
   # workspace files), so the raw name can live outside the
   # package root while the file itself sits inside it.
-  real = os.path.realpath(loc.name)
+  if realpath_memo is None:
+    real = os.path.realpath(loc.name)
+  else:
+    real = realpath_memo.get(loc.name)
+    if real is None:
+      real = os.path.realpath(loc.name)
+      realpath_memo[loc.name] = real
   rel = os.path.relpath(real, package_root).replace(os.sep, "/")
   if rel.startswith(".."):
     return
