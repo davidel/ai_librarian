@@ -551,8 +551,10 @@ def cmd_score(args):
     query_set = QUERIES_AGENT[query_name]
   else:
     if mode == "online":
-      print(f"note: no agent-style queries for {fixture!r}; "
-            f"falling back to terse queries", file=sys.stderr)
+      print(
+          f"note: no agent-style queries for {fixture!r}; "
+          f"falling back to terse queries",
+          file=sys.stderr)
     query_set = QUERIES[query_name]
 
   rows = []
@@ -669,7 +671,7 @@ def main():
                        choices=("offline", "online"),
                        default="online",
                        help="offline uses terse queries, online uses "
-                            "agent-style queries when available")
+                       "agent-style queries when available")
   p_score.add_argument("--lang", default=None, help="legacy selector: python|cpp|sv")
   p_score.add_argument("--config", default="scripts/e2e/config.yaml")
   p_score.add_argument("--limit", type=int, default=5)
