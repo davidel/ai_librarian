@@ -102,6 +102,9 @@ indexer:
   compile_db_fallback_fatal: false
 
 # Storage
+# Default: embedded SQLite file. Alternatives:
+#   postgres://user:pass@host:port/db  — external PostgreSQL server
+#   postgres-embed:<data-dir>          — CLI-managed local PostgreSQL
 index_store_uri: "sqlite://~/.ai_librarian/index.db"
 
 # --auto-index caps package discovery to avoid runaway indexing.

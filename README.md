@@ -30,8 +30,9 @@ the context window is too small to hold the whole monorepo anyway.
 
 ai_librarian indexes your libraries once — parsing every symbol,
 writing a short summary of what each one does, and storing source
-text, full-text search, and vector embeddings in a single SQLite
-file. Your agent then works in two steps:
+text, full-text search, and vector embeddings in an index store
+(embedded SQLite by default, or a PostgreSQL server for shared or
+multi-host deployments). Your agent then works in two steps:
 
 1. **`search_library`** — ask in natural language ("parse a binary
    log record with a checksum"), get back ranked metadata cards:
@@ -43,8 +44,11 @@ file. Your agent then works in two steps:
    code the agent actually chose to read.
 
 The same two steps work from the command line, and through MCP
-when your agent speaks it. No database server, no daemon: the
-index is one SQLite file.
+when your agent speaks it. By default the index is a single embedded
+SQLite file — no database server, no daemon. For shared or multi-host
+setups, point `index_store_uri` at a PostgreSQL server instead
+(`postgres://user:pass@host:port/db`, or `postgres-embed:<data-dir>`
+to have the CLI run and manage a local server itself).
 
 ## Quickstart
 
@@ -378,7 +382,8 @@ the odd corners:
   language adapter, imports classified (internal, known-external,
   unknown), summaries generated per symbol (bottom-up over the
   call graph), embeddings computed, everything written to the
-  SQLite store. Per-symbol failures are deferred, never fatal
+  configured index store (SQLite or Postgres). Per-symbol failures are
+  deferred, never fatal
   mid-run; the exit code reflects the final tally.
 - **Query time:** optional LLM rewrite, hybrid recall (full-text
   plus vector), reciprocal-rank fusion, optional LLM rerank,
