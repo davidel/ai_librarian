@@ -36,12 +36,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from offline_support import offline_gateway, store_snapshot
 
+from ai_librarian.config.loader import load_config
 from ai_librarian.indexer.pipeline import IndexPipeline
 from ai_librarian.llm.transport import FakeLLM
 from ai_librarian.models import PackageRecord
 from ai_librarian.parsing.cpp.clang_session import ClangSession
 from ai_librarian.parsing.pool import ParseWorkerPool
-from ai_librarian.storage.sqlite_store import SQLiteIndexStore
+from ai_librarian.storage.base import open_index_store
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CACHE = os.path.join(".chatty", "scratch", "e2e", "repos")
@@ -321,9 +322,9 @@ def _index_package(store, name, workspace, language, connects, pool=None):
   return stats, elapsed
 
 
-def _run_pipeline(gt, db_path):
-  os.makedirs(os.path.dirname(db_path), exist_ok=True)
-  store = SQLiteIndexStore(db_path, embedding_dimension=FakeLLM.FAKE_DIM)
+def _run_pipeline(gt, store_uri):
+  """Run the offline pipeline against the configured store URI."""
+  store = open_index_store(store_uri, embedding_dimension=FakeLLM.FAKE_DIM)
   connects = []
   pool = ParseWorkerPool()
   try:
@@ -333,11 +334,14 @@ def _run_pipeline(gt, db_path):
     ws = _fixture_workspace(gt)
     stats, elapsed = _index_package(store, gt["name"], ws, gt["language"], connects,
                                     pool)
+    # Snapshot while the store is still open; closing is the caller's
+    # concern no longer, so hand the snapshot back with the stats.
+    snap = store_snapshot(store)
   finally:
     if pool is not None:
       pool.close()
     store.close()
-  return stats, elapsed, connects
+  return stats, elapsed, connects, snap
 
 
 def _score(gt, stats, snap, checks):
@@ -407,14 +411,23 @@ def cmd_index_offline(args):
   gt["name"] = args.fixture
   _verify_local_fixture_sha(gt)
 
-  db_path = os.path.join(BUILD, args.fixture + ".db")
-  if args.fresh and os.path.exists(db_path):
-    os.remove(db_path)
+  config = load_config(args.config)
+  store_uri = config.index_store_uri
+  if args.fresh:
+    # Backend-agnostic fresh start: purge packages through the public
+    # API instead of deleting a SQLite file, so Postgres works too.
+    fresh_store = open_index_store(store_uri, embedding_dimension=FakeLLM.FAKE_DIM)
+    try:
+      for rec in fresh_store.scan("package"):
+        # Full purge: symbols, edges, filestamps, source files, and the
+        # package's own records — one public call per package.
+        fresh_store.delete_package(rec["package_id"])
+    finally:
+      fresh_store.close()
   os.makedirs(BUILD, exist_ok=True)
   os.makedirs(EXPORTS, exist_ok=True)
 
-  stats, elapsed, connects = _run_pipeline(gt, db_path)
-  snap = store_snapshot(db_path)
+  stats, elapsed, connects, snap = _run_pipeline(gt, store_uri)
 
   estimate = {
       "max_chat_calls": stats.get("llm_calls", 0),
@@ -524,12 +537,15 @@ def _offline_estimate(fixture, workspace):
 
   import tempfile
   with tempfile.TemporaryDirectory() as tmp:
-    db_path = os.path.join(tmp, "estimate.db")
-    store = SQLiteIndexStore(db_path, embedding_dimension=FakeLLM.FAKE_DIM)
+    # Deliberately SQLite via the public seam: a throwaway counter
+    # store in a tempdir — the estimate is backend-independent, and a
+    # tempfile needs no config or server lifecycle.
+    store = open_index_store("sqlite:" + os.path.join(tmp, "estimate.db"),
+                             embedding_dimension=FakeLLM.FAKE_DIM)
     connects = []
     try:
       _index_package(store, fixture, gt_ws, language, connects)
-      fresh = store_snapshot(db_path)
+      fresh = store_snapshot(store)
       stats2, _ = _index_package(store, fixture, gt_ws, language, connects)
     finally:
       store.close()

@@ -1,17 +1,16 @@
 """Offline support for the unified e2e runner.
 
 Stub transport (public FakeLLM seam) + exporter that snapshots the
-index store for ground-truth comparison. NOTE: the snapshot reads the
-SQLite backend directly (kv_symbol blobs, symbol_dependencies) rather
-than the public IndexStore API — a known, deliberate rig-only shortcut;
-product code must go through IndexStore.
+index store for ground-truth comparison. The snapshot goes through the
+public IndexStore API only (scan/dependencies/kind_size), so any
+backend implementing the base interface — SQLite or Postgres — can be
+snapshotted identically.
 
 Offline plumbing for the unified runner (stub gateway + store snapshot).
 """
 
 import hashlib
 import json
-import sqlite3
 
 from ai_librarian.config.loader import load_config
 from ai_librarian.llm.gateway import LLMGateway
@@ -99,26 +98,25 @@ def offline_gateway():
                     retry_max_wait_s=1.0)
 
 
-def store_snapshot(db_path):
-  """Read symbols + edges straight from the sqlite tables."""
-  conn = sqlite3.connect(db_path)
-  cur = conn.cursor()
+def store_snapshot(store):
+  """Read symbols + edges through the public IndexStore seam.
+
+  Works for any backend implementing the base interface: `scan` for
+  the KV blobs, `dependencies` for the callee edges. Same payload
+  shape the SQLite-file reader produced, so ground-truth comparisons
+  are unchanged.
+  """
   symbols = []
-  for (blob,) in cur.execute("SELECT blob FROM kv_symbol"):
-    rec = json.loads(blob)
-    # kv_symbol also holds `pkg:...` and `index:...` records; symbol
-    # records are the ones carrying a symbol_id field.
-    if "symbol_id" in rec:
-      symbols.append(rec)
-  edges = [[
-      a, b
-  ] for a, b in cur.execute("SELECT symbol_id, dependency_id FROM symbol_dependencies")]
-  counts = {
-      "symbols": cur.execute("SELECT COUNT(*) FROM symbols").fetchone()[0],
-      "edges": cur.execute("SELECT COUNT(*) FROM "
-                           "symbol_dependencies").fetchone()[0],
-  }
-  conn.close()
+  edges = []
+  for rec in store.scan("symbol"):
+    # The KV table also holds `pkg:...` and `index:...` records;
+    # symbol records are the ones carrying a symbol_id field.
+    if "symbol_id" not in rec:
+      continue
+    symbols.append(rec)
+    edges.extend(
+        [rec["symbol_id"], dep] for dep in store.dependencies(rec["symbol_id"]))
+  counts = {"symbols": len(symbols), "edges": len(edges)}
   return {
       "symbols": symbols,
       "edges": edges,
