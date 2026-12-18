@@ -11,10 +11,8 @@ pytest.importorskip("psycopg", reason="psycopg not installed")
 pgserver = pytest.importorskip(
     "pgserver", reason="pgserver wheel unavailable on this Python version")
 
-from ai_librarian.storage.base import (  # noqa: E402
-  IndexStore,
-  UnsupportedCapabilityError,
-  open_index_store,
+from ai_librarian.storage.base import (  # noqa: E402, I001
+    IndexStore, UnsupportedCapabilityError, open_index_store,
 )
 from ai_librarian.storage.postgres_store import PostgresIndexStore  # noqa: E402
 
