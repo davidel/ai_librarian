@@ -1,11 +1,15 @@
 """IndexStore: the single seam between persistence and consumers.
 
-The interface is KV-shaped: consumers pass opaque keys and JSON blobs;
-no lookup mechanisms or schema details are exposed (no BM25/ANN
-vocabulary) — the future backend is expected to be a non-SQL KV/object
-store. Backends are selected by the `index_store_uri` scheme
-(`sqlite://` in v1); unsupported operations raise
-`UnsupportedCapabilityError`.
+The core interface is KV-shaped: consumers pass opaque keys and JSON
+blobs. Backends are selected by the `index_store_uri` scheme (`sqlite:`
+in v1); unsupported operations raise `UnsupportedCapabilityError`.
+
+Two capability-guarded extensions sit on top of the KV core: search
+(`search_text`/`search_vector`, guarded by `CAP_TEXT_SEARCH` /
+`CAP_VECTOR_SEARCH`) and atomic multi-key transactions (`transaction()`,
+guarded by `CAP_ATOMIC_MULTI_KEY`). Backends declare what they support
+in `CAPABILITIES`; the public wrappers check the flag and route to the
+`_<method>` implementation or raise `UnsupportedCapabilityError`.
 """
 
 import contextlib

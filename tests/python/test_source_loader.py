@@ -18,6 +18,7 @@ from ai_librarian.indexer.source_loader import (
     gitignore_dirs,
     is_ignored_dir,
     load_source,
+    loaded_source,
     parse_remote_target,
     tree_content_hash,
 )
@@ -163,6 +164,52 @@ def test_load_source_stores_manifests_in_index(roots, tmp_path):
   finally:
     store.close()
     cleanup_loaded_source(loaded)
+
+
+def test_loaded_source_context_manager_cleans_up(roots, blob_store):
+  """Normal exit: workspace survives (local), cleanup is idempotent."""
+  pkg = _make_py_package(roots, "ctxpkg")
+  with loaded_source(str(pkg), source_roots=[str(roots)], store=blob_store) as loaded:
+    assert loaded.package.package_id == "local:ctxpkg"
+  # Local target: nothing was temporary, so the tree is still on disk.
+  assert os.path.isdir(loaded.workspace_path)
+
+
+def test_loaded_source_context_manager_cleans_up_on_error(roots, blob_store):
+  """Exception inside the block: cleanup still runs, error propagates."""
+  pkg = _make_py_package(roots, "ctxerr")
+  with pytest.raises(RuntimeError, match="boom"):
+    with loaded_source(str(pkg), source_roots=[str(roots)], store=blob_store) as loaded:
+      raise RuntimeError("boom")
+  assert os.path.isdir(loaded.workspace_path)  # local tree: kept
+
+
+def test_loaded_source_temp_workspace_is_removed_on_error(roots, blob_store,
+                                                          monkeypatch, tmp_path):
+  """A temporary clone is discarded exactly once, even on failure."""
+  pkg = _make_py_package(roots, "ctxtmp")
+  real_load = load_source
+
+  def fake_load(target, **kwargs):
+    loaded = real_load(target, **kwargs)
+    # Force the temp-workspace path so cleanup does real work here.
+    return loaded._replace(temp_workspace=True, workspace_path=str(tmp_path / "clone"))
+
+  monkeypatch.setattr("ai_librarian.indexer.source_loader.load_source", fake_load)
+  with pytest.raises(RuntimeError, match="boom"):
+    with loaded_source(str(pkg), source_roots=[str(roots)], store=blob_store) as loaded:
+      os.makedirs(loaded.workspace_path)
+      raise RuntimeError("boom")
+  assert not os.path.isdir(str(tmp_path / "clone"))
+
+
+def test_loaded_source_load_failure_propagates_without_cleanup(roots, blob_store):
+  """Acquisition failure: error escapes, no workspace left behind."""
+  with pytest.raises(SourceLoadError, match="Not an existing directory"):
+    with loaded_source(str(roots.parent / "BC" / "nope"),
+                       source_roots=[str(roots)],
+                       store=blob_store):
+      pass
 
 
 def test_local_package_is_trimmed_to_configured_root(roots, blob_store):

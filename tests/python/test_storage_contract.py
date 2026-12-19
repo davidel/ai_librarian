@@ -7,7 +7,7 @@ abstract domain methods.
 
 import pytest
 
-from ai_librarian.storage.base import IndexStore
+from ai_librarian.storage.base import IndexStore, UnsupportedCapabilityError
 
 
 class _MinimalBackend(IndexStore):
@@ -74,6 +74,24 @@ def test_domain_methods_are_abstract(method, args):
   store = _MinimalBackend()
   with pytest.raises(NotImplementedError):
     getattr(store, method)(*args)
+
+
+def test_capability_guarded_methods_raise_on_minimal_backend():
+  """A capability-less backend refuses search/transaction loudly.
+
+  The public wrappers must check `CAPABILITIES` before dispatching to
+  the `_`-prefixed implementations, so a backend that only implements
+  the KV core still satisfies the contract: unsupported optional
+  operations fail with `UnsupportedCapabilityError`, never with an
+  AttributeError from a missing `_search_text` etc.
+  """
+  store = _MinimalBackend()
+  with pytest.raises(UnsupportedCapabilityError):
+    store.search_text("query", "python")
+  with pytest.raises(UnsupportedCapabilityError):
+    store.search_vector([0.0], "python")
+  with store.transaction():
+    pass  # no CAP_ATOMIC_MULTI_KEY: falls back to the no-op context
 
 
 def test_dependencies_defaults_to_empty():

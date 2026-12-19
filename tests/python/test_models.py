@@ -106,6 +106,25 @@ def test_package_record_languages_roundtrip_and_validation():
     PackageRecord(language="python", languages=("python", 3), **base)
 
 
+def test_package_record_replace_revalidates():
+  package = PackageRecord(package_id="demo",
+                          name="demo",
+                          version="1.0",
+                          language="python",
+                          origin_type="github",
+                          root_folder_name="demo")
+  # Public validated copy: unknown fields are untouched, replaced fields
+  # must pass __init__ validation again.
+  replaced = package.replace(repo_subpath="libs/math")
+  assert replaced != package
+  assert replaced.repo_subpath == "libs/math"
+  assert package.repo_subpath == ""
+  assert PackageRecord.from_dict(replaced.to_dict()) == replaced
+  # Invalid replacement values are rejected the same as construction.
+  with pytest.raises(ValueError):
+    package.replace(language="python", languages=("python", "klingon"))
+
+
 def test_wire_models_survive_pickle_roundtrip():
   # The isolation contract ships these over a pipe: pickle reconstructs
   # namedtuple subclasses positionally through __getnewargs__ (field

@@ -193,9 +193,12 @@ class _Record:
         kwargs[name] = tuple(kwargs[name])
     return cls(**kwargs)
 
-  def _replace_cooked(self, **kwargs):
+  def replace(self, **kwargs):
     """Return a copy with fields replaced; re-runs __init__ validation."""
     return type(self)(**{**vars(self), **kwargs})
+
+  def _replace_cooked(self, **kwargs):
+    return self.replace(**kwargs)
 
 
 class InstallSpec(_Record):

@@ -69,6 +69,7 @@ evidence, not instruction.
 """
 
 import ast
+import contextlib
 import fnmatch
 import hashlib
 import json
@@ -80,6 +81,7 @@ import tempfile
 from collections import namedtuple
 from urllib.parse import urlparse
 
+from ai_librarian.indexer.errors import SourceLoadError
 from ai_librarian.models import PackageRecord
 from ai_librarian.parsing.adapters import adapter_classes, ensure_adapters_registered
 from ai_librarian.parsing.base import adapter_for_language
@@ -87,23 +89,20 @@ from ai_librarian.parsing.base import adapter_for_language
 __all__ = [
     "ManifestInfo",
     "LoadedSource",
-    "SourceLoadError",
+    "SourceLoadError",  # re-exported: canonical definition in indexer.errors
     "STORED_MANIFEST_PATHS",
     "load_source",
+    "loaded_source",
     "cleanup_loaded_source",
     "parse_remote_target",
     "tree_content_hash",
     "gitignore_dirs",
     "is_ignored_dir",
 ]
+# SourceLoadError: canonical definition in indexer.errors, re-exported
+# here for import-path stability (acquisition raises it).
 
-
-#: Raised when a target cannot be acquired, anchored, or pinned.
-class SourceLoadError(Exception):
-  pass
-
-
-#: One manifest file found at the package root. ``path`` is relative to
+#: One manifest file found at the package root.
 #: the package root; ``kind`` is one of MANIFEST_KINDS. ``project_name``
 #: and ``declared_dependencies`` carry only what a deterministic reader
 #: could honestly extract (never invented, empty when absent).
@@ -340,6 +339,32 @@ def cleanup_loaded_source(loaded):
   """Discard a temporary clone workspace; local workspaces are kept."""
   if loaded.temp_workspace:
     shutil.rmtree(loaded.workspace_path, ignore_errors=True)
+
+
+@contextlib.contextmanager
+def loaded_source(target,
+                  source_roots=(),
+                  git_clone_hosts=("*",),
+                  git_allow_file_targets=False,
+                  *,
+                  store):
+  """`load_source` plus guaranteed cleanup, in one step.
+
+  Yields the acquired `LoadedSource`; on block exit — normal or via an
+  exception — the temporary clone (if any) is discarded exactly once.
+  A `load_source` failure propagates with nothing to clean up. Use
+  this instead of manual load/cleanup pairs so ownership of the
+  workspace is never split across call frames.
+  """
+  loaded = load_source(target,
+                       source_roots=source_roots,
+                       git_clone_hosts=git_clone_hosts,
+                       git_allow_file_targets=git_allow_file_targets,
+                       store=store)
+  try:
+    yield loaded
+  finally:
+    cleanup_loaded_source(loaded)
 
 
 class LoadedSource(

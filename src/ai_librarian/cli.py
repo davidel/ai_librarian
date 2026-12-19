@@ -61,7 +61,7 @@ from ai_librarian import service
 from ai_librarian.config.defaults import QUERY_SEARCH_LIMIT
 from ai_librarian.config.loader import load_config
 from ai_librarian.config.overrides import overrides_from_specs
-from ai_librarian.indexer.errors import MissingDependenciesError
+from ai_librarian.indexer.errors import MissingDependenciesError, SourceLoadError
 from ai_librarian.indexer.import_gate import (
     IMPORT_EXTERNAL,
     IMPORT_EXTERNAL_UNRESOLVABLE,
@@ -69,11 +69,7 @@ from ai_librarian.indexer.import_gate import (
 from ai_librarian.indexer.install_spec import generate_install_spec
 from ai_librarian.indexer.lanes import verdict_root
 from ai_librarian.indexer.pipeline import IndexPipeline
-from ai_librarian.indexer.source_loader import (
-    SourceLoadError,
-    cleanup_loaded_source,
-    load_source,
-)
+from ai_librarian.indexer.source_loader import loaded_source
 from ai_librarian.logging_setup import FailureTally, setup_logging
 from ai_librarian.models import LANGUAGE_TAGS
 from ai_librarian.parsing.cpp.clang_session import ClangSession
@@ -107,10 +103,7 @@ def _websearch_tools(config):
 
 def _replace_install_spec(package, install_spec):
   """PackageRecord with the generated InstallSpec attached."""
-  return type(package)(**{
-      **vars(package),
-      "install_spec": install_spec,
-  })
+  return package.replace(install_spec=install_spec)
 
 
 def _index_one(target,
@@ -172,19 +165,23 @@ def _index_one(target,
   decides the final outcome, and only *that* outcome counts.
   """
   _LOG.info("Indexing %s", target)
-  loaded = None
   try:
-    loaded, package, pipeline = _build_pipeline(target,
-                                                config,
-                                                store,
-                                                gateway=gateway,
-                                                websearch_config=websearch_config,
-                                                web_searcher=web_searcher,
-                                                fetch_url_fn=fetch_url_fn,
-                                                clang_session=clang_session,
-                                                parse_pool=parse_pool,
-                                                collect=collect)
-    stats = pipeline.run()
+    with loaded_source(target,
+                       source_roots=_effective_lookup_paths(config),
+                       git_clone_hosts=config.git_clone_hosts,
+                       git_allow_file_targets=config.git_allow_file_targets,
+                       store=store) as loaded:
+      package, pipeline = _build_pipeline(config,
+                                          store,
+                                          loaded,
+                                          gateway=gateway,
+                                          websearch_config=websearch_config,
+                                          web_searcher=web_searcher,
+                                          fetch_url_fn=fetch_url_fn,
+                                          clang_session=clang_session,
+                                          parse_pool=parse_pool,
+                                          collect=collect)
+      stats = pipeline.run()
     # compile-db → heuristic degradations: warned at point of occurrence
     # by the pipeline; here they are
     # re-surfaced on the run summary, and — with
@@ -213,14 +210,11 @@ def _index_one(target,
   except Exception as error:  # failure policy: tally, keep going
     tally.record("indexing", f"{target}: {error}")
     return None
-  finally:
-    if loaded is not None:
-      cleanup_loaded_source(loaded)
 
 
-def _build_pipeline(target,
-                    config,
+def _build_pipeline(config,
                     store,
+                    loaded,
                     gateway=None,
                     websearch_config=None,
                     web_searcher=None,
@@ -228,65 +222,56 @@ def _build_pipeline(target,
                     clang_session=None,
                     parse_pool=None,
                     collect=None):
-  """Load ``target`` and build its IndexPipeline.
+  """Build the IndexPipeline for an already-acquired source.
 
-  Returns ``(loaded, package, pipeline)``. On failure the loaded
-  source is cleaned up before re-raising, so a build error after a
-  successful load never leaks a temporary clone; the caller owns
-  cleanup (``cleanup_loaded_source``) from the returned value on.
+  ``loaded`` is the ``LoadedSource`` from the caller's
+  ``loaded_source(...)`` block; this function only *reads* it — the
+  caller's context manager owns acquisition and cleanup, so a failure
+  here neither leaks nor discards the workspace early.
+
+  Returns ``(package, pipeline)``.
   """
-  loaded = load_source(
-      target,
-      source_roots=_effective_lookup_paths(config),
-      git_clone_hosts=config.git_clone_hosts,
-      git_allow_file_targets=config.git_allow_file_targets,
-      store=store,
-  )
-  try:
-    package = loaded.package
-    if collect is not None:
-      # Hand the scanned manifests to the caller (auto-index's env
-      # discovery reads declared dependencies from them); the default
-      # None keeps every other caller byte-identical.
-      collect["manifests"] = loaded.manifests
-      collect["workspace_path"] = loaded.workspace_path
-    install_spec = generate_install_spec(gateway or service.open_gateway(config),
-                                         package,
-                                         loaded.manifests,
-                                         workspace_root=loaded.workspace_path)
-    package = _replace_install_spec(package, install_spec)
-    # Websearch lane (6.6): the caller's shared toolset is used when
-    # injected; only direct callers (tests) fall back to building one
-    # here — never per package, or backend rate limits re-prime.
-    if websearch_config is None and (config.websearch or {}).get("policy") != "never":
-      websearch_config = config.websearch
-      web_searcher, fetch_url_fn = service.websearch_services(config)
-    pipeline = IndexPipeline(
-        store,
-        gateway or service.open_gateway(config),
-        package,
-        loaded.workspace_path,
-        source_lookup_paths=_effective_lookup_paths(config),
-        websearch_config=websearch_config,
-        web_searcher=web_searcher,
-        fetch_url_fn=fetch_url_fn,
-        clang_session=clang_session or ClangSession(),
-        max_summary_chars=config.max_summary_chars,
-        max_context_lines=config.max_context_lines,
-        max_workers=config.indexer["max_workers"],
-        deferred_retry_rounds=config.indexer["deferred_retry_rounds"],
-        parse_idle_timeout_s=config.indexer["parse_idle_timeout_s"],
-        compile_commands=config.indexer["compile_commands"],
-        compile_db_timeout_s=config.indexer["compile_db_timeout_s"],
-        compile_db_max_groups=config.indexer["compile_db_max_groups"],
-        parse_pool=parse_pool,
-        env_include_dirs=_env_include_dirs(config),
-        env_cmake_env=_env_cmake_env(config, loaded.manifests),
-        manifests=loaded.manifests)
-  except BaseException:
-    cleanup_loaded_source(loaded)
-    raise
-  return loaded, package, pipeline
+  package = loaded.package
+  if collect is not None:
+    # Hand the scanned manifests to the caller (auto-index's env
+    # discovery reads declared dependencies from them); the default
+    # None keeps every other caller byte-identical.
+    collect["manifests"] = loaded.manifests
+    collect["workspace_path"] = loaded.workspace_path
+  install_spec = generate_install_spec(gateway or service.open_gateway(config),
+                                       package,
+                                       loaded.manifests,
+                                       workspace_root=loaded.workspace_path)
+  package = _replace_install_spec(package, install_spec)
+  # Websearch lane (6.6): the caller's shared toolset is used when
+  # injected; only direct callers (tests) fall back to building one
+  # here — never per package, or backend rate limits re-prime.
+  if websearch_config is None and (config.websearch or {}).get("policy") != "never":
+    websearch_config = config.websearch
+    web_searcher, fetch_url_fn = service.websearch_services(config)
+  pipeline = IndexPipeline(
+      store,
+      gateway or service.open_gateway(config),
+      package,
+      loaded.workspace_path,
+      source_lookup_paths=_effective_lookup_paths(config),
+      websearch_config=websearch_config,
+      web_searcher=web_searcher,
+      fetch_url_fn=fetch_url_fn,
+      clang_session=clang_session or ClangSession(),
+      max_summary_chars=config.max_summary_chars,
+      max_context_lines=config.max_context_lines,
+      max_workers=config.indexer["max_workers"],
+      deferred_retry_rounds=config.indexer["deferred_retry_rounds"],
+      parse_idle_timeout_s=config.indexer["parse_idle_timeout_s"],
+      compile_commands=config.indexer["compile_commands"],
+      compile_db_timeout_s=config.indexer["compile_db_timeout_s"],
+      compile_db_max_groups=config.indexer["compile_db_max_groups"],
+      parse_pool=parse_pool,
+      env_include_dirs=_env_include_dirs(config),
+      env_cmake_env=_env_cmake_env(config, loaded.manifests),
+      manifests=loaded.manifests)
+  return package, pipeline
 
 
 def _effective_lookup_paths(config):

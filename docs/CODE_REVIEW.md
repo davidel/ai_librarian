@@ -1161,7 +1161,300 @@ All must pass.
 
 ---
 
-## 12. Summary Checklist for the Implementer
+## 12. REVIEWER_1 — Independent Verification Notes
+
+> These notes are the result of a second, independent pass over the document and
+> the code. Each original section is re-checked against the actual sources.
+> Verdicts: **CONFIRMED** (issue is real as described), **STALE** (issue existed
+> but the described code has already been fixed — do not implement), **REJECTED**
+> (premise is factually wrong), **PARTIAL** (partially valid; scope corrected).
+
+### 12.1 — §1 RateLimiter lock + sleep — CONFIRMED (with one correction)
+
+`gateway.py:96-106` verified: `time.sleep(wait_for)` is called inside
+`with self._lock:`. The bug is real and the docstring itself admits it
+(`gateway.py:85-87`).
+
+Correction to Step 1.5's scratch-test expectation: the claim that the broken
+version takes "10 * 0.1 * 10 = 10s" with 10 threads is wrong. Slots advance by
+`_min_interval` per reservation even while the lock is held, so total elapsed
+time stays ≈ 1.0s in that benchmark either way. The real harm is head-of-line
+blocking: a caller cannot even *begin* waiting (or have its slot reserved) while
+another thread sleeps under the lock, plus reduced fairness for mixed-rate
+callers. Assert on lock-held time or interleaved fairness, not a 10x total-time
+difference. The proposed `threading.Condition` rework (Step 1.2, non-recursive
+variant) is the right fix — approve that direction.
+
+### 12.2 — §2 IndexStore capabilities — STALE, DO NOT IMPLEMENT
+
+Nearly everything this section asks for **already exists**:
+
+- `base.py` defines `CAP_TEXT_SEARCH`, `CAP_VECTOR_SEARCH`, `CAP_ATOMIC_MULTI_KEY`,
+  `CAP_EVENTUAL_SEARCH` and a `Capability` enum (top of file).
+- `base.py` has a `_SearchMethodsMixin` with capability-guarded public wrappers
+  `search_text` / `search_vector` (base.py:341-347) delegating to
+  `_search_text` / `_search_vector` (base.py:148, 165).
+- `sqlite_store.py` implements `_search_text` (FTS5) and `_search_vector`
+  (vec0), declares its `CAPABILITIES` frozenset (sqlite_store.py:188), and its
+  module docstring documents both search methods (sqlite_store.py:43-44).
+- `postgres_store.py` implements `_search_text` (postgres_store.py:636) and
+  `_search_vector` (postgres_store.py:661) using `to_tsquery` / pgvector.
+- `query/engine.py` already calls the store seam, not SQL tables:
+  `self._store.search_text(lexical, language, self._fetch_k)` (engine.py:194)
+  and `self._store.search_vector(...)` (engine.py:238). No `symbols_fts` /
+  `symbols_vec` references in `src/ai_librarian/query/`.
+
+Additional errors in the section's snippets:
+
+- The proposed stubs return `(symbol_id, score)` **tuples**; the actual contract
+  is a list of **dicts** `{"symbol_id": ..., "score": ...}` (sqlite_store.py
+  `_search_vector`). Any rewrite must keep the dict shape.
+- Step 2.4's `serialize_f32` helper is unnecessary: the vec0 query binds a
+  JSON payload through `vec_f32(?)` directly. No such helper exists or is
+  needed.
+- Step 2.3 asks to add the abstract stubs "after `upsert_package`" — they are
+  already declared (base.py:148-165).
+
+Recommendation: delete §2 or replace it with a *verification* task only:
+(a) confirm `tests/python/test_storage_contract.py` covers
+`UnsupportedCapabilityError` for a capability-less minimal backend, and
+(b) update the stale module docstring in `base.py:1-9`, which still claims
+"no lookup mechanisms ... are exposed" — that is now false (see N-2 below).
+
+### 12.3 — §3 `vars()` copy pattern — REJECTED (premise wrong), small DRY note
+
+The claimed harms do not hold for the actual code:
+
+1. "Bypasses `__init__` validation" — false. `_replace_install_spec`
+   (cli.py:110-114) constructs `type(package)(**{...})`, which **runs**
+   `PackageRecord.__init__` (and its validation) normally.
+2. "Silently drops fields if a subclass adds `__slots__`" — speculative;
+   the record classes are plain classes with `__dict__`, and no subclassing of
+   `PackageRecord` exists in the codebase.
+
+Moreover, the pattern the section proposes to "fix" is already codified as the
+project's canonical copy method: `_Record._replace_cooked` (models.py:196-198),
+whose docstring says "Return a copy with fields replaced; re-runs __init__
+validation" and uses the identical `type(self)(**{**vars(self), **kwargs})`.
+
+Residual, worthwhile change (much smaller than §3): cli should not hand-roll
+its own copy when a canonical helper exists. Because `_replace_cooked` is
+`_`-prefixed (and tests must not poke at `_` internals), add a **public** alias
+(e.g. `replace()` or `copy_with()`) on `_Record` and have
+`_replace_install_spec` call it. That is a one-line API addition plus a one-line
+call-site change — not the `with_changes` machinery proposed in the section.
+
+### 12.4 — §4 Error taxonomy — LARGELY DONE, scope narrowed
+
+Verified current state:
+
+- `indexer/errors.py` already exists and defines `IndexingError` and
+  `MissingDependenciesError` with a module docstring calling itself the
+  "canonical home for indexer failure types".
+- `cli.py:_index_one` already special-cases `SourceLoadError` (cli.py:204),
+  `MissingDependenciesError` (cli.py:207), and then `Exception` with an
+  explicit failure-policy comment "failure policy: tally, keep going"
+  (cli.py:213).
+
+Problem with the section as written: Step 4.2 proposes *adding* a
+`SourceLoadError` to `errors.py`, but `SourceLoadError` already exists
+(`source_loader.py`, exported in its `__all__`) and is already handled at the
+right catch site. Implementing the step verbatim would create a duplicate
+class.
+
+Legitimate residue: either (a) move `SourceLoadError` into `errors.py` so the
+"canonical home" claim is true, updating imports, or (b) leave it and document
+the ownership split. Either way the taxonomy documentation table (the
+"error → observable behavior" table in §4) is useful — keep that part.
+
+Related observation (N-4): cli.py:759 carries a pre-existing
+`# noqa: BLE001` comment. Per ground rules no *new* noqa comments should be
+added; when touching that function, consider replacing it with a narrower
+exception type instead.
+
+### 12.5 — §5 Pipeline orchestrator — PARTIAL / DISAGREE on the refactor
+
+Facts verified:
+
+- `indexer/pipeline.py` is 283 lines (not a monolith) and already stages the
+  run through stage objects built in `_build_stages` (pipeline.py:149) with a
+  sequential run loop in `run()` (pipeline.py:227).
+- A per-run state object **already exists**: `run_state.py` provides the shared
+  run state consumed by stages. The proposed `PipelineContext` duplicates it.
+
+Errors in the section:
+
+- Step 5.5's stage list (`ParseStage, GateStage, WebSearchStage, GraphStage,
+  SummarizeStage, PersistStage`) omits `GCStage` and `BookkeepingStage`, which
+  are real stages wired in `IndexPipeline.__init__` (pipeline.py:206-207).
+  Following the snippet verbatim would drop GC and bookkeeping from the run.
+
+Recommendation: do **not** introduce `orchestrator.py` + `Stage` protocol +
+`PipelineContext` — it adds a second state abstraction alongside `RunState` and
+an indirection layer with no behavior change. If the intent is to document the
+stage contract, write that contract into the `pipeline.py` module docstring
+(stage order is already documented there). Close §5 as "works as designed" or
+rescope it to a documentation-only change.
+
+### 12.6 — §6 SummarizeStage mutable state — STALE, ALREADY IMPLEMENTED
+
+The section describes per-instance mutable state on `SummarizeStage`
+(`self.summaries`, `self.item_reverse_deps`) that must be moved into a per-run
+context. In the current code that migration **has already happened**:
+
+- `self.summaries` and `self.item_reverse_deps` live on `_SummarizeContext`
+  (summarize.py:197, 200), a class whose docstring says external run views are
+  "passed in explicitly and are not owned here".
+- `run()` constructs the context fresh per run (summarize.py:250-251) and
+  threads `state` through the helpers (`state.item_reverse_deps = ...` at
+  summarize.py:257) — exactly the end-state Step 6.4 prescribes.
+
+Delete §6; there is no change to make. If anything, the only residue is
+cosmetic: `_SummarizeContext` is `_`-prefixed while being a real cross-method
+contract — a rename to `SummarizeContext` would be reasonable but is not
+required.
+
+### 12.7 — §7 Tests poking `_`-prefixed internals — REJECTED as stated
+
+The named claims are wrong:
+
+- `test_parse_pool.py` does **not** import `_PoolWorker`; grep over
+  `tests/python/` finds no `_PoolWorker` reference. The pool tests use a
+  locally defined fake worker/spawner (documented in the test module docstring:
+  "Only public entry points are used", behavior matrix on a fake spawner).
+- `_run`, `_serve`, `_package`, `_gateway` in `test_parse_isolation.py` (and
+  similar helpers in other test files) are **test-file-local helper functions**,
+  not imports of production internals. No test file imports an `_`-prefixed
+  symbol from `ai_librarian.*` (verified by search over `tests/python/`).
+
+Do **not** rewrite `test_parse_pool.py` or `test_parse_isolation.py` as
+instructed — Steps 7.2/7.3 would churn tests that already follow the rule.
+
+Genuine residue worth a scoped follow-up (N-3): a small number of tests touch
+*module attributes* of production modules, e.g.
+`tests/python/test_indexer_pipeline.py:1457`
+(`import ai_librarian.indexer.parse_stage as parse_stage_module`) for
+patching. That is not an `_`-name import but is the same spirit; audit those
+few sites and, where a seam can be injected instead, prefer injection.
+
+### 12.8 — §8 Configuration validation — PARTIAL
+
+The claim "no schema validation, no type safety, discovered at pipeline
+runtime" is mostly false:
+
+- `config/model.py` defines typed records (`LlmProfile`, `ModelStackEntry`,
+  `ProviderSpec`, `Config`) and raises `ConfigError` on invalid values at
+  construction (e.g. model.py:72, "must be >= 1").
+- `config/loader.py` validates the root mapping and unknown keys;
+  `config/coerce.py` provides typed coercion with `ConfigError` propagation;
+  `config/errors.py` defines `ConfigError`.
+
+Valid residue: the `indexer` (and `websearch`) sub-tables remain plain dicts
+accessed with string keys, e.g. `config.indexer["compile_db_fallback_fatal"]`
+(cli.py:196) and `config.indexer["max_workers"]`. Typing those two sub-configs
+is a legitimate, well-scoped task.
+
+Two corrections to the section's snippets:
+
+- Step 8.2 raises `ValueError` for validation failures — must be `ConfigError`
+  to match the existing convention.
+- The proposed constructor signature hardcodes defaults (`max_workers=4`,
+  `max_summary_chars=300`, ...) that do not match `config/defaults.py`;
+  defaults must come from `DEFAULTS`, not be re-declared in the model.
+
+### 12.9 — §9 Source lifecycle cleanup — PARTIAL, low priority
+
+The double-cleanup observation is accurate: `_build_pipeline` cleans up on its
+`except BaseException` path and re-raises, and `_index_one` cleans up again in
+its `finally` (cli.py:216-218). However there is **no bug today**: both
+`_build_pipeline`'s docstring and the code are explicit about the ownership
+handoff, and `cleanup_loaded_source` is idempotent
+(`shutil.rmtree(loaded.workspace_path, ignore_errors=True)`,
+source_loader.py:339-341).
+
+The `loaded_source(...)` context manager is a reasonable hardening and the
+scratch test from Step 9.5 (cleanup called exactly once when `pipeline.run()`
+raises) is a good acceptance test — but given idempotent cleanup this is a
+clarity improvement, not a fix. Schedule it after items with real defects.
+
+### 12.10 — §10 Circuit breaker — PARTIAL / overlaps existing mechanism
+
+The gateway already has per-entry failure containment: `_cool_off(index)` is
+applied on failure (gateway.py:266, 427) with `COOL_OFF_S = 60.0`
+(gateway.py:71), and the embedding lane has its own entry-level cool-off
+(`_cool_off_entry`, gateway.py:509) with a separate docstring guaranteeing the
+chat stack is untouched by embed failures. A circuit breaker whose
+`recovery_timeout` is 60s duplicates the existing cool-off almost exactly and
+adds only the failure-count threshold.
+
+Before implementing, decide what the threshold actually buys (fail-fast across
+*multiple* consecutive failures within one call, vs. the current one-failure →
+60s cool-off). If the answer is "nothing meaningful", close the section. If
+implemented, it must be per `_StackEntry` **and** mirrored on the embedding
+lane; the review only mentions the chat stack. The proposed `CircuitBreaker`
+class itself is fine and testable as described in Step 10.5.
+
+### 12.11 — §11 Canonical order lists — PARTIAL
+
+Correction: the review's claim "No test enforces it" is false.
+`tests/python/test_adapter_registration.py:30` already pins the full canonical
+order:
+
+```python
+assert [cls.LANGUAGE_NAME for cls in adapter_classes()] == ["python", "cpp", "sv"]
+```
+
+Note also the review's premise ("ordered Python, then C++") is outdated — there
+are **three** adapters (python, cpp, sv). The proposed new test (Step 11.3,
+only checking Python < C++) is strictly weaker than the existing pin and should
+not be added.
+
+The `PRIORITY` attribute refactor (Step 11.2) is optional and harmless; the
+current list is a single, tested constant, so the marginal value is low. For
+`lanes.py`, before doing Step 11.4, verify whether a `split_verdict_key()`
+helper already exists and whether any consumer hand-splits on `":"` — if all
+consumers already go through the helper, that step is done too.
+
+### 12.12 — New findings from this review pass (REVIEWER_1)
+
+- **N-1 (docs)** — "Status" line in this document says the trace reflects the
+  current code; several sections (§2, §6, parts of §4/§7/§8) describe code that
+  no longer exists in that shape. Sections were written against an older tree;
+  an implementer following them in order would either no-op or, worse,
+  duplicate/replace working code (§4's duplicate `SourceLoadError`, §5's
+  dropped GC/Bookkeeping stages). Consider re-baselining the document.
+- **N-2 (base.py docstring)** — `base.py:1-9` still claims the interface is
+  KV-shaped with "no lookup mechanisms ... exposed", contradicting the
+  capability-guarded search API in the same file. Update the docstring.
+- **N-3 (tests)** — audit module-attribute patching in tests
+  (e.g. `test_indexer_pipeline.py:1457`) for injection seams; see 12.7.
+- **N-4 (lint policy)** — pre-existing `# noqa: BLE001` at cli.py:759; ground
+  rule forbids *new* noqa comments. When that area changes, prefer narrowing
+  the except clause.
+- **N-5 (contract coverage)** — verify `tests/python/test_storage_contract.py`
+  asserts that a minimal backend with no capabilities raises
+  `UnsupportedCapabilityError` from `search_text`/`search_vector`; if not, add
+  it (that is the only surviving actionable piece of §2).
+
+### 12.13 — Disposition summary
+
+| § | Original claim | Verdict | Action for implementer |
+|---|----------------|---------|------------------------|
+| 1 | Sleep under limiter lock | CONFIRMED | Implement Condition-based fix (Step 1.2); fix Step 1.5 test expectation |
+| 2 | Capabilities/search seam missing | STALE | Do not implement; see 12.2 (docstring fix + contract test only) |
+| 3 | `vars()` copy fragile | REJECTED | Optional: public `replace()` alias on `_Record`, use it in cli |
+| 4 | No error taxonomy | LARGELY DONE | Deduplicate `SourceLoadError` decision; keep the behavior table |
+| 5 | Pipeline needs orchestrator | DISAGREE | Close or rescope to documentation; do not drop GC/Bookkeeping |
+| 6 | SummarizeStage mutable state | STALE | Already implemented; delete section |
+| 7 | Tests poke privates | REJECTED | Do not rewrite the named tests; audit module-attr patching only |
+| 8 | Config unvalidated | PARTIAL | Type `indexer`/`websearch` sub-configs with `ConfigError` + `DEFAULTS` |
+| 9 | Cleanup scattered | PARTIAL | Context manager as low-priority hardening (cleanup already idempotent) |
+| 10 | No circuit breaker | PARTIAL | Justify threshold vs existing cool-off; cover embedding lane too |
+| 11 | Canonical order untested | PARTIAL | Order already pinned by test; `PRIORITY` optional |
+
+---
+
+## 13. Summary Checklist for the Implementer
 
 | # | Task | Files | Status |
 |---|------|-------|--------|
