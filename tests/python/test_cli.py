@@ -717,6 +717,77 @@ def test_fetch_source_unknown_id_exits_1(tmp_path, monkeypatch, capsys):
   assert not os.path.exists(out_path)
 
 
+def test_index_rerun_skips_completed_package(tmp_path, monkeypatch):
+  """Re-running `index` on an already-indexed library is a no-op.
+
+  The second run must not touch the LLM (no queued responses needed)
+  and must not rewrite the package record; a library that was never
+  indexed in the same invocation still gets processed.
+  """
+  roots = str(tmp_path / "A" / "B")
+  os.makedirs(roots)
+  lib = _make_lib(roots, "resumelib")
+  fresh = _make_lib(roots, "freshlib")
+  db = str(tmp_path / "index.db")
+  transport = FakeLLM(model="m1")
+  # First run: one install-spec + summaries for lib. Second run must
+  # only need responses for `fresh`.
+  transport.queue("m1", json.dumps(dict(_INSTALL_SPEC)))
+  for _ in range(8):
+    transport.queue("m1", json.dumps(dict(_SUMMARY)))
+  _patch_cli(monkeypatch, transport, db, source_roots=[roots])
+  assert main(["--log_level", "error", "index", lib]) == 0
+  with _open_db(db) as store:
+    before = store.get("package", f"local:{lib[len(roots) + 1:]}")
+    assert before is not None
+  assert main(["--log_level", "error", "index", lib, fresh]) == 0
+  # The package record was not rewritten by the skip (same identity,
+  # version unchanged proves no second pipeline run for it).
+  with _open_db(db) as store:
+    after = store.get("package", f"local:{lib[len(roots) + 1:]}")
+    assert after == before
+    # `fresh` got a real pipeline run: its completion marker exists.
+    fresh_record = store.get("package", f"local:{fresh[len(roots) + 1:]}")
+    assert store.is_completed(
+        f"package:{fresh_record['package_id']}:{fresh_record['version']}")
+
+
+def test_index_interrupted_package_is_redone_not_skipped(tmp_path, monkeypatch):
+  """A package without a completion marker (interrupted run) re-indexes.
+
+  Simulated by writing a package record without `set_completed`, the
+  exact state a run stopped mid-package leaves behind.
+  """
+  from ai_librarian.models import PackageRecord
+  roots = str(tmp_path / "A" / "B")
+  os.makedirs(roots)
+  lib = _make_lib(roots, "halflib")
+  db = str(tmp_path / "index.db")
+  record = PackageRecord(
+      package_id=f"local:{lib[len(roots) + 1:]}",
+      name="halflib",
+      version="deadbeef",
+      language="python",
+      origin_type="local",
+      repo_url=None,
+      root_folder_name="halflib",
+  )
+  with _open_db(db) as store:
+    store.upsert_package(record)
+    assert not store.is_completed(f"package:{record.package_id}:deadbeef")
+  transport = FakeLLM(model="m1")
+  transport.queue("m1", json.dumps(dict(_INSTALL_SPEC)))
+  for _ in range(8):
+    transport.queue("m1", json.dumps(dict(_SUMMARY)))
+  _patch_cli(monkeypatch, transport, db, source_roots=[roots])
+  # No skip: the pipeline really runs (transport responses consumed).
+  assert main(["--log_level", "error", "index", lib]) == 0
+  with _open_db(db) as store:
+    assert store.is_completed(
+        f"package:{record.package_id}:{store.get('package', record.package_id)['version']}"
+    )
+
+
 def test_mcp_subcommand_serves(monkeypatch, tmp_path):
   import ai_librarian.cli as cli
   import ai_librarian.mcp.server as srv

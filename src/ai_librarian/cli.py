@@ -69,11 +69,14 @@ from ai_librarian.indexer.import_gate import (
 from ai_librarian.indexer.install_spec import generate_install_spec
 from ai_librarian.indexer.lanes import verdict_root
 from ai_librarian.indexer.pipeline import IndexPipeline
+from ai_librarian.indexer.resume import completed_version
 from ai_librarian.indexer.source_loader import loaded_source
 from ai_librarian.logging_setup import FailureTally, setup_logging
 from ai_librarian.models import LANGUAGE_TAGS
 from ai_librarian.parsing.cpp.clang_session import ClangSession
 from ai_librarian.parsing.pool import ParseWorkerPool
+from ai_librarian.shutdown import EXIT_INTERRUPTED
+from ai_librarian.shutdown import GUARD as _shutdown_guard
 from ai_librarian.storage.base import (
     UnsupportedCapabilityError,
     parse_index_store_uri,
@@ -517,6 +520,10 @@ def _run_auto_index(args,
       # command line alongside its provider defers to the retry pass
       # (same end state, one extra round).
       while queue:
+        if _shutdown_guard.stop_requested:
+          _LOG.warning("Shutdown: %d queued target(s) left for the next run",
+                       len(queue))
+          break
         if len(indexed_ids) >= cap:
           _LOG.warning(
               "auto-index reached auto_index_max_packages=%s; %d target(s) "
@@ -558,6 +565,10 @@ def _run_auto_index(args,
       # behavior, discovery interleaved between single targets; the
       # pool only amortizes child boot behind the scenes.
       while queue:
+        if _shutdown_guard.stop_requested:
+          _LOG.warning("Shutdown: %d queued target(s) left for the next run",
+                       len(queue))
+          break
         if len(indexed_ids) >= cap:
           _LOG.warning(
               "auto-index reached auto_index_max_packages=%s; %d target(s) "
@@ -599,6 +610,27 @@ def _run_auto_index(args,
   return indexed_ids
 
 
+def _already_indexed(store, target, config):
+  """Completed version for `target`, or None when it needs (re)indexing.
+
+  Two conditions must hold for a skip: the completion marker
+  BookkeepingStage writes last exists for the record's version (an
+  interrupted run leaves no marker), and the package's deferred
+  ledger is empty (a run that exited 2 with deferred symbols must be
+  re-run to repair, never skipped).
+  """
+  package_id = _package_id_for(target, config)
+  if not package_id:
+    return None
+  version = completed_version(store, package_id)
+  if version is None:
+    return None
+  ledger = store.get("symbol", f"pkg:{package_id}:deferred") or {}
+  if ledger:
+    return None
+  return version
+
+
 def _index_and_discover(target,
                         config,
                         store,
@@ -620,7 +652,19 @@ def _index_and_discover(target,
   pipeline persisted the failed run's import verdicts, so providers
   are discovered now and land before the retry pass. Mutates the
   run-state sets (``indexed_ids``, ``deferred``, ``queue``) in place.
+
+  A target whose completion marker exists is skipped: its external
+  roots are still re-discovered (cheap, read-only) so downstream
+  discovery stays identical to a fresh run.
   """
+  done = _already_indexed(store, target, config)
+  if done is not None:
+    _LOG.info("Skipping %s: already indexed (version %s)", target, done)
+    package_id = _package_id_for(target, config)
+    for _raw, dep_target in _discover_externals(config, store, package_id):
+      if dep_target not in visited:
+        queue.append(dep_target)
+    return
   collected = {}
   package = _index_one(target,
                        config,
@@ -675,6 +719,10 @@ def _retry_deferred(deferred,
   it completes one this run already attempted.
   """
   for target in sorted(deferred):
+    if _shutdown_guard.stop_requested:
+      _LOG.warning("Shutdown: %d deferred target(s) left for the next run",
+                   len(deferred))
+      break
     package = _index_one(target,
                          config,
                          store,
@@ -720,6 +768,9 @@ def _run_wave(wave,
     web_finder_fn = make_web_finder(gateway, web_searcher, fetch_url_fn)
   wave_results = {}
   collected_by_target = {}
+  # A wave is atomic by design: the stop flag is checked between
+  # waves (in _run_auto_index), never mid-wave, so bookkeeping stays
+  # in wave order and a half-scheduled wave can't outlive the flag.
   with concurrent.futures.ThreadPoolExecutor(max_workers=size) as executor:
     futures = {}
     for target in wave:
@@ -1089,15 +1140,28 @@ def main(argv=None):
   # one ClangSession (its backend memoizes the libclang Index and
   # toolchain prefix for the whole process).
   clang_session = ClangSession()
+  # Ctrl-C / SIGTERM stop at the next package boundary instead of
+  # killing a run mid-stage; the second signal force-quits.
+  _shutdown_guard.install()
   try:
     if known.command == "index":
-      packages = [
-          package
-          for package in (_index_one(target, config, store, tally, websearch_config,
-                                     web_searcher, fetch_url_fn, gateway, clang_session)
-                          for target in known.targets)
-          if package is not None
-      ]
+      interrupted = False
+      packages = []
+      for position, target in enumerate(known.targets):
+        if _shutdown_guard.stop_requested:
+          interrupted = True
+          _LOG.warning("Shutdown: %d target(s) left for the next run",
+                       len(known.targets) - position)
+          break
+        # Completed in a previous run -> skip; interrupted/partial ->
+        # always re-done (no marker).
+        if _already_indexed(store, target, config) is not None:
+          _LOG.info("Skipping %s: already indexed", target)
+          continue
+        package = _index_one(target, config, store, tally, websearch_config,
+                             web_searcher, fetch_url_fn, gateway, clang_session)
+        if package is not None:
+          packages.append(package)
       deferred = _count_deferred(store, (package.package_id for package in packages))
       # Exit 2: the index is search-complete but some symbols deferred;
       # a re-run repairs them (structural records survived). A hard
@@ -1107,9 +1171,16 @@ def main(argv=None):
             "%d symbol(s) deferred (LLM/embedding failure); "
             "re-run `index` to repair them", deferred)
         return 2
+      if interrupted:
+        return EXIT_INTERRUPTED
     elif known.command == "auto-index":
       indexed_ids = _run_auto_index(known, config, store, tally, websearch_config,
                                     web_searcher, fetch_url_fn, gateway, clang_session)
+      # Interrupted beats deferred (130 vs 2): both mean "re-run to
+      # finish", but the interrupted code tells the caller the stop
+      # was operator-requested, not an LLM/embedding failure.
+      if _shutdown_guard.stop_requested:
+        return EXIT_INTERRUPTED
       deferred = _count_deferred(store, indexed_ids)
       if deferred and not tally.failures:
         _LOG.warning(
@@ -1121,6 +1192,7 @@ def main(argv=None):
     elif known.command == "fetch-source":
       return _run_fetch_source(known, config, store)
   finally:
+    _shutdown_guard.restore()
     store.close()
   return tally.exit_code()
 
