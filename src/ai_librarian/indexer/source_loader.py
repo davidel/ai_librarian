@@ -243,6 +243,7 @@ _MANIFEST_FILES = (
     ("CMakeLists.txt", "cmake"),
     ("conanfile.txt", "conanfile"),
     ("vcpkg.json", "vcpkg"),
+    ("package.json", "package_json"),
     ("Makefile", "makefile"),
     ("README.md", "readme"),
 )
@@ -255,6 +256,7 @@ STORED_MANIFEST_PATHS = (
     "CMakeLists.txt",
     "conanfile.txt",
     "vcpkg.json",
+    "package.json",
 )
 
 #: Short git query wall time; init/remote-add/fetch of a pinned SHA is
@@ -1037,12 +1039,62 @@ def _dedup(items):
   return tuple(dict.fromkeys(items))
 
 
+def _read_package_json(path):
+  """Facts from ``package.json`` (the JS ecosystem manifest).
+
+  ``project_name`` = the ``name`` field; ``declared_dependencies`` =
+  the sorted union of ``dependencies`` + ``peerDependencies`` keys.
+  ``devDependencies`` are deliberately EXCLUDED: they are tooling
+  (eslint, jest, typescript), not runtime dependencies — matching the
+  Python ``_read_pyproject`` precedent of runtime deps only, and
+  keeping the deps-first indexing lane from chasing build tooling.
+  Range specifiers are stripped (``^4.17.21`` → ``lodash``); scoped
+  names are kept whole (``@babel/core``).
+  """
+  with open(path, "rb") as handle:
+    data = json.loads(handle.read().decode("utf-8", errors="replace"))
+  if not isinstance(data, dict):
+    return _ManifestFacts()
+  deps = []
+  for section in ("dependencies", "peerDependencies"):
+    entries = data.get(section) or {}
+    if isinstance(entries, dict):
+      deps.extend(
+          _strip_npm_range(key) for key in entries if isinstance(key, str) and key)
+  name = data.get("name")
+  scripts_raw = data.get("scripts") or {}
+  scripts = {}
+  if isinstance(scripts_raw, dict):
+    scripts = {
+        key: value
+        for key, value in scripts_raw.items()
+        if isinstance(key, str) and isinstance(value, str) and value
+    }
+  return _ManifestFacts(project_name=name if isinstance(name, str) else None,
+                        declared_dependencies=deps,
+                        script_names=scripts)
+
+
+def _strip_npm_range(spec):
+  """Drop an npm range specifier, keeping the package name.
+
+  Range pieces (``^ ~ > < <= >= = * x``) are separators; everything
+  from the first one on is the version range. Scoped names contain
+  ``/`` but no range pieces, so ``@babel/core`` passes through whole.
+  """
+  for index, char in enumerate(spec):
+    if char in "^~><=*x":
+      return spec[:index].strip()
+  return spec.strip()
+
+
 _MANIFEST_READERS = {
     "pyproject": _read_pyproject,
     "setup_py": _read_setup_py,
     "cmake": _read_cmake,
     "conanfile": _read_conanfile_txt,
     "vcpkg": _read_vcpkg_json,
+    "package_json": _read_package_json,
     "makefile": _read_unparsed,
     "readme": _read_unparsed,
 }

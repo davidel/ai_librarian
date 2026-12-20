@@ -57,8 +57,8 @@ spent.
 
 **Score** (online store): golden natural-language queries through the
 CLI's own search wiring; expected symbols matched by exact
-`qualified_name`. `--lang python|cpp|sv` selects the legacy demo
-fixtures (`demo_repo`, `demo_repo_cpp`, `tiny-gpu`).
+`qualified_name`. `--lang python|cpp|js|sv` selects the legacy demo
+fixtures (`demo_repo`, `demo_repo_cpp`, `demo-js`, `tiny-gpu`).
 
 ## Fixtures
 

@@ -512,6 +512,31 @@ def test_import_gate_verdict_ladder():
                        "python") == (IMPORT_EXTERNAL, "never_heard_of_it")
 
 
+def test_js_import_verdict_ladder():
+  gate = ImportGate(["lodash"], local_modules={"app", "app/lib"})
+  # node: scheme and bare builtin spellings are KNOWN.
+  assert gate.classify("node:fs", "js") == (IMPORT_KNOWN, None)
+  assert gate.classify("node:fs/promises", "js") == (IMPORT_KNOWN, None)
+  assert gate.classify("path", "js") == (IMPORT_KNOWN, None)
+  # A declared dependency resolves to the indexed package.
+  assert gate.classify("lodash", "js") == (IMPORT_INTERNAL, "package:lodash")
+  # Curated allowlist hit is KNOWN (the external prompt leans on prior
+  # knowledge) — scoped names match whole.
+  assert gate.classify("@babel/core", "js") == (IMPORT_KNOWN, None)
+  # Scoped subpath roots at the scope+name, not the subpath.
+  assert gate.classify("@babel/core/lib/transform", "js") == (IMPORT_KNOWN, None)
+  # A bare self-reference (own package name in the local view).
+  assert gate.classify("app", "js") == (IMPORT_INTERNAL, None)
+  # Unknown npm package: honest EXTERNAL with the verbatim spelling.
+  assert gate.classify("never_heard_of_it",
+                       "js") == (IMPORT_EXTERNAL, "never_heard_of_it")
+  # Relative specifiers carry the body as the root candidate — the
+  # gate-stage file-relative ladder (include_candidates against parse
+  # results) resolves them; ImportGate.classify alone leaves them
+  # EXTERNAL at this rung (pinned so the bypass keeps its job).
+  assert gate.classify("./app/lib", "js") == (IMPORT_EXTERNAL, "./app/lib")
+
+
 def test_cpp_include_roots_and_language_headers():
   gate = ImportGate([], local_modules={"geom"})
   assert gate.classify("<vector>", "cpp") == (IMPORT_KNOWN, None)

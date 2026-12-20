@@ -26,6 +26,8 @@ from ai_librarian.models import (
 )
 from ai_librarian.parsing.language_registry import (
     ModuleClassification,
+    adapter_classes,
+    ensure_registered,
     get_adapter,
     profile_for_language,
 )
@@ -79,6 +81,24 @@ _NO_SUMMARY_ENTRY = {
     "returns_desc": None,
     "parameters_desc": {},
 }
+
+
+def _bare_root_of(lane_key):
+  """Bare module root from a possibly lane-key-shaped usage root.
+
+  ``state.usage`` keys are bare roots on the dominant path (spelling
+  attribution splits at the first dot) but CAN carry a lane-key prefix
+  on the declared-file path (``cpp:boost`` — the gate's lane root
+  minted from a declared file's lane key). Profiles expect the bare
+  root their allowlists are phrased against, so the prefix an adapter
+  actually owns is stripped; unknown prefixes pass through (defensive:
+  no claim is made about shapes no adapter claims).
+  """
+  ensure_registered()
+  for adapter_cls in adapter_classes():
+    if adapter_cls.owns_lane_key(lane_key):
+      return lane_key.partition(":")[2]
+  return lane_key
 
 
 def returns_suffix(returns_desc):
@@ -628,11 +648,11 @@ class SummarizeStage:
     """
     package = self._package
     members = set(item["members"])
-    known_roots = sorted(
-        root for root in state.usage
-        if root not in state.websearch_lanes and profile_for_language(
-            lane_language(root)).classify_module(root) is ModuleClassification.KNOWN and
-        members.intersection(state.usage[root]["symbols"]))
+    known_roots = sorted(root for root in state.usage
+                         if root not in state.websearch_lanes and
+                         profile_for_language(lane_language(root)).classify_module(
+                             _bare_root_of(root)) is ModuleClassification.KNOWN and
+                         members.intersection(state.usage[root]["symbols"]))
     # Findings-key shapes split first so the lane decoder sees the
     # root part, not the joined key. Per-API entries render only for
     # symbols this run attributed to that API (usage[root]

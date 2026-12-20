@@ -16,16 +16,18 @@ state. Importing it (or a module that imports it) and calling
 To add a language: write its adapter (and profile, if it has curated
 knowledge) under ``parsing/<lang>/``, register both from
 ``parsing/<lang>/register.py``, add its tag to ``models.LANGUAGE_TAGS``,
-and list the language in ``_CANONICAL_LANGUAGES`` below. No downstream
-stage (source loading, parsing, gating, fetching) edits a closed list
-of languages ever again.
+and add its register-module import to :func:`ensure_registered`. No
+downstream stage (source loading, parsing, gating, fetching) edits a
+closed list of languages ever again.
 
-``_CANONICAL_LANGUAGES`` order is canonical and load-bearing: consumers
-that fold over the built-in languages (e.g. ``source_loader``'s
-language detection, whose first element is the package's primary
-language) rely on Python preceding C++. The tuple pins that order
-explicitly; it must never be derived from registry import order, which
-depends on which register module a process happened to import first.
+Canonical language ORDER is load-bearing: consumers that fold over
+the built-in languages (e.g. ``source_loader``'s language detection,
+whose first element is the package's primary language) rely on Python
+preceding C++. The order is pinned by exactly one statement — the
+register-module import sequence inside :func:`ensure_registered` —
+and is never duplicated as data: ``canonical_languages()`` derives it
+from the registry's registration order (deterministic because
+bootstrap itself is deterministic and idempotent).
 
 Profiles and the registry share this module so that one import wires a
 language's *entire* registration; a profile must never import an
@@ -267,12 +269,9 @@ def profile_for_language(language_name):
 # Bootstrap
 # --------------------------------------------------------------------------
 
-#: Built-in languages in canonical order (see module docstring).
-_CANONICAL_LANGUAGES = ("python", "cpp", "sv")
-
 
 def ensure_registered():
-  """Import every built-in language's register module.
+  """Import every built-in language's register module, canonical order.
 
   Each ``parsing/<lang>/register.py`` runs its ``@register_adapter``
   and ``@register_profile`` decorators at import time, populating both
@@ -281,22 +280,36 @@ def ensure_registered():
   are static plugin state, never per-run context, and must not be
   mutated after import.
 
+  The import sequence below IS the canonical language order
+  (see module docstring): JS precedes C++ so a mixed JS/C++ tree
+  (both manifests present) prefers JS as primary; Python stays first
+  so existing Python-primary repos are unaffected. Adding a language =
+  adding its register import here, in the intended position.
+
   Returns:
     tuple: ``(REGISTRY, PROFILES)``, both fully populated.
   """
   # Local imports: the register modules import this package's names,
   # so a module-level import would be circular.
-  from ai_librarian.parsing.cpp import register as _cpp_register
   from ai_librarian.parsing.python import register as _python_register
+  from ai_librarian.parsing.js import register as _js_register
+  from ai_librarian.parsing.cpp import register as _cpp_register
   from ai_librarian.parsing.sv import register as _sv_register
 
-  del _python_register, _cpp_register, _sv_register  # import side effect
+  del (_python_register, _js_register, _cpp_register, _sv_register
+      )  # import side effect
   return REGISTRY, PROFILES
 
 
 def canonical_languages():
-  """Built-in languages in canonical order (see module docstring)."""
-  return _CANONICAL_LANGUAGES
+  """Built-in languages in canonical (registration) order.
+
+  Bootstraps first so the answer is deterministic regardless of which
+  module a caller touched first: registration order is set by the
+  import sequence in :func:`ensure_registered` (see module docstring).
+  """
+  ensure_registered()
+  return REGISTRY.language_names()
 
 
 def adapter_classes():
@@ -304,7 +317,7 @@ def adapter_classes():
 
   Returns:
     tuple[type, ...]: Adapter classes ordered per
-    ``_CANONICAL_LANGUAGES``.
+    :func:`canonical_languages`.
   """
   ensure_registered()
-  return tuple(REGISTRY.for_language(name) for name in _CANONICAL_LANGUAGES)
+  return tuple(REGISTRY.for_language(name) for name in canonical_languages())

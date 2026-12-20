@@ -26,17 +26,19 @@ def test_bootstrap_populates_registry_in_canonical_order():
   registry, profiles = ensure_registered()
   assert registry is REGISTRY
   assert profiles is PROFILES
-  # Canonical order is pinned by adapter_classes(), never by
-  # languages(): registry order is import order, which depends on
-  # which register module a process imported first.
-  assert set(languages()) == {"python", "cpp", "sv"}
-  assert [cls.LANGUAGE_NAME for cls in adapter_classes()] == ["python", "cpp", "sv"]
-  assert canonical_languages() == ("python", "cpp", "sv")
+  # Canonical order = registration order (see ensure_registered's
+  # import sequence); languages() and adapter_classes() must agree
+  # with canonical_languages() on both content and order.
+  assert set(languages()) == {"python", "js", "cpp", "sv"}
+  assert [cls.LANGUAGE_NAME for cls in adapter_classes()
+         ] == ["python", "js", "cpp", "sv"]
+  assert canonical_languages() == ("python", "js", "cpp", "sv")
+  assert languages() == canonical_languages()
 
 
 def test_bootstrap_populates_profiles():
   ensure_registered()
-  assert set(PROFILES.language_names()) == {"python", "cpp"}
+  assert set(PROFILES.language_names()) == {"python", "cpp", "js"}
 
 
 def test_bootstrap_is_idempotent():

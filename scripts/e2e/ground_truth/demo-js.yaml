@@ -1,0 +1,30 @@
+# Fixture: demo-js — minimal JavaScript package (ESM imports, one
+# relative sibling chain, one KNOWN npm dependency, one node builtin).
+#
+# Exercises the JS verdict ladder end to end:
+# * `lodash` — declared dependency, curated allowlist KNOWN root.
+# * `node:fs` — builtin, KNOWN without a lane.
+# * `./lib/greet.js`, `./lib/stats.js` — relative specifiers resolved
+#   file-relative (gate-stage local ladder), INTERNAL.
+#
+# The anchor edge is intra-module (bare calls cross files only via the
+# import gate, per the shared graph contract the other fixtures pin).
+sha: 1264530554fafb289c4d1198f3a6e4e1416c7550
+language: js
+workspace: .
+expected_files_present:
+  - src/index.js
+  - src/lib/greet.js
+  - src/lib/stats.js
+parse_error_threshold: 0
+headline_symbols:
+  - local:demo-js|index.buildGreeting
+  - local:demo-js|index.loadConfig
+  - local:demo-js|lib/greet.formatGreeting
+anchor_edges:
+  - ["local:demo-js|index.buildGreeting", "local:demo-js|index.normalizeName"]
+store:
+  symbols_min: 5
+  edges_min: 1
+  completion_markers: true
+dep_tree_hash_stable: true

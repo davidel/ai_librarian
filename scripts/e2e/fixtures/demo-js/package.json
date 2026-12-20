@@ -1,0 +1,12 @@
+{
+  "name": "demo-js-app",
+  "version": "1.0.0",
+  "description": "Minimal JS fixture: ESM + CJS imports across the verdict ladder",
+  "main": "src/index.js",
+  "dependencies": {
+    "lodash": "^4.17.21"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}
