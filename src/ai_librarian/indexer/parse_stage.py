@@ -18,12 +18,8 @@ from ai_librarian.indexer.errors import IndexingError
 from ai_librarian.indexer.include_index import include_dirs_from_flags
 from ai_librarian.indexer.source_loader import STORED_MANIFEST_PATHS
 from ai_librarian.indexer.sources import file_stamp, walk_source_files
-from ai_librarian.parsing.adapters import ensure_adapters_registered
 from ai_librarian.parsing.base import (
-    ParseContext,
-    adapter_for_language,
-    get_adapter,
-)
+    ParseContext,)
 from ai_librarian.parsing.cpp.compile_db import (
     DEFAULT_GENERATE_TIMEOUT_S,
     DEFAULT_MAX_GROUPS,
@@ -31,6 +27,11 @@ from ai_librarian.parsing.cpp.compile_db import (
     resolve_flag_source,
 )
 from ai_librarian.parsing.executor import ParseExecutor
+from ai_librarian.parsing.language_registry import (
+    adapter_for_language,
+    ensure_registered,
+    get_adapter,
+)
 
 _LOG = logging.getLogger(__name__)
 
@@ -138,7 +139,7 @@ class ParseStage:
     construct fresh instances against the same root.
     """
     if self._adapters is None:
-      ensure_adapters_registered()
+      ensure_registered()
       built = {}
       for language in self._package.languages or ():
         adapter_cls = adapter_for_language(language)

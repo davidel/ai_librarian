@@ -27,7 +27,7 @@ import time
 from ai_librarian.indexer.lanes import lane_language
 from ai_librarian.llm import prompts
 from ai_librarian.llm.gateway import GatewayError, RateLimiter
-from ai_librarian.parsing.base import adapter_for_language
+from ai_librarian.parsing.language_registry import adapter_for_language
 
 _LOG = logging.getLogger(__name__)
 

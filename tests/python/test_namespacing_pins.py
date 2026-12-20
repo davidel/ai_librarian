@@ -16,8 +16,8 @@ from ai_librarian.indexer.pipeline import IndexPipeline
 from ai_librarian.llm.gateway import LLMGateway
 from ai_librarian.llm.transport import FakeLLM
 from ai_librarian.models import PackageRecord
-from ai_librarian.parsing.adapters import ensure_adapters_registered
 from ai_librarian.parsing.cpp.cpp_adapter import CppAdapter
+from ai_librarian.parsing.language_registry import ensure_registered
 from ai_librarian.parsing.proto import ParseRequest
 from ai_librarian.parsing.python.python_adapter import PythonAdapter
 from ai_librarian.parsing.sv.sv_adapter import SvAdapter
@@ -105,7 +105,7 @@ def _run(tmp_path,
          gate_kw=None,
          clang_session=None):
   """Index `files` under tmp_path/ws. Returns (store, stats, error)."""
-  ensure_adapters_registered()
+  ensure_registered()
   ws = tmp_path / "ws"
   ws.mkdir(parents=True, exist_ok=True)
   for rel, text in files.items():

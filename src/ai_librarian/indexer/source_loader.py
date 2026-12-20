@@ -83,8 +83,11 @@ from urllib.parse import urlparse
 
 from ai_librarian.indexer.errors import SourceLoadError
 from ai_librarian.models import PackageRecord
-from ai_librarian.parsing.adapters import adapter_classes, ensure_adapters_registered
-from ai_librarian.parsing.base import adapter_for_language
+from ai_librarian.parsing.language_registry import (
+    adapter_classes,
+    adapter_for_language,
+    ensure_registered,
+)
 
 __all__ = [
     "ManifestInfo",
@@ -217,7 +220,7 @@ def _manifest_kinds_by_language():
   Each adapter's ``MANIFEST_KINDS`` is the single source of truth;
   this folds those declarations into the loader's view over the
   registered adapters, in registration order (Python before C++ --
-  see ``parsing.adapters``). Built lazily, never at module scope:
+  see ``parsing.language_registry``). Built lazily, never at module scope:
   this module may be imported (``cli.py``) before any bootstrap has
   populated the registry, and ensuring registration here makes the
   fold independent of import order at every call site.
@@ -226,7 +229,7 @@ def _manifest_kinds_by_language():
     dict: ``{language_tag: MANIFEST_KINDS tuple}`` in registration
     order.
   """
-  ensure_adapters_registered()
+  ensure_registered()
   return {
       adapter_cls.LANGUAGE_NAME: adapter_cls.MANIFEST_KINDS
       for adapter_cls in adapter_classes()
@@ -1092,7 +1095,7 @@ def _detect_languages(package_root, manifests):
   # File-extension census fallback: one vote per source file, the
   # adapter's own extension list is the single source of truth. The
   # iteration order is the manifest-kinds map's (Python before C++,
-  # which is registration order -- see `parsing.adapters`), so
+  # which is registration order -- see `parsing.language_registry`), so
   # `present[0]` stays the primary.
   census = {language: 0 for language in manifest_kinds}
   extensions_by_language = {

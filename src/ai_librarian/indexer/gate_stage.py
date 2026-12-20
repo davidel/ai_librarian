@@ -25,7 +25,7 @@ from ai_librarian.indexer.lanes import (
     websearch_policy,
 )
 from ai_librarian.indexer.usage import aggregate_usage
-from ai_librarian.parsing.base import adapter_for_language
+from ai_librarian.parsing.language_registry import adapter_for_language
 
 _LOG = logging.getLogger(__name__)
 

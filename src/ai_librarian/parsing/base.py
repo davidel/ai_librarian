@@ -52,21 +52,20 @@ Design notes:
   branches on language shape (gate ladders, websearch lane keys and
   query templates, verdict-key prefixes) delegates to the adapter
   instead of growing its own per-language conditionals.
+* *Where did the adapter registry go?* The language-keyed plugin table
+  (``AdapterRegistry``/``@register_adapter``/``REGISTRY``) and the
+  bootstrap that populates it moved to ``parsing.language_registry``,
+  alongside the per-language profiles (see that module's docstring).
+  This module keeps only the language-neutral adapter *contract*.
 """
 
 import hashlib
 import os
 
-from ai_librarian.models import LANGUAGE_TAGS
-
 __all__ = [
     "LanguageAdapter",
     "ParseError",
     "ParseResult",
-    "adapter_for_language",
-    "get_adapter",
-    "languages",
-    "register_language",
 ]
 
 
@@ -658,125 +657,3 @@ class ParseResult:
     self.module_imports = module_imports
     self.module_header = module_header or ModuleHeader()
     self.backend = backend
-
-
-class AdapterRegistry:
-  """Process-wide plugin table for language adapters.
-
-  This is a **singleton** (the sanctioned kind of module-level state,
-  alongside constants and locks): the ``@register_adapter`` decorator
-  must bind adapter classes at *import* time, and consumers as diverse
-  as the pipeline, the symbol graph, the source loader and the data
-  models read the table lazily — none of them can receive an injected
-  instance. What the singleton guarantees is that the tables are
-  *private*: every access goes through the methods below, and after
-  the adapter modules finish importing, nothing mutates the registry —
-  it is a static plugin table, never per-run context.
-
-  Two views over one registration:
-
-  * by *file extension* — extraction dispatch must pick exactly one
-    adapter per file;
-  * by *language name* — the import gate and websearch lanes only know
-    a language tag from a parse result or manifest. Extensions sharing
-    one adapter collapse to one entry here.
-  """
-
-  def __init__(self):
-    self._by_extension = {}
-    self._by_language = {}
-    self._language_order = []
-
-  def register_adapter(self, adapter_cls):
-    """Bind an adapter class to its file extensions + language tag."""
-    if not adapter_cls.LANGUAGE_NAME:
-      raise ValueError(f"{adapter_cls.__name__} must set LANGUAGE_NAME")
-    if not adapter_cls.EXTENSIONS:
-      raise ValueError(f"{adapter_cls.__name__} must set EXTENSIONS")
-    # Probe the grouping hook with one spelling per bracket form: an
-    # adapter with a spawned-child pass (WORKER_KIND set) that forgets
-    # to override it would silently emit no imports at all, which must
-    # fail here — at registration — rather than as empty gate results
-    # at run time.
-    if adapter_cls.WORKER_KIND and (adapter_cls.session_import_groups(["<x>", '"y"'])
-                                    == {}):
-      raise ValueError(f"{adapter_cls.__name__} declares WORKER_KIND="
-                       f"{adapter_cls.WORKER_KIND!r} but "
-                       "session_import_groups returns no groups")
-    if not adapter_cls.IMPORT_GROUPS:
-      raise ValueError(f"{adapter_cls.__name__} must declare at least one "
-                       "IMPORT_GROUPS entry (the names it emits into "
-                       "ModuleImports.imports)")
-    for extension in adapter_cls.EXTENSIONS:
-      if extension in self._by_extension:
-        raise ValueError(f"Extension {extension} already bound")
-      self._by_extension[extension] = adapter_cls
-    return self.register_language(adapter_cls)
-
-  def register_language(self, adapter_cls):
-    """Add ``adapter_cls`` to the language-keyed view.
-
-    Invoked automatically by :meth:`register_adapter`; explicit use is
-    only needed for adapter classes with no extension binding.
-    """
-    name = adapter_cls.LANGUAGE_NAME
-    if name not in LANGUAGE_TAGS:
-      raise ValueError(f"{adapter_cls.__name__}.LANGUAGE_NAME must be one "
-                       f"of {LANGUAGE_TAGS!r}; got {name!r}")
-    if name not in self._by_language:
-      self._by_language[name] = adapter_cls
-      self._language_order.append(name)
-    return adapter_cls
-
-  def for_file(self, file_path):
-    """The adapter class bound to ``file_path``'s extension, or None.
-
-    None means "extension unknown" (Phase 3 logs-and-skips these).
-    """
-    for extension, adapter_cls in self._by_extension.items():
-      if file_path.endswith(extension):
-        return adapter_cls
-    return None
-
-  def for_language(self, language_name):
-    """The adapter class bound to a language *name*, or None.
-
-    :meth:`for_file` answers "which adapter for this *file*"; this hook
-    answers "which adapter owns this *language tag*" — the question the
-    gate and websearch lanes actually ask.
-    """
-    return self._by_language.get(language_name)
-
-  def language_names(self):
-    """Registered language names, in registration order."""
-    return tuple(self._language_order)
-
-
-#: The singleton instance (see the class docstring for why a module
-#: home is required and why it is sanctioned state).
-REGISTRY = AdapterRegistry()
-
-
-def register_adapter(adapter_cls):
-  """Class decorator: bind an adapter class to its file extensions."""
-  return REGISTRY.register_adapter(adapter_cls)
-
-
-def register_language(adapter_cls):
-  """Add ``adapter_cls`` to the language-keyed registry view."""
-  return REGISTRY.register_language(adapter_cls)
-
-
-def adapter_for_language(language_name):
-  """Return the adapter class bound to a language *name* (or None)."""
-  return REGISTRY.for_language(language_name)
-
-
-def languages():
-  """Registered language names, in registration order."""
-  return REGISTRY.language_names()
-
-
-def get_adapter(file_path):
-  """Return the adapter class bound to ``file_path``'s extension (or None)."""
-  return REGISTRY.for_file(file_path)

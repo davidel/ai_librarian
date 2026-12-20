@@ -40,7 +40,7 @@ Design notes:
   ("the adapter never touches the filesystem") and making the
   merge a pure function of ``list[ParseResult]`` keeps both testable.
 * *Why `#include <x>` vs `#include "x"` split?* Angle-bracket includes
-  are the ecosystem signal (stdlib/boost/Eigen — KnownEcosystemRegistry
+  are the ecosystem signal (stdlib/boost/Eigen — the C++ profile's
   input); quoted includes are intra-package wiring. They must not be
   conflated, or the Phase 3 INTERNAL/EXTERNAL gate gets noise.
 * *Why record both decl and def spans?* ``coordinates`` point at
@@ -56,7 +56,6 @@ from ai_librarian.parsing.base import (
     LanguageAdapter,
     ParseError,
     ParseResult,
-    register_adapter,
 )
 from ai_librarian.parsing.cpp.compile_db import _entry_rel, load_compile_db
 from ai_librarian.parsing.cpp.cpp_scan import _CppScanMixin
@@ -140,7 +139,6 @@ _COMPILER_INTERNAL_DIRS = frozenset((
 ))
 
 
-@register_adapter
 class CppAdapter(_CppScanMixin, _CppWalkMixin, LanguageAdapter):
   """libclang extractor; see module docstring for semantics.
 

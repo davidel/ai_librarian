@@ -11,13 +11,11 @@ in pipeline.py explains why) and returned in the run stats.
 
 import os
 
-from ai_librarian.parsing.base import (
+from ai_librarian.parsing.language_registry import (
+    ModuleClassification,
     adapter_for_language,
     get_adapter,
-)
-from ai_librarian.parsing.registry import (
-    EcosystemClassification,
-    KnownEcosystemRegistry,
+    profile_for_language,
 )
 
 #: Verdicts recorded in the run stats' import mapping.
@@ -207,6 +205,7 @@ class ImportGate:
     indexed = self._index.get(normalized)
     if indexed is not None:
       return (IMPORT_INTERNAL, f"package:{indexed}")
-    if KnownEcosystemRegistry.classify(root) is EcosystemClassification.KNOWN:
+    profile = profile_for_language(adapter.LANGUAGE_NAME)
+    if profile.classify_module(root) is ModuleClassification.KNOWN:
       return (IMPORT_KNOWN, None)
     return (IMPORT_EXTERNAL, raw_import)

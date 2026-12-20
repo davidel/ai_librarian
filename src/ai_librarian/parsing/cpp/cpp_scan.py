@@ -259,7 +259,7 @@ class _CppScanMixin:
   def _extract_includes(self, module_node, source):
     """Split includes into system (angle) and local (quoted).
 
-    The split matters because KnownEcosystemRegistry (Phase 3) matches
+    The split matters because the C++ profile (Phase 3) matches
     ecosystem headers like ``<vector>`` / ``<boost/optional.hpp>``,
     while ``"geometry/shape.hpp"`` is package wiring.
     """

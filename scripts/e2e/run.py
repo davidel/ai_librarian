@@ -239,7 +239,7 @@ def _fixture_workspace(gt):
 
 def _source_files(ws):
   """Every file whose extension binds a registered adapter."""
-  from ai_librarian.parsing.base import get_adapter
+  from ai_librarian.parsing.language_registry import get_adapter
 
   out = set()
   for dirpath, dirnames, filenames in os.walk(ws):

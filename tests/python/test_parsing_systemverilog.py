@@ -21,10 +21,10 @@ import pytest
 pytest.importorskip("pyslang")
 
 from ai_librarian.indexer.lanes import lane_language, lane_root
-from ai_librarian.parsing.adapters import ensure_adapters_registered
-from ai_librarian.parsing.base import (
-    ParseError,
+from ai_librarian.parsing.base import ParseError
+from ai_librarian.parsing.language_registry import (
     adapter_for_language,
+    ensure_registered,
     get_adapter,
 )
 from ai_librarian.parsing.proto import ParseRequest
@@ -36,7 +36,7 @@ from .conftest import rootless_adapter
 
 @pytest.fixture(scope="module", autouse=True)
 def _registered():
-  ensure_adapters_registered()
+  ensure_registered()
 
 
 def _write(root, rel, text):

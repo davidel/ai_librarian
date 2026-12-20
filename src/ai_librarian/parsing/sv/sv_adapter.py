@@ -29,7 +29,6 @@ from ai_librarian.parsing.base import (
     LanguageAdapter,
     ParseError,
     ParseResult,
-    register_adapter,
 )
 from ai_librarian.parsing.proto import ParseRequest
 
@@ -50,7 +49,6 @@ def _declared_names_in(text):
 _DEFINE_RE = re.compile(r"^[A-Za-z_]\w*(=[^\s+]*)?$")
 
 
-@register_adapter
 class SvAdapter(LanguageAdapter):
   """tree-sitter-systemverilog extractor; see module docstring.
 

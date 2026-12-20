@@ -24,10 +24,10 @@ from ai_librarian.models import (
     SymbolMetadata,
     content_digest,
 )
-from ai_librarian.parsing.base import get_adapter
-from ai_librarian.parsing.registry import (
-    EcosystemClassification,
-    KnownEcosystemRegistry,
+from ai_librarian.parsing.language_registry import (
+    ModuleClassification,
+    get_adapter,
+    profile_for_language,
 )
 
 _LOG = logging.getLogger(__name__)
@@ -629,8 +629,9 @@ class SummarizeStage:
     package = self._package
     members = set(item["members"])
     known_roots = sorted(
-        root for root in state.usage if root not in state.websearch_lanes and
-        KnownEcosystemRegistry.classify(root) is EcosystemClassification.KNOWN and
+        root for root in state.usage
+        if root not in state.websearch_lanes and profile_for_language(
+            lane_language(root)).classify_module(root) is ModuleClassification.KNOWN and
         members.intersection(state.usage[root]["symbols"]))
     # Findings-key shapes split first so the lane decoder sees the
     # root part, not the joined key. Per-API entries render only for

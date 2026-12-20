@@ -30,7 +30,7 @@ dependency closure.
 
 import logging
 
-from ai_librarian.parsing.base import adapter_for_language
+from ai_librarian.parsing.language_registry import adapter_for_language
 
 __all__ = ["SourceFetcher"]
 

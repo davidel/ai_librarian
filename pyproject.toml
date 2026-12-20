@@ -111,6 +111,8 @@ select = [
 ]
 ignore = [
   "E501",  # line length is enforced by yapf, not the linter
+  "I001",  # import-block layout is yapf's job; ruff isort disagrees with
+           # Google-style split-paren imports (e.g. "ParseContext,)")
   "E111",  # indentation is 2 spaces by project convention, ruff default is 4
   "E114",
   "E117",

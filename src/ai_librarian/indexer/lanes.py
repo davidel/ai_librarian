@@ -32,14 +32,17 @@ Public surface:
   websearch_policy     — resolved policy for the run
 """
 
-from ai_librarian.parsing.adapters import ensure_adapters_registered
-from ai_librarian.parsing.base import adapter_for_language, languages
+from ai_librarian.parsing.language_registry import (
+    adapter_for_language,
+    ensure_registered,
+    languages,
+)
 
-# Central registration bootstrap: importing the adapter modules
-# performs their `register_adapter` side effect; `verdict_root`
+# Central registration bootstrap: importing the language register
+# modules performs their registration side effect; `verdict_root`
 # dispatches through the registry and stays empty without this
 # (same pattern as pipeline.py).
-ensure_adapters_registered()
+ensure_registered()
 
 
 def verdict_key(language, raw_import):
@@ -108,7 +111,7 @@ def lane_language(root):
   registered adapter claims are the default bare-root convention
   (Python's dotted name).
   """
-  ensure_adapters_registered()
+  ensure_registered()
   for language in languages():
     adapter_cls = adapter_for_language(language)
     if adapter_cls is not None and adapter_cls.owns_lane_key(root):

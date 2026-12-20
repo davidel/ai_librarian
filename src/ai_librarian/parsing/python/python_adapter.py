@@ -2,7 +2,8 @@
 
 Extracts module-level functions and classes plus their methods, records
 imports (``import x.y`` / ``from x import y as z`` — aliases normalized
-away so import strings can be matched against the KnownEcosystemRegistry),
+away so import strings can be matched against the Python profile's
+known-module allowlist),
 and classifies every call site:
 
 * ``plain`` — bare name call (``helper()``): resolution is deferred to the
@@ -22,8 +23,8 @@ Data flow per Python file:
     ModuleHeader (module docstring + top comments)
 
 Aliases are normalized away: ``import pandas as pd`` becomes just
-"pandas" so the import string can be matched against
-KnownEcosystemRegistry without alias variance.
+"pandas" so the import string can be matched against the Python
+profile's known-module allowlist without alias variance.
 
 Why ``lane_key`` is the bare root: Python verdict keys and websearch
 lanes carry no prefix — ``numpy`` matches the ecosystem entry
@@ -63,7 +64,6 @@ from ai_librarian.parsing.base import (
     ParseError,
     ParseResult,
     _node_text,
-    register_adapter,
 )
 from ai_librarian.parsing.comments import normalize_python_comment, preceding_block
 
@@ -460,7 +460,6 @@ class _ModuleHeaderData:
     self.symbols = symbols
 
 
-@register_adapter
 class PythonAdapter(LanguageAdapter):
   """tree-sitter-python extractor; see module docstring for semantics.
 
@@ -881,7 +880,7 @@ class PythonAdapter(LanguageAdapter):
     """Collect import statements and the binding map for call attribution.
 
     ``python`` roots keep the Phase 3 normalization contract (matched
-    later against the KnownEcosystemRegistry):
+    later against the Python profile's known-module allowlist):
       ``import numpy.linalg``        -> "numpy.linalg"
       ``from numpy import linalg``   -> "numpy"
       ``import pandas as pd``        -> "pandas"

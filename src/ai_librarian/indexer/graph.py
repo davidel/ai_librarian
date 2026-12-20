@@ -50,7 +50,7 @@ Design notes:
 """
 
 from ai_librarian.models import content_digest
-from ai_librarian.parsing.base import get_adapter
+from ai_librarian.parsing.language_registry import get_adapter
 
 __all__ = ["SymbolGraph"]
 
