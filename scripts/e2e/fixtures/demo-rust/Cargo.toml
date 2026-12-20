@@ -1,0 +1,9 @@
+[package]
+name = "demo-rust"
+version = "0.1.0"
+edition = "2021"
+description = "Minimal Rust fixture: use trees, mod tree, trait impl, re-export"
+
+[dependencies]
+serde = "1"
+log = "0.4"

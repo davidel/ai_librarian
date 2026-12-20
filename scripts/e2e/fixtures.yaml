@@ -155,6 +155,7 @@ fixtures:
   demo_repo_cpp: [cpp, demo_repo_cpp]
   demo-js: [js, demo-js]
   demo-ts: [ts, demo-ts]
+  demo-rust: [rust, demo-rust]
   tiny-gpu: [sv, tiny-gpu]
   httpx: [python, httpx]
   attrs: [python, attrs]

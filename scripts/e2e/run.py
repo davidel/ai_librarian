@@ -139,8 +139,8 @@ def _shallow_fetch_to(url, dest, pin):
 def cmd_fetch(args):
   names = args.fixtures or sorted(
       set(FETCH_SPECS) | {
-          f for f in FIXTURE_SETS
-          if f not in ("demo_repo", "demo_repo_cpp", "demo-js", "demo-ts", "tiny-gpu")
+          f for f in FIXTURE_SETS if f not in ("demo_repo", "demo_repo_cpp", "demo-js",
+                                               "demo-ts", "demo-rust", "tiny-gpu")
       })
   # Route is decided ONCE for the whole run: probe the configured
   # superproxy; use it for every github.com fetch if it answers, else

@@ -137,9 +137,11 @@ ai-librarian fetch-source 'local:mylib|netlog.parse_record' --with-deps
 
 A `symbol_id` is `{package_id}|{qualified_name}`. The `|`
 separator is the same for every language; inside the name,
-Python uses `.` (`netlog.parse_record`), C++ uses `::`
-(`acme::engine::run`), and JavaScript/TypeScript use a `/`
-module path with `.` member separators (`lib/greet.formatGreeting`;
+Python uses `.` (`netlog.parse_record`), C++ and Rust use `::`
+(`acme::engine::run`, `crate::util::greet::greeting` — Rust module
+paths mirror the `mod` tree, `src/util.rs` is `crate::util` and
+`src/util/mod.rs` is `crate::util` too), and JavaScript/TypeScript use
+a `/` module path with `.` member separators (`lib/greet.formatGreeting`;
 TypeScript additionally strips its extensions — `src/util.ts` is
 `util`, `types/main.d.ts` is `types/main`).
 C++ overloads that share a name get `#2`, `#3`, … suffixes.
@@ -185,9 +187,9 @@ Every package and symbol carries a canonical language key, and
 searches name one (`--lang cpp`, `--lang python`, `--lang js`, …) —
 the full set is `cpp`, `go`, `java`, `js`, `python`, `rust`, `sv`,
 `ts`. Today, adapters exist for **Python, C++, JavaScript,
-TypeScript, and SystemVerilog**; the other three keys are reserved
-for future adapters, so there is nothing to index in those languages
-yet.
+TypeScript, Rust, and SystemVerilog**; the remaining three keys are
+reserved for future adapters, so there is nothing to index in those
+languages yet.
 C++ parsing uses libclang semantics (the `index` extra) with
 tree-sitter for structure; Python uses tree-sitter with a stdlib
 `ast` fallback; SystemVerilog uses a structural tree-sitter adapter
@@ -201,7 +203,16 @@ npm/Node import machinery (`.ts`, `.tsx`, `.mts`, `.cts`) and adds
 interfaces, type aliases, enums (members as symbols), abstract
 classes, namespaces, ambient `declare` blocks, `.d.ts` declaration
 sources (`has_body=False`, the C++ header convention), and tsconfig
-`paths`/`baseUrl` alias resolution.
+`paths`/`baseUrl` alias resolution; Rust uses an in-process
+tree-sitter adapter (`.rs`) with one lane per crate keyed
+`rust:<crate name>` from `Cargo.toml` — module-tree symbol paths
+(2015 `mod.rs` and 2018-style layouts), use-tree flattening
+(`use a::b::{c, d as e}` → one root per leaf, aliases attribution-only,
+`self` collapses to the parent, wildcards root at the module),
+`crate::`/`super::`/`self::` resolution, `mod m;` → `m.rs`/`m/mod.rs`
+file binding, trait impls (trait recorded in the signature, methods
+qualified `Type::method`), and `pub use` re-exports as import roots
+(never duplicate symbol rows).
 
 ## What search and fetch return
 

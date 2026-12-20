@@ -244,6 +244,7 @@ _MANIFEST_FILES = (
     ("conanfile.txt", "conanfile"),
     ("vcpkg.json", "vcpkg"),
     ("package.json", "package_json"),
+    ("Cargo.toml", "cargo_toml"),
     ("Makefile", "makefile"),
     ("README.md", "readme"),
 )
@@ -1075,6 +1076,48 @@ def _read_package_json(path):
                         script_names=scripts)
 
 
+def _read_cargo_toml(path):
+  """Facts from ``Cargo.toml`` (the Rust ecosystem manifest).
+
+  ``project_name`` = the ``[package] name`` (the crate name — what
+  ``use <crate>::...`` spellings from dependents resolve against).
+  ``declared_dependencies`` = sorted keys across ``[dependencies]`` and
+  ``[target.<cfg>.dependencies]``; ``dev-dependencies`` and
+  ``build-dependencies`` are deliberately EXCLUDED (tooling/build
+  inputs, not runtime links — same precedent as the npm reader's
+  devDependencies exclusion). Renamed deps keep the LOCAL name
+  (``foo = { package = "bar" }`` → ``foo``): that is the spelling
+  ``use`` paths write.
+  """
+  import tomllib
+
+  try:
+    with open(path, "rb") as handle:
+      data = tomllib.load(handle)
+  except tomllib.TOMLDecodeError as error:
+    raise ValueError(f"Invalid TOML in {path}") from error
+  if not isinstance(data, dict):
+    return _ManifestFacts()
+  package = data.get("package") or {}
+  name = package.get("name") if isinstance(package, dict) else None
+  deps = []
+  dependencies = data.get("dependencies") or {}
+  if isinstance(dependencies, dict):
+    deps.extend(key for key in dependencies if isinstance(key, str) and key)
+  target = data.get("target") or {}
+  if isinstance(target, dict):
+    for target_value in target.values():
+      if not isinstance(target_value, dict):
+        continue
+      section = target_value.get("dependencies") or {}
+      if isinstance(section, dict):
+        deps.extend(key for key in section if isinstance(key, str) and key)
+  return _ManifestFacts(
+      project_name=name if isinstance(name, str) and name else None,
+      declared_dependencies=sorted(deps),
+  )
+
+
 def _strip_npm_range(spec):
   """Drop an npm range specifier, keeping the package name.
 
@@ -1095,6 +1138,7 @@ _MANIFEST_READERS = {
     "conanfile": _read_conanfile_txt,
     "vcpkg": _read_vcpkg_json,
     "package_json": _read_package_json,
+    "cargo_toml": _read_cargo_toml,
     "makefile": _read_unparsed,
     "readme": _read_unparsed,
 }

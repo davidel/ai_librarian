@@ -29,16 +29,12 @@ def test_bootstrap_populates_registry_in_canonical_order():
   # Canonical order = registration order (see ensure_registered's
   # import sequence); languages() and adapter_classes() must agree
   # with canonical_languages() on both content and order.
-  assert set(languages()) == {"python", "js", "ts", "cpp", "sv"}
+  assert set(languages()) == {"python", "js", "ts", "cpp", "rust", "sv"}
   assert [cls.LANGUAGE_NAME for cls in adapter_classes()
-         ] == ["python", "js", "ts", "cpp", "sv"]
-  assert canonical_languages() == ("python", "js", "ts", "cpp", "sv")
+         ] == ["python", "js", "ts", "cpp", "rust", "sv"]
+  assert canonical_languages() == ("python", "js", "ts", "cpp", "rust", "sv")
   assert languages() == canonical_languages()
-
-
-def test_bootstrap_populates_profiles():
-  ensure_registered()
-  assert set(PROFILES.language_names()) == {"python", "cpp", "js", "ts"}
+  assert set(PROFILES.language_names()) == {"python", "cpp", "js", "ts", "rust"}
 
 
 def test_bootstrap_is_idempotent():
@@ -55,8 +51,10 @@ def test_extension_and_language_dispatch_after_bootstrap():
   assert get_adapter("header.hpp") is not None
   assert get_adapter("rtl/top.sv") is not None
   assert get_adapter("rtl/defs.svh") is not None
+  assert get_adapter("src/main.rs") is not None
   assert adapter_for_language("python") is not None
   assert adapter_for_language("cpp") is not None
+  assert adapter_for_language("rust") is not None
   assert adapter_for_language("sv") is not None
   assert get_adapter("notes.txt") is None
 

@@ -1,0 +1,36 @@
+# Fixture: demo-rust — minimal Rust crate (module tree, use-tree
+# flattening, trait impl, re-export, one KNOWN + one UNLISTED dep).
+#
+# Exercises the Rust verdict ladder end to end:
+# * `serde::{Serialize, Deserialize}` — declared dependency, curated
+#   allowlist KNOWN root (flattened to one root per leaf).
+# * `log` — declared dependency, NOT in the allowlist: UNLISTED, the
+#   websearch lane's surface.
+# * `std::collections::HashMap` — toolchain builtin, KNOWN.
+# * `crate::util::greet::greeting` — lane-internal module path.
+# * `pub use ... as Summary` — re-export root, never a symbol row.
+#
+# The anchor edge is the cross-module call `announce` → `greeting`,
+# resolved through the gate's module ladder (the same graph contract
+# the other fixtures pin).
+sha: c3b9dade6c35fca491ad6acea9e4f600909668ac
+language: rust
+workspace: .
+expected_files_present:
+  - src/lib.rs
+  - src/util/greet.rs
+  - src/util/mod.rs
+  - src/util/stats.rs
+parse_error_threshold: 0
+headline_symbols:
+  - local:demo-rust|crate::Config
+  - local:demo-rust|crate::announce
+  - local:demo-rust|crate::util::greet::greeting
+anchor_edges:
+  - ["local:demo-rust|crate::announce",
+     "local:demo-rust|crate::util::greet::greeting"]
+store:
+  symbols_min: 8
+  edges_min: 1
+  completion_markers: true
+dep_tree_hash_stable: true
