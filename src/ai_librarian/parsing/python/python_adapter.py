@@ -17,7 +17,7 @@ and classifies every call site:
 
 Data flow per Python file:
 
-  source text -> AST walk (tree-sitter or fallback) ->
+  source text -> tree-sitter AST walk ->
     ExtractedSymbol per definition (function, class, method) +
     ModuleImports{python: ["os", "from x import y"]} +
     ModuleHeader (module docstring + top comments)

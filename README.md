@@ -112,10 +112,10 @@ ai_librarian [--config-file FILE] [--log_level LEVEL] [--log_file FILE]
 
 | Flag | Description |
 |---|---|
-| `--config-file FILE` | Path to the config file (YAML, JSON, or TOML; default: the `AI_LIBRARIAN_CONFIG` environment variable, else built-in defaults) |
+| `--config-file FILE` | Path to the config file (YAML, JSON, or TOML; default: built-in defaults — `AI_LIBRARIAN_CONFIG` is read only by the MCP entrypoint, see below) |
 | `--log_level LEVEL` | Minimum log level for stderr and the log file |
 | `--log_file FILE` | Also append the log to this file (same lines as stderr) |
-| `--log_mod_levels SPEC` | Per-module log levels, comma-separated: `mod.name=level,...` |
+| `--log_mod_levels SPEC` | Per-module log levels, comma-separated: `mod.name:level,...` |
 
 ### Subcommands
 
@@ -152,9 +152,10 @@ ai_librarian fetch-source SYMBOL_ID [--with-deps]
                       [--output PATH] [--config CFG_PATH=VALUE ...]
 ```
 
-Fetches the source for a symbol id (from search results): text, URL,
-or neither. `--with-deps` attaches depth-1 cross-package internal
-deps.
+Fetches the source for a symbol id (from search results): the text
+stored in the index, or an explicit "unavailable" result when no
+stored text covers the span. `--with-deps` attaches depth-1
+cross-package internal deps.
 
 #### `mcp`
 
@@ -508,16 +509,17 @@ Every package and symbol carries a canonical language key, and
 searches name one (`--lang cpp`, `--lang python`, `--lang js`, …) —
 the full set is `cpp`, `go`, `java`, `js`, `python`, `rust`, `sv`,
 `ts`. Today, adapters exist for **Python, C++, JavaScript,
-TypeScript, Rust, and SystemVerilog**; the remaining three keys are
-reserved for future adapters, so there is nothing to index in those
-languages yet.
+TypeScript, Rust, and SystemVerilog**; the remaining two keys (`go`,
+`java`) are reserved for future adapters, so there is nothing to index
+in those languages yet.
 C++ parsing uses libclang semantics (the `index` extra) with
-tree-sitter for structure; Python uses tree-sitter with a stdlib
-`ast` fallback; SystemVerilog uses a structural tree-sitter adapter
-(`.sv`, `.svh`, `.v`, `.vh`) covering modules, interfaces, packages,
-classes, tasks/functions, prototypes, DPI imports, and module
-instantiations; JavaScript uses an in-process tree-sitter adapter
-(`.js`, `.mjs`, `.cjs`, `.jsx`) covering ESM and CommonJS imports
+tree-sitter for structure; Python uses tree-sitter alone (there is no
+stdlib `ast` fallback); SystemVerilog uses the slang (pyslang)
+elaboration pass (`.sv`, `.svh`, `.v`, `.vh`) covering modules,
+interfaces, packages, classes, tasks/functions, prototypes, DPI
+imports, and module instantiations; JavaScript uses an in-process
+tree-sitter adapter (`.js`, `.mjs`, `.cjs`, `.jsx`) covering ESM and
+CommonJS imports
 (including `@scope/pkg` roots and Node builtins), functions, classes,
 arrow functions, and top-level bindings; TypeScript rides the same
 npm/Node import machinery (`.ts`, `.tsx`, `.mts`, `.cts`) and adds

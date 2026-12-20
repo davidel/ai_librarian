@@ -27,9 +27,8 @@ Two-phase discovery protocol over MCP:
   Phase 2 — `fetch_symbol_source(symbol_id, include_internal_deps)`:
     Client sends a symbol_id from Phase 1 results; server calls
     `SourceFetcher.fetch()` which resolves the symbol to actual source:
-      1. Local text (file still exists on disk: read definition span)
-      2. Viewer URL (remote-origin: tier-4 URL formula)
-      3. Unavailable (not found: explicit "unavailable" status)
+      1. Stored text (slice the definition span from the indexed bytes)
+      2. Unavailable (no stored text covers the span)
     Optionally attaches depth-1 cross-package internal deps.
 
 Why exactly two tools: an agent either discovers functionality

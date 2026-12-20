@@ -1025,7 +1025,7 @@ def _build_parsers():
                       help="Also append the log to this file (same lines as stderr)")
   parser.add_argument("--log_mod_levels",
                       default=None,
-                      help="Per-module log levels, comma-separated: mod.name=level,...")
+                      help="Per-module log levels, comma-separated: mod.name:level,...")
   subparsers = parser.add_subparsers(dest="command", required=True)
   for name in ("index", "auto-index"):
     sub = subparsers.add_parser(name)
