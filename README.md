@@ -99,10 +99,232 @@ pinned, so reopening it with different ones is refused.
 The CLI selects the config file with `--config-file` (YAML,
 JSON, or TOML, detected by extension).
 `AI_LIBRARIAN_CONFIG` points at the same file for the MCP server
-(which takes no flags). Precedence overall: CLI flags and
-per-invocation `--config` overrides, then `AI_LIBRARIAN_*`
-environment variables, then the file, then built-in defaults.
-`config.example.yaml` in the repo documents every knob.
+(which takes no flags).
+
+## Configuration
+
+### How settings are resolved
+
+Every setting is resolved in this order — the first source that
+sets a value wins:
+
+| Priority | Source | Notes |
+|---|---|---|
+| 1 | CLI flags | `--config-file` picks the file; `--config` overrides individual values |
+| 2 | `AI_LIBRARIAN_*` env vars | path into the config tree with `__` separators |
+| 3 | The config file | YAML, JSON, or TOML (detected by extension) |
+| 4 | Built-in defaults | live in `src/ai_librarian/config/defaults.py` |
+
+Env vars replace `.`/nesting with `__`, so:
+
+```Shell
+AI_LIBRARIAN_LLM__INDEXER_LLM__MODEL="openrouter:z-ai/glm-5.3-flash:floor"
+AI_LIBRARIAN_SNAPSHOT_CACHE="false"
+```
+
+…are the same as writing `llm.indexer_llm.model` and
+`snapshot_cache` in the file. This is how you configure the MCP
+server, which takes no flags: put defaults in the file, override
+per-deployment with env vars.
+
+Two files are the documentation of record:
+
+- **[`config.example.yaml`](config.example.yaml)** — every knob,
+  annotated, with the reasoning for each default. Read it top to
+  bottom once; it is written to be read.
+- **[`src/ai_librarian/config/defaults.py`](src/ai_librarian/config/defaults.py)**
+  — the executable source of truth for the defaults themselves.
+  If the example file and the code ever disagree, the code wins.
+
+One behavior worth knowing early: **unknown keys are rejected
+loudly**. A typo in the config file fails at startup with a message
+naming the offending key, instead of silently doing nothing.
+
+### The knobs you are most likely to touch
+
+The vast majority of setups only ever change a handful of settings.
+Here they are, with the "why", and where to look for the rest.
+
+#### `llm.indexer_llm.model` — the model stack
+
+`model` accepts a comma-separated **stack**, tried left to right:
+
+```yaml
+llm:
+  indexer_llm:
+    model: "openrouter:z-ai/glm-5.3-flash:floor,llama3.1:8b"
+```
+
+The first entry is the primary; when it fails (rate limit, timeout,
+5xx), it *cools off* and the next entry serves; after the cool-off
+expires the primary is re-promoted. The `provider:` prefix routes
+the entry through a named block in `providers:` (which supplies
+`base_url` and `api_key_env`); entries without a prefix go to the
+built-in local endpoint. Model strings — including OpenRouter-style
+modifiers like `:floor` — are passed verbatim, never validated or
+filtered locally. This stack syntax is what makes the "hosted with
+local fallback" recipe below work.
+
+#### `llm.query_llm` — why a second profile
+
+Two profiles do two very different jobs:
+
+- `indexer_llm` writes the per-symbol summaries at index time.
+  Its writing is what your agent reads forever after — pick a
+  *capable* model, accept the cost.
+- `query_llm` rewrites and reranks search queries at serve time.
+  It runs per-query, so *latency* dominates — a fast model is
+  plenty, and if it fails, search degrades to plain retrieval
+  rather than erroring.
+
+Embeddings share the profile's chat model unless a profile gets its
+own `embedding:` block. The dimension must match the embedder, and
+**once a store exists its dimension and model are pinned** —
+reopening it with different ones is refused, so decide the embedder
+before the first real index.
+
+#### `source_lookup_paths` — the trust roots
+
+```yaml
+source_lookup_paths:
+  - "~/code"
+```
+
+Local packages must live under one of these roots, and the *package
+id* is the path relative to the root (`~/code/mylib` becomes
+`local:mylib`). This is simultaneously a security boundary (the
+indexer will not read arbitrary filesystem paths) and the identity
+scheme (moving a package between roots changes its id). If indexing
+a repo fails with a path/lookup error, this is the first thing to
+check.
+
+#### `index_store_uri` — where the index lives
+
+```yaml
+# One of:
+index_store_uri: "sqlite://~/.ai_librarian/index.db"   # default: one file, no server
+index_store_uri: "postgres://user:pass@host:port/db"   # shared/external server
+index_store_uri: "postgres-embed:<data-dir>"           # CLI-managed local server
+```
+
+The embedded SQLite default needs no daemon and is right for a
+single developer. Switch to a real `postgres://` URI when several
+machines (or your whole team's agents) should share one index, or
+to `postgres-embed:` when you want PostgreSQL's behavior but not
+the ops — the CLI then boots and manages a local server itself.
+
+#### `indexer.compile_commands` — C/C++ compiler flags
+
+```yaml
+indexer:
+  compile_commands: auto
+```
+
+C and C++ parsing needs real compiler flags. With `auto` (the
+default), the indexer uses an explicit `compile_commands.json` path
+if configured, else discovers one next to the package, else runs
+the project's own build tool (cmake/meson/bazel) inside a scratch
+directory to generate one, else falls back to heuristic flags.
+Note that "auto" **may execute your project's build tool** — set
+`compile_db_fallback_fatal: true` if a silent fallback to heuristics
+is unacceptable, or `compile_commands: off` to never run builds.
+
+#### Small but frequently useful
+
+```yaml
+auto_index_max_packages: 5    # cap for `auto-index` dependency walks
+git_clone_hosts:              # allowlist; "*" allows any clone host
+  - "*"
+git_allow_file_targets: false # opt in to clone from file: URLs (trusted setups only)
+snapshot_cache: true          # cache upstream package snapshots
+```
+
+`git_clone_hosts` deserves a second look: agents propose clone
+targets at auto-index time, and the allowlist is what stops an
+agent-invented URL from cloning from an arbitrary server.
+
+### Worked examples
+
+#### Recipe A — fully local (Ollama), no API keys
+
+Everything on your machine: no accounts, no keys, no egress.
+
+```Shell
+# 1. Models: a capable summarizer and a fast query model.
+ollama pull qwen2.5-coder:14b
+ollama pull llama3.1:8b
+```
+
+```yaml
+# 2. ~/etc/ai_librarian.yaml — note: no providers block needed.
+llm:
+  indexer_llm:
+    model: "qwen2.5-coder:14b"
+    embedding:
+      model: "nomic-embed-text"
+      dimension: 768
+  query_llm:
+    model: "llama3.1:8b"
+
+source_lookup_paths:
+  - "~/code"
+```
+
+```Shell
+# 3. Index once. First run is the slow part: every symbol gets a
+#    summary and an embedding. Expect minutes-to-hours scaled to
+#    package size and hardware; a re-run only repairs the deferred.
+ai-librarian --config-file ~/etc/ai_librarian.yaml index ~/code/mylib
+# Exit 0 = complete. Exit 2 = indexed, some symbols deferred
+# (a re-run repairs them). Structural records are always saved, so
+# search works even with deferrals.
+
+# 4. Search, then fetch — the two-step your agent will use.
+ai-librarian search "parse a binary log record with a checksum" --lang python
+ai-librarian fetch-source 'local:mylib|netlog.parse_record' --with-deps
+
+# 5. Serve the same tools over MCP for your agent.
+AI_LIBRARIAN_CONFIG=~/etc/ai_librarian.yaml ai-librarian mcp
+```
+
+#### Recipe B — hosted provider with local fallback
+
+Same walkthrough, but the summaries come from a strong hosted model
+and survive provider outages/rate limits by falling back to the
+local model — that is the comma-stack from above doing the work.
+
+```Shell
+export OPENROUTER_API_KEY="sk-or-..."   # the config only names the *env var*
+ollama pull llama3.1:8b                 # the fallback
+```
+
+```yaml
+# ~/etc/ai_librarian.yaml
+providers:
+  openrouter:
+    base_url: "https://openrouter.ai/api/v1"
+    api_key_env: "OPENROUTER_API_KEY"   # name, not the key itself
+
+llm:
+  indexer_llm:
+    model: "openrouter:some-good-chat-model,llama3.1:8b"
+    embedding:
+      model: "openai/text-embedding-3-small"
+      dimension: 1536
+  query_llm:
+    model: "openrouter:some-fast-chat-model"
+
+source_lookup_paths:
+  - "~/code"
+```
+
+Then index / search / fetch / `mcp` exactly as in Recipe A. When
+the hosted model cools off, indexing keeps going on the local one;
+when the cool-off expires, the primary is re-promoted.
+
+Everything not covered above — rate limits, concurrency, websearch
+backends, environment/install policies, parse-pool tuning — is
+annotated in [`config.example.yaml`](config.example.yaml).
 
 ### 2. Index a library
 
