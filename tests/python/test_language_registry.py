@@ -29,16 +29,16 @@ def test_bootstrap_populates_registry_in_canonical_order():
   # Canonical order = registration order (see ensure_registered's
   # import sequence); languages() and adapter_classes() must agree
   # with canonical_languages() on both content and order.
-  assert set(languages()) == {"python", "js", "cpp", "sv"}
+  assert set(languages()) == {"python", "js", "ts", "cpp", "sv"}
   assert [cls.LANGUAGE_NAME for cls in adapter_classes()
-         ] == ["python", "js", "cpp", "sv"]
-  assert canonical_languages() == ("python", "js", "cpp", "sv")
+         ] == ["python", "js", "ts", "cpp", "sv"]
+  assert canonical_languages() == ("python", "js", "ts", "cpp", "sv")
   assert languages() == canonical_languages()
 
 
 def test_bootstrap_populates_profiles():
   ensure_registered()
-  assert set(PROFILES.language_names()) == {"python", "cpp", "js"}
+  assert set(PROFILES.language_names()) == {"python", "cpp", "js", "ts"}
 
 
 def test_bootstrap_is_idempotent():

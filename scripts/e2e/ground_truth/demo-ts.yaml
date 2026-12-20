@@ -1,0 +1,33 @@
+# Fixture: demo-ts — minimal TypeScript package (tsconfig paths alias,
+# interface/enum/namespace declarations, one .d.ts ambient module).
+#
+# Exercises the TS verdict ladder end to end, riding the JS lane:
+# * `lodash` — declared dependency, curated allowlist KNOWN root.
+# * `node:fs` — builtin, KNOWN without a lane.
+# * `@app/lib/greet` — tsconfig `paths` alias resolved through the
+#   JSONC-tolerant reader, INTERNAL.
+# * `./lib/stats` — relative specifier, INTERNAL.
+# * `types/left-pad.d.ts` — ambient module, has_body=False symbols.
+#
+# The anchor edge is intra-module (bare calls cross files only via the
+# import gate, per the shared graph contract the other fixtures pin).
+sha: b5bafb6f5b5dd2b018020066a9ce44fb6db827b2
+language: ts
+workspace: .
+expected_files_present:
+  - src/index.ts
+  - src/lib/greet.ts
+  - src/lib/stats.ts
+  - types/left-pad.d.ts
+parse_error_threshold: 0
+headline_symbols:
+  - local:demo-ts|index.buildGreeting
+  - local:demo-ts|index.loadConfig
+  - local:demo-ts|lib/greet.formatGreeting
+anchor_edges:
+  - ["local:demo-ts|index.buildGreeting", "local:demo-ts|index.normalizeName"]
+store:
+  symbols_min: 12
+  edges_min: 1
+  completion_markers: true
+dep_tree_hash_stable: true

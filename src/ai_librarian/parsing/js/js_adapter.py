@@ -37,7 +37,6 @@ dependencies, same as Python.
 """
 
 import glob
-import json
 import os
 
 from ai_librarian.models import CallEdge, DynamicCall, ExtractedSymbol, ModuleImports
@@ -49,6 +48,17 @@ from ai_librarian.parsing.base import (
     _node_text,
 )
 from ai_librarian.parsing.comments import normalize_cpp_comment, preceding_block
+from ai_librarian.parsing.js.shared import (
+    EXTENSIONS,
+    NON_IMPORT_ROOT_DIRS,
+    RELATIVE_SUFFIXES,
+    js_module_name,
+    package_json,
+    root_of_spec,
+    strip_relative_suffix,
+    unquote,
+    valid_root,
+)
 
 __all__ = ["JsAdapter"]
 
@@ -100,53 +110,6 @@ JS_BUILTIN_ROOTS = frozenset((
     "zlib",
 ))
 
-#: File extensions this adapter claims. ``.jsx`` is gated on the
-#: grammar smoke test (tree-sitter-javascript parses JSX natively).
-EXTENSIONS = (".js", ".mjs", ".cjs", ".jsx")
-
-#: Relative-specifier extension variants, tried in Node's resolution
-#: order (explicit extensions first, then ``index.*`` in the dir).
-_RELATIVE_SUFFIXES = ("", ".js", ".mjs", ".cjs", ".jsx", "/index.js", "/index.mjs",
-                      "/index.cjs")
-
-#: Directory segments that hold no importable code for JS trees:
-#: tests, docs, build output, dependency snapshots. Matched by name at
-#: the import-root level only (mirrors the Python adapter's ladder).
-_NON_IMPORT_ROOT_DIRS = frozenset([
-    "test",
-    "tests",
-    "spec",
-    "__tests__",
-    "node_modules",
-    "dist",
-    "build",
-    "coverage",
-    "docs",
-    "doc",
-    "examples",
-    "example",
-    "scripts",
-    "script",
-    "benchmarks",
-    "bench",
-])
-
-
-def _read_package_json(package_root):
-  """Parse ``package.json`` at ``package_root``; tolerant of malformed.
-
-  Returns the decoded dict, or ``None`` when the file is missing or
-  not valid JSON — detection evidence is best-effort by design, and a
-  broken manifest must never abort a run.
-  """
-  path = os.path.join(package_root, "package.json")
-  try:
-    with open(path, "rb") as handle:
-      data = json.loads(handle.read().decode("utf-8", errors="replace"))
-  except (OSError, ValueError):
-    return None
-  return data if isinstance(data, dict) else None
-
 
 def _workspace_specs(package_root):
   """Workspace member packages: {name: rel_dir} from ``workspaces``.
@@ -157,7 +120,7 @@ def _workspace_specs(package_root):
   declares a ``name``. Globs matching a directory with no manifest
   (e.g. ``packages/*`` before any member exists) contribute nothing.
   """
-  data = _read_package_json(package_root) or {}
+  data = package_json(package_root) or {}
   raw = data.get("workspaces")
   if isinstance(raw, str):
     raw = [raw]
@@ -170,7 +133,7 @@ def _workspace_specs(package_root):
     for member in sorted(glob.glob(os.path.join(package_root, pattern))):
       if not os.path.isdir(member):
         continue
-      member_data = _read_package_json(member)
+      member_data = package_json(member)
       if not member_data:
         continue
       name = member_data.get("name")
@@ -178,27 +141,6 @@ def _workspace_specs(package_root):
         rel = os.path.relpath(member, package_root).replace(os.sep, "/")
         specs[name] = rel
   return specs
-
-
-def _root_of_spec(spec):
-  """Package root of a bare specifier (scope spans two segments).
-
-  ``lodash`` → ``lodash``; ``lodash/debounce`` → ``lodash``;
-  ``@babel/core`` → ``@babel/core``; ``@babel/core/lib/x`` →
-  ``@babel/core``.
-  """
-  if spec.startswith("@"):
-    return "/".join(spec.split("/")[:2])
-  return spec.split("/")[0]
-
-
-def _valid_root(name):
-  """Whether ``name`` can be the first segment of an import root.
-
-  Bare npm names start with alphanumerics; scoped names start with
-  ``@`` (``@babel/core``) and are valid roots spanning two segments.
-  """
-  return bool(name) and (name[0].isalnum() or (name.startswith("@") and "/" in name))
 
 
 class _Language:
@@ -217,31 +159,6 @@ class _Language:
 
 
 _LANGUAGE = _Language()
-
-
-def _js_module_name(rel_path):
-  """`/`-joined module name for one JS file path.
-
-  Extension stripped, ``index`` collapsed to its directory (a
-  directory's ``index.js`` IS the directory in Node's resolution):
-  ``src/lib/index.js`` → ``src/lib``; ``util.js`` → ``util``. Raw
-  path segments are kept (JS module names are `/`-paths, never
-  dotted) with the ``src/`` prefix stripped to match anchor roots.
-  """
-  stripped = rel_path
-  if stripped.startswith("src/"):
-    stripped = stripped[len("src/"):]
-  for ext in EXTENSIONS:
-    if stripped.endswith(ext):
-      stripped = stripped[:-len(ext)]
-      break
-  parts = [part for part in stripped.split("/") if part]
-  if len(parts) > 1 and parts[-1] == "index":
-    # ``index`` collapses to its *directory* (Node resolution), but a
-    # top-level ``index.js`` keeps its stem: an empty module name is
-    # not a stable symbol prefix.
-    parts = parts[:-1]
-  return "/".join(parts)
 
 
 class JsAdapter(LanguageAdapter):
@@ -291,18 +208,18 @@ class JsAdapter(LanguageAdapter):
     if spec.startswith("node:"):
       return (spec[len("node:"):].split("/")[0],)
     if spec.startswith((".", "/")):
-      body = _strip_relative_suffix(spec)
+      body = strip_relative_suffix(spec)
       if not body.rstrip("./"):
         # A self-directory spelling (``.``) names no file; the local
         # ladder resolves it via include_candidates, not import roots.
         return ()
       return (body,)
-    if not _valid_root(spec):
+    if not valid_root(spec):
       return ()
     # Raw import specifiers never carry npm version ranges; the name
     # is everything before the first "/" (scope-aware).
-    root = _root_of_spec(spec)
-    return (root,) if _valid_root(root) else ()
+    root = root_of_spec(spec)
+    return (root,) if valid_root(root) else ()
 
   @staticmethod
   def normalize_root(root):
@@ -352,7 +269,7 @@ class JsAdapter(LanguageAdapter):
       contract; ``"unknown"`` with no roots when nothing applies.
     """
     roots = []
-    data = _read_package_json(package_root) or {}
+    data = package_json(package_root) or {}
     name = data.get("name")
     if isinstance(name, str) and name:
       roots.append(name)
@@ -366,7 +283,7 @@ class JsAdapter(LanguageAdapter):
     derived = [
         entry for entry in entries
         if os.path.isdir(os.path.join(package_root, entry)) and
-        entry not in _NON_IMPORT_ROOT_DIRS and not entry.startswith(".")
+        entry not in NON_IMPORT_ROOT_DIRS and not entry.startswith(".")
     ]
     if derived:
       return tuple(derived), "derived"
@@ -379,11 +296,11 @@ class JsAdapter(LanguageAdapter):
     root-relative path (``./src/lib.js``), and a directory import
     resolves to its ``index.js``. The anchors are therefore the
     ``src/``-stripped, extension-stripped path (``index`` collapsed to
-    its directory) — the exact shape `_js_module_name` mints — so the
+    its directory) — the exact shape `js_module_name` mints — so the
     gate matches a specifier body against the file that provides it.
     """
     del package_root
-    name = _js_module_name(rel_path)
+    name = js_module_name(rel_path)
     anchors = [name]
     if "/" in name:
       # The full path is importable; so is every sub-chain of it
@@ -433,13 +350,12 @@ class JsAdapter(LanguageAdapter):
     has_ext = any(resolved.endswith(ext) for ext in EXTENSIONS)
     candidates = [resolved]
     if has_ext:
-      stripped = _strip_relative_suffix(resolved)
+      stripped = strip_relative_suffix(resolved)
       candidates.append(stripped)
       candidates.extend(
-          f"{stripped}/index{suffix}" for suffix in _RELATIVE_SUFFIXES if suffix)
+          f"{stripped}/index{suffix}" for suffix in RELATIVE_SUFFIXES if suffix)
     else:
-      candidates.extend(
-          f"{resolved}{suffix}" for suffix in _RELATIVE_SUFFIXES if suffix)
+      candidates.extend(f"{resolved}{suffix}" for suffix in RELATIVE_SUFFIXES if suffix)
     seen = []
     for candidate in candidates:
       if candidate not in seen:
@@ -472,7 +388,7 @@ class JsAdapter(LanguageAdapter):
       segments.append(segment)
     if not segments:
       return None
-    return _strip_relative_suffix("/".join(segments))
+    return strip_relative_suffix("/".join(segments))
 
   def module_prefix(self, file_path):
     """Dotted-free module prefix: JS qualified names use ``/`` paths.
@@ -482,7 +398,7 @@ class JsAdapter(LanguageAdapter):
     local imports never spell when file-relative). Rootless
     construction mints the bare path form.
     """
-    return _js_module_name(file_path)
+    return js_module_name(file_path)
 
   def module_name_for_file(self, file_path):
     """Module name for one file; script-style trees still mint names.
@@ -535,7 +451,7 @@ class JsAdapter(LanguageAdapter):
     relative_path = coordinates.get("relative_path") or ""
     if not relative_path:
       return None
-    module = _js_module_name(relative_path)
+    module = js_module_name(relative_path)
     qualified_name = record.get("qualified_name") or ""
     leaf = qualified_name.rsplit("/", 1)[-1].rsplit(".", 1)[-1]
     if not leaf or leaf == module.rsplit("/", 1)[-1]:
@@ -829,7 +745,7 @@ class JsAdapter(LanguageAdapter):
         source_node = node.child_by_field_name("source")
         if source_node is None:
           continue
-        spec = _unquote(_node_text(source_node, source))
+        spec = unquote(_node_text(source_node, source))
         imports.append(spec)
         for child in node.named_children:
           if child.type == "import_clause":
@@ -989,33 +905,6 @@ class _HeaderData:
     self.symbols = symbols
 
 
-def _strip_relative_suffix(spec):
-  """Normalize a relative specifier to its extension-less body.
-
-  ``./x.js`` → ``./x``; ``./lib/index.js`` → ``./lib`` (``index``
-  collapses to its directory, matching Node's directory resolution
-  and the `local_module_names` anchors). An extension-less spelling
-  passes through unchanged.
-  """
-  body = spec
-  for suffix in sorted(_RELATIVE_SUFFIXES[1:], key=len, reverse=True):
-    if not body.endswith(suffix):
-      continue
-    stripped = body[:-len(suffix)]
-    if stripped.endswith("/index") or stripped == "./index":
-      stripped = stripped[:-len("index")]
-    return stripped
-  return body
-
-
-def _unquote(text):
-  """Strip surrounding quotes from an import source string node."""
-  text = text.strip()
-  if len(text) >= 2 and text[0] in "\"'" and text[-1] == text[0]:
-    return text[1:-1]
-  return text
-
-
 def _require_spec(declarator, source):
   """Specifier of one ``const x = require("y")`` declarator."""
   value = declarator.child_by_field_name("value")
@@ -1030,7 +919,7 @@ def _require_spec(declarator, source):
   first = arguments.named_children[0]
   if first.type != "string":
     return None
-  return _unquote(_node_text(first, source))
+  return unquote(_node_text(first, source))
 
 
 def _require_bound_name(declarator, source):

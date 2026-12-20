@@ -138,8 +138,10 @@ ai-librarian fetch-source 'local:mylib|netlog.parse_record' --with-deps
 A `symbol_id` is `{package_id}|{qualified_name}`. The `|`
 separator is the same for every language; inside the name,
 Python uses `.` (`netlog.parse_record`), C++ uses `::`
-(`acme::engine::run`), and JavaScript uses a `/` module path
-with `.` member separators (`lib/greet.formatGreeting`).
+(`acme::engine::run`), and JavaScript/TypeScript use a `/`
+module path with `.` member separators (`lib/greet.formatGreeting`;
+TypeScript additionally strips its extensions — `src/util.ts` is
+`util`, `types/main.d.ts` is `types/main`).
 C++ overloads that share a name get `#2`, `#3`, … suffixes.
 Fetch prints the source stored in the index
 (or reports it unavailable when no stored text covers the span),
@@ -181,10 +183,11 @@ The agent gets exactly two tools, mirroring the CLI:
 
 Every package and symbol carries a canonical language key, and
 searches name one (`--lang cpp`, `--lang python`, `--lang js`, …) —
-the full set is `cpp`, `go`, `java`, `js`, `python`, `rust`, `sv`.
-Today, adapters exist for **Python, C++, JavaScript, and
-SystemVerilog**; the other three keys are reserved for future
-adapters, so there is nothing to index in those languages yet.
+the full set is `cpp`, `go`, `java`, `js`, `python`, `rust`, `sv`,
+`ts`. Today, adapters exist for **Python, C++, JavaScript,
+TypeScript, and SystemVerilog**; the other three keys are reserved
+for future adapters, so there is nothing to index in those languages
+yet.
 C++ parsing uses libclang semantics (the `index` extra) with
 tree-sitter for structure; Python uses tree-sitter with a stdlib
 `ast` fallback; SystemVerilog uses a structural tree-sitter adapter
@@ -193,7 +196,12 @@ classes, tasks/functions, prototypes, DPI imports, and module
 instantiations; JavaScript uses an in-process tree-sitter adapter
 (`.js`, `.mjs`, `.cjs`, `.jsx`) covering ESM and CommonJS imports
 (including `@scope/pkg` roots and Node builtins), functions, classes,
-arrow functions, and top-level bindings.
+arrow functions, and top-level bindings; TypeScript rides the same
+npm/Node import machinery (`.ts`, `.tsx`, `.mts`, `.cts`) and adds
+interfaces, type aliases, enums (members as symbols), abstract
+classes, namespaces, ambient `declare` blocks, `.d.ts` declaration
+sources (`has_body=False`, the C++ header convention), and tsconfig
+`paths`/`baseUrl` alias resolution.
 
 ## What search and fetch return
 

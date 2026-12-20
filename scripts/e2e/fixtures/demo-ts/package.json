@@ -1,0 +1,12 @@
+{
+  "name": "demo-ts-app",
+  "version": "1.0.0",
+  "description": "Minimal TS fixture: interfaces, enums, tsconfig paths alias, one .d.ts",
+  "main": "src/index.ts",
+  "dependencies": {
+    "lodash": "^4.17.21"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

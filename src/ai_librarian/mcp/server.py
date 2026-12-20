@@ -51,7 +51,7 @@ from ai_librarian.config.defaults import QUERY_SEARCH_LIMIT
 from ai_librarian.models import LANGUAGE_TAGS
 
 #: Canonical language keys advertised in the `search_library` schema.
-Language = Literal["cpp", "go", "java", "js", "python", "rust", "sv"]
+Language = Literal["cpp", "go", "java", "js", "python", "rust", "sv", "ts"]
 
 assert set(Language.__args__) == set(LANGUAGE_TAGS), \
     "MCP Language Literal must mirror models.LANGUAGE_TAGS"

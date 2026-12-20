@@ -282,8 +282,10 @@ def ensure_registered():
 
   The import sequence below IS the canonical language order
   (see module docstring): JS precedes C++ so a mixed JS/C++ tree
-  (both manifests present) prefers JS as primary; Python stays first
-  so existing Python-primary repos are unaffected. Adding a language =
+  (both manifests present) prefers JS as primary; TS rides the JS
+  ecosystem (same npm lane) but registers under its own ``ts`` tag so
+  packages and symbols stay per-language; Python stays first so
+  existing Python-primary repos are unaffected. Adding a language =
   adding its register import here, in the intended position.
 
   Returns:
@@ -293,10 +295,11 @@ def ensure_registered():
   # so a module-level import would be circular.
   from ai_librarian.parsing.python import register as _python_register
   from ai_librarian.parsing.js import register as _js_register
+  from ai_librarian.parsing.ts import register as _ts_register
   from ai_librarian.parsing.cpp import register as _cpp_register
   from ai_librarian.parsing.sv import register as _sv_register
 
-  del (_python_register, _js_register, _cpp_register, _sv_register
+  del (_python_register, _js_register, _ts_register, _cpp_register, _sv_register
       )  # import side effect
   return REGISTRY, PROFILES
 

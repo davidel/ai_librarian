@@ -7,13 +7,8 @@ which is exactly the rootless-naming convention these extraction
 tests pin (mirrors ``test_parsing_python.py``).
 """
 
-from ai_librarian.parsing.js.js_adapter import (
-    JsAdapter,
-    _js_module_name,
-    _read_package_json,
-    _root_of_spec,
-    _workspace_specs,
-)
+from ai_librarian.parsing.js.js_adapter import JsAdapter, _workspace_specs
+from ai_librarian.parsing.js.shared import js_module_name, package_json, root_of_spec
 from ai_librarian.parsing.language_registry import ensure_registered
 
 from .conftest import parse_one, rootless_adapter
@@ -379,10 +374,10 @@ def test_local_module_names_offer_path_and_dir():
 
 
 def test_js_module_name_strips_src_and_collapses_index():
-  assert _js_module_name("src/lib/index.js") == "lib"
-  assert _js_module_name("src/util.js") == "util"
-  assert _js_module_name("lib/index.mjs") == "lib"
-  assert _js_module_name("server.cjs") == "server"
+  assert js_module_name("src/lib/index.js") == "lib"
+  assert js_module_name("src/util.js") == "util"
+  assert js_module_name("lib/index.mjs") == "lib"
+  assert js_module_name("server.cjs") == "server"
 
 
 # ---------------------------------------------------------------------------
@@ -391,10 +386,10 @@ def test_js_module_name_strips_src_and_collapses_index():
 
 
 def test_root_of_spec_scope_spans_two_segments():
-  assert _root_of_spec("lodash") == "lodash"
-  assert _root_of_spec("lodash/debounce") == "lodash"
-  assert _root_of_spec("@babel/core") == "@babel/core"
-  assert _root_of_spec("@babel/core/lib") == "@babel/core"
+  assert root_of_spec("lodash") == "lodash"
+  assert root_of_spec("lodash/debounce") == "lodash"
+  assert root_of_spec("@babel/core") == "@babel/core"
+  assert root_of_spec("@babel/core/lib") == "@babel/core"
 
 
 def test_import_roots_reject_garbage():
@@ -422,7 +417,7 @@ def test_read_package_json_and_workspaces(tmp_path):
   # A member dir with no manifest contributes nothing.
   (tmp_path / "packages" / "beta").mkdir()
 
-  assert _read_package_json(str(tmp_path)) == data
+  assert package_json(str(tmp_path)) == data
   specs = _workspace_specs(str(tmp_path))
   assert specs == {"@demo/alpha": "packages/alpha"}
 
@@ -430,8 +425,8 @@ def test_read_package_json_and_workspaces(tmp_path):
 def test_read_package_json_tolerates_malformed(tmp_path):
   with open(tmp_path / "package.json", "w") as handle:
     handle.write("{not json")
-  assert _read_package_json(str(tmp_path)) is None
-  assert _read_package_json(str(tmp_path / "missing")) is None
+  assert package_json(str(tmp_path)) is None
+  assert package_json(str(tmp_path / "missing")) is None
 
 
 def test_detect_import_roots_manifest_evidence(tmp_path):

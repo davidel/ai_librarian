@@ -237,7 +237,7 @@ class InstallSpec(_Record):
 #: adapters register under one of them, and every search must specify one.
 #: A new language's standard name is added here in the same change that
 #: ships its adapter.
-LANGUAGE_TAGS = ("cpp", "go", "java", "js", "python", "rust", "sv")
+LANGUAGE_TAGS = ("cpp", "go", "java", "js", "python", "rust", "sv", "ts")
 
 
 def validate_language(language, owner="language"):

@@ -1,0 +1,11 @@
+{
+  // TS configs conventionally carry comments (JSONC) — intentional
+  // coverage for the tolerant tsconfig reader.
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@app/*": ["src/*"]
+    },
+    "strict": true
+  }
+}

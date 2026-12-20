@@ -140,7 +140,7 @@ def cmd_fetch(args):
   names = args.fixtures or sorted(
       set(FETCH_SPECS) | {
           f for f in FIXTURE_SETS
-          if f not in ("demo_repo", "demo_repo_cpp", "demo-js", "tiny-gpu")
+          if f not in ("demo_repo", "demo_repo_cpp", "demo-js", "demo-ts", "tiny-gpu")
       })
   # Route is decided ONCE for the whole run: probe the configured
   # superproxy; use it for every github.com fetch if it answers, else
@@ -671,9 +671,7 @@ def main():
                        default="online",
                        help="offline uses terse queries, online uses "
                        "agent-style queries when available")
-  p_score.add_argument("--lang",
-                       default=None,
-                       help="legacy selector: python|cpp|js|sv")
+  p_score.add_argument("--lang", default=None, help="legacy selector: python|cpp|js|sv")
   p_score.add_argument("--config", default="scripts/e2e/config.yaml")
   p_score.add_argument("--limit", type=int, default=5)
   p_score.add_argument("--timeout", type=int, default=120)
