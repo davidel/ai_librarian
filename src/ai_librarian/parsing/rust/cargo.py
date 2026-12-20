@@ -9,10 +9,10 @@ Only two facts matter to the index:
   * the dependency names (keys across ``[dependencies]``,
     ``[dev-dependencies]``, ``[build-dependencies]`` and their
     ``target.<...>`` nested tables), which classify bare use roots as
-    external crates (design D4).
+    external crates.
 
 Workspace members are *not* followed here: each member Cargo.toml is
-discovered as its own package by the BFS auto-indexer (design D2).
+discovered as its own package by the BFS auto-indexer.
 """
 
 import os

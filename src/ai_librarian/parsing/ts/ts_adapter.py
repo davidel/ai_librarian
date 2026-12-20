@@ -295,7 +295,7 @@ class TsAdapter(JsAdapter):
   #: the tsx grammar (same engine, different language blob).
   EXTENSIONS = (".ts", ".tsx", ".mts", ".cts")
   #: Same group as JS: TS imports are JS ecosystem imports (one lane,
-  #: one npm allowlist — decided slice-2 design D1).
+  #: one npm allowlist — the lane keys the ecosystem, not the grammar).
   IMPORT_GROUPS = ("javascript",)
   MANIFEST_KINDS = ("package_json", "tsconfig_json")
   BUILTIN_ROOTS = JsAdapter.BUILTIN_ROOTS
@@ -482,7 +482,7 @@ class TsAdapter(JsAdapter):
 
     Mirrors C++: ``cpp_scan._enum_constants`` emits enumerators as
     constant symbols with ``Enum::Member`` qualified names; TS members
-    get ``Enum.Member`` the same way (decided slice-2 design D9).
+    get ``Enum.Member`` the same way, mirroring the C++ convention.
     """
     name = _node_text(node.child_by_field_name("name"), source).strip()
     qualified = f"{module_prefix}.{name}" if module_prefix else name
@@ -632,7 +632,7 @@ class TsAdapter(JsAdapter):
     ``abstract_class_declaration`` is a class in every downstream
     sense (the JS base keys ``kind`` on ``class_declaration`` only);
     ``.d.ts`` signatures carry ``has_body=False`` — the C++ header
-    convention, decided slice-2 design D6.
+    convention.
     """
     symbol = super()._extract_function(node,
                                        source,
@@ -652,7 +652,8 @@ class TsAdapter(JsAdapter):
     The typescript grammar spells declaration-file class members as
     ``method_signature`` (and ``abstract_method_signature`` for
     abstract ones) instead of ``method_definition``; both are methods
-    without bodies. Body-less members get ``has_body=False`` (D6).
+    without bodies. Body-less members get ``has_body=False``, matching
+    the header convention.
     """
     class_symbol = self._extract_function(node,
                                           source,

@@ -1,10 +1,10 @@
-"""Use-tree flattening: `use` declarations → import roots (design D3).
+"""Use-tree flattening: `use` declarations → import roots.
 
 A Rust ``use`` declaration is a tree: ``use a::b::{c, d as e};`` binds
 two names from one spelling. The import gate reasons in flat roots,
 so every leaf of the tree becomes its own root and aliases are
 recorded under their local (post-``as``) name — that is the name call
-sites actually reference (design D3). Pure tree-sitter node walking
+sites actually reference. Pure tree-sitter node walking
 over one ``use_declaration``; the adapter supplies node/text access.
 """
 
@@ -40,7 +40,7 @@ def flatten_use_tree(node, source, prefix=()):
     if not text:
       return
     if text == "self":
-      # ``use y::z::{self}`` binds the parent path itself (design D3).
+      # ``use y::z::{self}`` binds the parent path itself.
       parent = "::".join(prefix).strip(":")
       if parent:
         yield (parent, None)

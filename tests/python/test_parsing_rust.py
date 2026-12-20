@@ -4,10 +4,9 @@ Public-interface tests only — every case drives the adapter through
 its published contract (parse, import grammar hooks, lane identity)
 the way the pipeline does. No ``_``-prefixed internals are touched.
 
-Design coverage (slice 3, .chatty/scratch/rust_slice3_plan.md):
-  D1 lane per crate · D3 use-tree flattening · D4 resolution ladder ·
-  D5 re-exports as edges · D6 no derive-invented symbols ·
-  D7 module-tree paths (mod.rs and 2018-style).
+Design coverage: lane per crate · use-tree flattening ·
+resolution ladder · re-exports as edges · no derive-invented
+symbols · module-tree paths (mod.rs and 2018-style).
 """
 
 import os
@@ -145,7 +144,7 @@ def test_mod_declaration_records_module_symbol(tmp_path):
 
 
 def test_no_derive_invented_symbols(tmp_path):
-  """Design D6: derive macros never mint symbol rows."""
+  """Derive macros never mint symbol rows."""
   adapter = _lib_only(
       tmp_path, """\
       #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -156,7 +155,7 @@ def test_no_derive_invented_symbols(tmp_path):
 
 
 def test_2018_style_module_paths(tmp_path):
-  """Design D7: ``src/util.rs`` is module ``crate::util``."""
+  """2018 style: ``src/util.rs`` is module ``crate::util``."""
   assert module_path_of("src/lib.rs") == "crate"
   assert module_path_of("src/main.rs") == "crate"
   assert module_path_of("src/util.rs") == "crate::util"
@@ -164,7 +163,7 @@ def test_2018_style_module_paths(tmp_path):
 
 
 def test_2015_style_mod_rs_paths(tmp_path):
-  """Design D7: ``src/util/mod.rs`` is also module ``crate::util``."""
+  """2015 style: ``src/util/mod.rs`` is also module ``crate::util``."""
   assert module_path_of("src/util/mod.rs") == "crate::util"
   assert module_path_of("src/util/colors/mod.rs") == "crate::util::colors"
 
@@ -177,7 +176,7 @@ def test_super_navigation_helper():
   assert relative_module_path("", 1, "crate") is None
 
 
-# -- use-tree flattening (design D3) -----------------------------------------
+# -- use-tree flattening ------------------------------------------------------
 
 
 def test_simple_use_is_one_root(tmp_path):
@@ -212,7 +211,7 @@ def test_use_wildcard_roots_at_module(tmp_path):
 
 
 def test_pub_use_reexport_is_an_import_root(tmp_path):
-  """Design D5: ``pub use`` contributes a root, never a symbol row."""
+  """``pub use`` contributes a root, never a symbol row."""
   adapter = _lib_only(tmp_path, "pub use crate::util::Thing as Widget;\n")
   assert _imports(adapter) == ("crate::util::Thing",)
   assert _names(adapter) == {}
@@ -232,7 +231,7 @@ def test_crate_and_super_roots_flatten_verbatim(tmp_path):
   ]
 
 
-# -- lane identity (design D1) -----------------------------------------------
+# -- lane identity ------------------------------------------------------------
 
 
 def test_lane_key_uses_crate_name(tmp_path):

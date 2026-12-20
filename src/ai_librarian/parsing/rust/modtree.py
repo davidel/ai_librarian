@@ -5,7 +5,7 @@ crate root (``src/lib.rs`` / ``src/main.rs``) declares child modules
 either as inline ``mod m { .. }`` blocks or as files (``mod m;`` →
 ``m.rs`` or ``m/mod.rs``). The module path of an item — e.g.
 ``crate::util::colors::Color`` — is what ``use`` paths are matched
-against, so the adapter mints one per file (design D7):
+against, so the adapter mints one per file:
 
   * ``src/lib.rs``      → ``crate``
   * ``src/util.rs``     → ``crate::util``
@@ -31,7 +31,7 @@ def module_path_of(rel_path):
   outside ``src/`` (tests, examples, benches) resolve to their own
   file-stem module — they are separate crates to rustc, but indexing
   them under the file-derived path keeps their symbols addressable
-  without inventing crate-target lanes (design D2).
+  without inventing crate-target lanes.
   """
   normalized = rel_path.replace(os.sep, "/").lstrip("/")
   parts = normalized.split("/")

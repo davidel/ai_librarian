@@ -6,9 +6,9 @@ modules (inline ``mod m { .. }`` plus ``mod m;`` declarations) — plus
 impl methods (``Type::method``; trait impls qualified as
 ``Type::method`` with the trait recorded in the signature, since the
 crate-local name call sites use is the type's). Use declarations are
-flattened leaf-by-leap into import roots (design D3, `use_tree.py`).
+flattened leaf-by-leaf into import roots (``use_tree.py``).
 
-Import grammar for the gate (design D4's ladder, expressed through
+Import grammar for the gate (the resolution ladder, expressed through
 the adapter contract):
 
 * ``import_roots`` — one flattened root per use leaf, verbatim
@@ -21,7 +21,7 @@ the adapter contract):
 * ``normalize_root`` — verbatim; Rust crate names are case-sensitive
   and ``-``/``_`` are distinct.
 
-Lane (design D1): one lane per crate keyed ``rust:<crate name>``
+Lane: one lane per crate keyed ``rust:<crate name>``
 from Cargo.toml. Crate-internal paths (``crate::``-prefixed or
 resolved lane-local) stay inside the lane; bare paths whose first
 segment names a Cargo dependency (or a std/core crate) classify
@@ -31,11 +31,10 @@ resolution (``resolve_file_relative`` → ``mod_file_candidates``)
 binds ``mod m;`` declarations to ``m.rs`` / ``m/mod.rs`` so the gate's
 local ladder links module declarations to their files.
 
-Design notes (slice 3, see .chatty/scratch/rust_slice3_plan.md):
-single crate per package (D2) — workspace members are separate
-discovered packages; no derive-macro invented symbols (D6); ``pub
+Design notes: one crate per package — workspace members are separate
+discovered packages; derive macros never mint symbol rows; ``pub
 use`` re-exports are import roots + edges, never duplicate symbol
-rows (D5).
+rows.
 """
 
 import os
@@ -133,7 +132,7 @@ class RustAdapter(LanguageAdapter):
     self._crate_name = cargo_package_name(package_root)
     self._deps = cargo_dependency_names(package_root)
 
-  # -- lane identity (design D1) -----------------------------------------
+  # -- lane identity ------------------------------------------------------
 
   def lane_key(self):
     """``rust:<crate name>`` (directory name as fallback, like JS)."""
@@ -241,7 +240,7 @@ class RustAdapter(LanguageAdapter):
 
     A use root spelled ``<module path>::<name>`` cannot be probed
     file-relative; the module-declaration ladder (``name.rs`` then
-    ``name/mod.rs``, design D7) applies only when the gate asks for a
+    ``name/mod.rs``) applies only when the gate asks for a
     *file-relative* resolution, which for Rust happens through
     ``resolve_file_relative``. Nothing is returned here so bare paths
     are never misread as file paths.
@@ -283,7 +282,7 @@ class RustAdapter(LanguageAdapter):
       return None
     # A single-segment bare path is a candidate ``mod m;`` declaration
     # only when the including file's module would plausibly declare it;
-    # the mod ladder handles both layout styles (design D7).
+    # the mod ladder handles both layout styles (2015 and 2018).
     candidates = modtree.mod_file_candidates(including_rel, parts[0])
     return self._existing(*candidates)
 
@@ -370,7 +369,8 @@ class RustAdapter(LanguageAdapter):
           # Rust name lookup is per-file import-driven: the local
           # binding name (alias or path leaf) is what bare callees
           # resolve through, and the bound path is the graph-side
-          # qualified name (design D3/D4).
+          # qualified name (the flattened-use-tree / resolution-ladder
+          # split: flattening here, ladder in the gate).
           uses.append(root_path)
           bindings[alias or root_path.rsplit("::", 1)[-1]] = root_path
         continue
@@ -481,8 +481,8 @@ class RustAdapter(LanguageAdapter):
     Trait impls keep the same qualification: call sites name
     ``Type::method`` (methods are reached through the type), and the
     signature records ``impl Trait for Type`` so the trait link stays
-    visible without a second symbol row (design D5's no-duplicates
-    principle applied to trait surfaces).
+    visible without a second symbol row (the same no-duplicates rule
+    that keeps re-exports as edges, applied to trait surfaces).
 
     Methods carry ``parent_symbol_id`` pointing at the type symbol
     (the model requires it for kind ``method``). When the impl's type
@@ -541,7 +541,7 @@ class RustAdapter(LanguageAdapter):
 
     ``mod m;`` declarations also land here (no body): they record the
     declaration symbol; the gate binds them to their files through
-    ``resolve_file_relative`` (design D7).
+    ``resolve_file_relative``.
     """
     name_node = node.child_by_field_name("name")
     name = _node_text(name_node, source).strip() if name_node else ""
@@ -595,7 +595,7 @@ class RustAdapter(LanguageAdapter):
     return [module_symbol, *children]
 
   def _flatten_use(self, node, source):
-    """All flattened roots of one ``use_declaration`` (design D3).
+    """All flattened roots of one ``use_declaration``.
 
     The use tree sits in the ``argument`` field for private uses; a
     ``pub use`` re-export wraps the tree without that field, so the

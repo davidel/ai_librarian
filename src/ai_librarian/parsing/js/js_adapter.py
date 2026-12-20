@@ -29,7 +29,7 @@ self-references and workspace siblings resolve through the detected
 roots (own ``package.json`` ``name`` and ``workspaces`` members) so
 they land INTERNAL without ever reaching a lane.
 
-Design note (slice 1 decision, see .chatty/scratch/js_slice1_plan.md):
+Design note:
 no Node/tsserver delegation — snapshots have no ``node_modules``, so
 full Node resolution is impossible by construction. The gate ladder +
 websearch lane are the designed answer for out-of-environment

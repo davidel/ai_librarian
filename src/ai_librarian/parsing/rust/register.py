@@ -3,7 +3,7 @@
 Imported by ``parsing.language_registry.ensure_registered``; importing
 it runs both decorators and binds Rust's plugin state process-wide.
 
-Rust gets its own lane and classification (design D1): the crate is
+Rust gets its own lane and classification: the crate is
 Rust's unit of name resolution, and Cargo dependency names — not a
 shared ecosystem registry — decide what is external. The curated
 known-module allowlist therefore covers toolchain-adjacent crates a
