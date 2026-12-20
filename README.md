@@ -101,6 +101,105 @@ JSON, or TOML, detected by extension).
 `AI_LIBRARIAN_CONFIG` points at the same file for the MCP server
 (which takes no flags).
 
+## CLI reference
+
+```
+ai_librarian [--config-file FILE] [--log_level LEVEL] [--log_file FILE]
+             [--log_mod_levels SPEC] COMMAND ...
+```
+
+### Global flags
+
+| Flag | Description |
+|---|---|
+| `--config-file FILE` | Path to the config file (YAML, JSON, or TOML; default: the `AI_LIBRARIAN_CONFIG` environment variable, else built-in defaults) |
+| `--log_level LEVEL` | Minimum log level for stderr and the log file |
+| `--log_file FILE` | Also append the log to this file (same lines as stderr) |
+| `--log_mod_levels SPEC` | Per-module log levels, comma-separated: `mod.name=level,...` |
+
+### Subcommands
+
+#### `index` / `auto-index`
+
+```
+ai_librarian index TARGETS... [--env-root DIR]
+                   [--env-policy {never,manual,auto}]
+                   [--env-build-policy {never,manual,auto}]
+                   [--config CFG_PATH=VALUE ...]
+```
+
+Indexes one or more packages, given as local source paths or git
+URLs. The `--env-*` flags are per-run overrides of the matching
+`environment.*` config keys.
+
+#### `search`
+
+```
+ai_librarian search QUERY --lang {cpp,go,java,js,python,rust,sv,ts}
+                  [--limit N] [--no-rewrite] [--no-rerank]
+                  [--output PATH] [--config CFG_PATH=VALUE ...]
+```
+
+Hybrid recall + LLM search over the indexed libraries. `--lang` is
+mandatory. `--output` writes results to a file instead of stdout;
+the format is detected from the extension: `.json`, `.yaml`/`.yml`,
+or `.txt` (the human-readable listing).
+
+#### `fetch-source`
+
+```
+ai_librarian fetch-source SYMBOL_ID [--with-deps]
+                      [--output PATH] [--config CFG_PATH=VALUE ...]
+```
+
+Fetches the source for a symbol id (from search results): text, URL,
+or neither. `--with-deps` attaches depth-1 cross-package internal
+deps.
+
+#### `mcp`
+
+```
+ai_librarian mcp [--config CFG_PATH=VALUE ...]
+```
+
+Serves the MCP stdio server. The server takes no other flags; it is
+configured via the config file (pointed at by `AI_LIBRARIAN_CONFIG`,
+since MCP clients do not let you pass arguments) or `--config`.
+
+### Overriding config values with `--config`
+
+Every subcommand accepts `--config CFG_PATH=VALUE [CFG_PATH=VALUE ...]`.
+
+`CFG_PATH` is a dot-separated path into the config tree:
+`a.b.c=17` sets `cfg['a']['b']['c']`. If a key name contains a
+literal dot, use a `/`-separated path instead (`llm/indexer_llm.model=...`).
+
+`VALUE` is parsed with `ast.literal_eval`: numbers, booleans, `None`,
+quoted strings, and containers become real values (`17`, `1.5`,
+`true`, `"some-model"`, `[1,2]`, `{"a":1}`); anything that does not
+parse falls back to the raw text, so plain words work unquoted
+(`--config websearch.policy=fallback`).
+
+The flag is repeatable and later specs win at shared keys.
+Overriding a path that collides with an existing scalar (e.g.
+`x=1 --config x.y=2`) is a config error.
+
+In the resolution order (see [Configuration](#configuration)),
+`--config` is the top-priority source: it beats `AI_LIBRARIAN_*` env
+vars, the config file, and built-in defaults. `--config-file`, by
+contrast, only picks *which* file is parsed.
+
+Because `--config` takes multiple values, it must come **after** the
+positional arguments:
+
+```bash
+# correct
+ai_librarian index ~/code/mylib --config environment.install_policy=never
+
+# wrong: argparse would treat ~/code/mylib as another override value
+ai_librarian index --config environment.install_policy=never ~/code/mylib
+```
+
 ## Configuration
 
 ### How settings are resolved
