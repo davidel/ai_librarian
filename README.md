@@ -137,9 +137,11 @@ ai-librarian fetch-source 'local:mylib|netlog.parse_record' --with-deps
 
 A `symbol_id` is `{package_id}|{qualified_name}`. The `|`
 separator is the same for every language; inside the name,
-Python uses `.` (`netlog.parse_record`) and C++ uses `::`
-(`acme::engine::run`). C++ overloads that share a name get `#2`,
-`#3`, … suffixes. Fetch prints the source stored in the index
+Python uses `.` (`netlog.parse_record`), C++ uses `::`
+(`acme::engine::run`), and JavaScript uses a `/` module path
+with `.` member separators (`lib/greet.formatGreeting`).
+C++ overloads that share a name get `#2`, `#3`, … suffixes.
+Fetch prints the source stored in the index
 (or reports it unavailable when no stored text covers the span),
 plus the package block and interpretation described below.
 
@@ -178,16 +180,20 @@ The agent gets exactly two tools, mirroring the CLI:
 ## Languages
 
 Every package and symbol carries a canonical language key, and
-searches name one (`--lang cpp`, `--lang python`, `--lang sv`, …) —
+searches name one (`--lang cpp`, `--lang python`, `--lang js`, …) —
 the full set is `cpp`, `go`, `java`, `js`, `python`, `rust`, `sv`.
-Today, adapters exist for **Python, C++, and SystemVerilog**; the
-other four keys are reserved for future adapters, so there is
-nothing to index in those languages yet. C++ parsing uses libclang
-semantics (the `index` extra) with tree-sitter for structure;
-Python uses tree-sitter with a stdlib `ast` fallback; SystemVerilog
-uses a structural tree-sitter adapter (`.sv`, `.svh`, `.v`, `.vh`)
-covering modules, interfaces, packages, classes, tasks/functions,
-prototypes, DPI imports, and module instantiations.
+Today, adapters exist for **Python, C++, JavaScript, and
+SystemVerilog**; the other three keys are reserved for future
+adapters, so there is nothing to index in those languages yet.
+C++ parsing uses libclang semantics (the `index` extra) with
+tree-sitter for structure; Python uses tree-sitter with a stdlib
+`ast` fallback; SystemVerilog uses a structural tree-sitter adapter
+(`.sv`, `.svh`, `.v`, `.vh`) covering modules, interfaces, packages,
+classes, tasks/functions, prototypes, DPI imports, and module
+instantiations; JavaScript uses an in-process tree-sitter adapter
+(`.js`, `.mjs`, `.cjs`, `.jsx`) covering ESM and CommonJS imports
+(including `@scope/pkg` roots and Node builtins), functions, classes,
+arrow functions, and top-level bindings.
 
 ## What search and fetch return
 
