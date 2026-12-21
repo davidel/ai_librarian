@@ -12,8 +12,7 @@ pgserver = pytest.importorskip(
     "pgserver", reason="pgserver wheel unavailable on this Python version")
 
 from ai_librarian.storage.base import (  # noqa: E402, I001
-    IndexStore, StorageRegistration, UnsupportedCapabilityError,
-    open_index_store,
+    IndexStore, StorageRegistration, UnsupportedCapabilityError, open_index_store,
 )
 from ai_librarian.storage.postgres_store import PostgresIndexStore  # noqa: E402
 
@@ -44,10 +43,10 @@ class TestPostgresDispatch:
     from ai_librarian.storage import base
     monkeypatch.setattr("ai_librarian.storage.postgres_store.PostgresIndexStore",
                         _FakePostgresStore)
-    monkeypatch.setattr(base._REGISTRY, "_by_scheme",
-                        dict(base._REGISTRY._by_scheme,
-                             **{"postgres": StorageRegistration(
-                                 "postgres", _FakePostgresStore)}))
+    monkeypatch.setattr(
+        base._REGISTRY, "_by_scheme",
+        dict(base._REGISTRY._by_scheme,
+             **{"postgres": StorageRegistration("postgres", _FakePostgresStore)}))
     self.created = created
     return created
 

@@ -35,8 +35,6 @@ class ResolveFileRelativeTest(unittest.TestCase):
   def test_python_has_no_file_relative_grammar(self):
     self.assertIsNone(PythonAdapter.resolve_file_relative("mod_b", "pkg/mod_a.py"))
 
-  # --- JS: relative specifiers are the file-relative grammar ---
-
   def test_js_sibling_resolves_against_including_file(self):
     self.assertEqual(JsAdapter.resolve_file_relative("./peer.js", "src/lib/mod.js"),
                      "src/lib/peer")

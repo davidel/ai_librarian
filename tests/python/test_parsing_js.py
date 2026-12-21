@@ -22,11 +22,6 @@ def _symbols(source):
   return [s for s in _extract(source).symbols if s.kind != "global"]
 
 
-# ---------------------------------------------------------------------------
-# Registration / routing
-# ---------------------------------------------------------------------------
-
-
 def test_get_adapter_routes_js_files():
   from ai_librarian.parsing.language_registry import get_adapter
 
@@ -38,11 +33,6 @@ def test_get_adapter_routes_js_files():
   assert get_adapter("a/b/Widget.jsx") is JsAdapter
   assert get_adapter("a/b/mod.py") is not JsAdapter
   assert get_adapter("a/b/readme.txt") is None
-
-
-# ---------------------------------------------------------------------------
-# Import grammar: roots, scopes, builtins, relative
-# ---------------------------------------------------------------------------
 
 
 def test_import_roots_bare_and_scoped():
@@ -86,11 +76,6 @@ def test_is_builtin_import_node_scheme_and_bare():
   assert not JsAdapter.is_builtin_import("lodash", ("lodash",))
 
 
-# ---------------------------------------------------------------------------
-# Relative-specifier candidate resolution (the local ladder)
-# ---------------------------------------------------------------------------
-
-
 def test_include_candidates_extension_ladder():
   candidates = JsAdapter.include_candidates("./utils", "src/index.js")
   assert candidates[0] == "src/utils"
@@ -129,11 +114,6 @@ def test_resolve_file_relative_sibling():
   assert JsAdapter.resolve_file_relative("lodash", "src/x.js") is None
 
 
-# ---------------------------------------------------------------------------
-# Builtin / known-module tables
-# ---------------------------------------------------------------------------
-
-
 def test_builtin_roots_curated_core_modules():
   for name in ("fs", "path", "http", "util", "child_process", "zlib"):
     assert name in JsAdapter.BUILTIN_ROOTS
@@ -151,11 +131,6 @@ def test_known_modules_classify():
   assert profile.classify_module("js:lodash").name == "KNOWN"
   assert profile.classify_module("totally-unlisted-pkg").name == "UNLISTED"
   assert profile.classify_module("fs").name == "UNLISTED"
-
-
-# ---------------------------------------------------------------------------
-# Extraction: functions, classes, arrow fns, globals
-# ---------------------------------------------------------------------------
 
 
 def test_extract_function_and_class_with_methods():
@@ -248,11 +223,6 @@ export const App = () => <div className="x"><Child a={1} /></div>;
   assert app.kind == "function"
 
 
-# ---------------------------------------------------------------------------
-# Calls
-# ---------------------------------------------------------------------------
-
-
 def test_call_classification_self_attribute_plain():
   result = _extract("""
 function run(opts) {
@@ -296,11 +266,6 @@ function outer() {
   assert not any(c.callee_name == "nestedCall" for c in outer.calls)
 
 
-# ---------------------------------------------------------------------------
-# Normalized hash (change detection)
-# ---------------------------------------------------------------------------
-
-
 def test_ast_hash_invariant_under_formatting():
   compact = "function f(a,b){return a+b;}"
   spaced = """
@@ -317,11 +282,6 @@ def test_ast_hash_changes_on_token_edit():
   left = _extract("function f(a) { return a; }").symbols[0]
   right = _extract("function f(a) { return a + 1; }").symbols[0]
   assert left.ast_hash != right.ast_hash
-
-
-# ---------------------------------------------------------------------------
-# Leading comments
-# ---------------------------------------------------------------------------
 
 
 def test_leading_comments_attach_when_adjacent():
@@ -345,11 +305,6 @@ export function run() {
 """)
   run = result.symbols[0]
   assert run.leading_comments == ""
-
-
-# ---------------------------------------------------------------------------
-# Module naming hooks
-# ---------------------------------------------------------------------------
 
 
 def test_module_prefix_mints_path_names():
@@ -378,11 +333,6 @@ def test_js_module_name_strips_src_and_collapses_index():
   assert js_module_name("src/util.js") == "util"
   assert js_module_name("lib/index.mjs") == "lib"
   assert js_module_name("server.cjs") == "server"
-
-
-# ---------------------------------------------------------------------------
-# Specifier helpers (module-level, unit)
-# ---------------------------------------------------------------------------
 
 
 def test_root_of_spec_scope_spans_two_segments():
@@ -471,11 +421,6 @@ def test_detect_import_roots_empty_tree(tmp_path):
   assert evidence == "unknown"
 
 
-# ---------------------------------------------------------------------------
-# Interpretation (fetch snippet)
-# ---------------------------------------------------------------------------
-
-
 def test_interpretation_file_relative_import():
   record = {
       "coordinates": {
@@ -490,11 +435,6 @@ def test_interpretation_file_relative_import():
 def test_interpretation_none_outside_roots():
   record = {"coordinates": {"relative_path": ""}, "qualified_name": "x"}
   assert JsAdapter.interpretation(record, {}) is None
-
-
-# ---------------------------------------------------------------------------
-# Session group contract
-# ---------------------------------------------------------------------------
 
 
 def test_session_import_groups_single_group():

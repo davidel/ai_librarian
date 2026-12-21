@@ -324,8 +324,6 @@ class TsAdapter(JsAdapter):
     """
     return js_module_name(file_path, self.MODULE_EXTENSIONS)
 
-  # -- grammar pick ----------------------------------------------------
-
   def _language_for(self, file_path):
     """tsx grammar for ``.tsx``; plain typescript for everything else."""
     if file_path.endswith(".tsx"):
@@ -386,8 +384,6 @@ class TsAdapter(JsAdapter):
             constants=header.constants,
         ),
     )
-
-  # -- declaration extraction ------------------------------------------
 
   def _extract_node(self, node, source, file_path, module_prefix, comments):
     """JS dispatch plus TS-only declaration node types.
@@ -615,8 +611,6 @@ class TsAdapter(JsAdapter):
     )
     return [ambient_symbol]
 
-  # -- declaration-source (d.ts) behavior ------------------------------
-
   def _is_declaration_file(self, file_path):
     return file_path.endswith(".d.ts")
 
@@ -679,8 +673,6 @@ class TsAdapter(JsAdapter):
     if self._is_declaration_file(file_path):
       symbol = replace_has_body(symbol, False)
     return symbol
-
-  # -- import grammar for the gate --------------------------------------
 
   def include_candidates(self, raw_import, including_rel, include_dirs=()):
     """Relative ladder with TS extensions plus the tsconfig alias rung.

@@ -54,10 +54,6 @@ __all__ = [
     "register_profile",
 ]
 
-# --------------------------------------------------------------------------
-# Adapter registry (moved verbatim from parsing.base)
-# --------------------------------------------------------------------------
-
 
 class AdapterRegistry:
   """Process-wide plugin table for language adapters.
@@ -150,11 +146,6 @@ def languages():
 def get_adapter(file_path):
   """Return the adapter class bound to ``file_path``'s extension (or None)."""
   return REGISTRY.for_file(file_path)
-
-
-# --------------------------------------------------------------------------
-# Language profiles
-# --------------------------------------------------------------------------
 
 
 class ModuleClassification(enum.Enum):
@@ -263,11 +254,6 @@ def register_profile(profile_cls):
 def profile_for_language(language_name):
   """Return the profile class for a language tag (base class if none)."""
   return PROFILES.for_language(language_name)
-
-
-# --------------------------------------------------------------------------
-# Bootstrap
-# --------------------------------------------------------------------------
 
 
 def ensure_registered():

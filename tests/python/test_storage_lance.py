@@ -41,9 +41,6 @@ class TestLanceContract(StorageContractSuite):
   pass
 
 
-# -- backend-specific cases ---------------------------------------------
-
-
 class TestLanceDimension:
   """The vector column's fixed_size_list width is the physical pin."""
 

@@ -132,8 +132,6 @@ class RustAdapter(LanguageAdapter):
     self._crate_name = cargo_package_name(package_root)
     self._deps = cargo_dependency_names(package_root)
 
-  # -- lane identity ------------------------------------------------------
-
   def lane_key(self):
     """``rust:<crate name>`` (directory name as fallback, like JS)."""
     name = self._crate_name or os.path.basename(self.package_root)
@@ -147,8 +145,6 @@ class RustAdapter(LanguageAdapter):
     adapter class), so no instance binding.
     """
     return isinstance(key, str) and key.startswith("rust:")
-
-  # -- import grammar for the gate ----------------------------------------
 
   @staticmethod
   def is_builtin_import(raw_import, roots, system_dirs=None):
@@ -322,8 +318,6 @@ class RustAdapter(LanguageAdapter):
       return f"use {body};"
     return f"use {body}::{leaf};"
 
-  # -- parsing ------------------------------------------------------------
-
   def parse(self, files):
     """Batch parse: one independent structural walk per file.
 
@@ -399,8 +393,6 @@ class RustAdapter(LanguageAdapter):
         module_imports=ModuleImports.build(imports={"rust": uses}),
         module_header=header,
     )
-
-  # -- extraction ---------------------------------------------------------
 
   def _extract_item(self,
                     node,
@@ -615,8 +607,6 @@ class RustAdapter(LanguageAdapter):
             for root, alias in use_tree.flatten_use_tree(argument, source)
             if root]
 
-  # -- header -------------------------------------------------------------
-
   def _collect_header(self, root, source):
     """ModuleHeader with use lines (crate docs surface via symbols)."""
     import_lines = [
@@ -671,8 +661,6 @@ class RustAdapter(LanguageAdapter):
                 calls.append(CallEdge(callee_name=name, call_kind="plain"))
         stack.append(child)
     return calls
-
-  # -- helpers ------------------------------------------------------------
 
   @staticmethod
   def _qualified(module_path, name, parent_path):

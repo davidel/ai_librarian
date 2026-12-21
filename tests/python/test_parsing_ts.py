@@ -31,7 +31,6 @@ def _globals(source, rel="src/index.ts"):
   return [s.qualified_name for s in _extract(source, rel).symbols if s.kind == "global"]
 
 
-# ---------------------------------------------------------------------------
 # Declarations
 
 
@@ -122,7 +121,6 @@ declare global {
   assert module.qualified_name == "index.global"
 
 
-# ---------------------------------------------------------------------------
 # Functions and arrow bindings (JS parity)
 
 
@@ -150,7 +148,6 @@ export function main(): void { helper(); }
   assert any(edge.callee_name == "helper" for edge in main.calls)
 
 
-# ---------------------------------------------------------------------------
 # Imports
 
 
@@ -183,7 +180,6 @@ def test_import_bindings_record_aliases():
   assert "h=./lib/util" in bindings
 
 
-# ---------------------------------------------------------------------------
 # .d.ts declaration files
 
 
@@ -219,7 +215,6 @@ def test_dts_interface_still_interface():
   assert iface.kind == "interface"
 
 
-# ---------------------------------------------------------------------------
 # .tsx grammar
 
 
@@ -239,7 +234,6 @@ def test_tsx_import_roots():
   assert extracted.module_imports.imports["javascript"] == ("react",)
 
 
-# ---------------------------------------------------------------------------
 # Gate grammar: relative ladder and tsconfig aliases
 
 
@@ -282,7 +276,6 @@ def test_import_roots_scoped_root_spans_two_segments():
   assert roots == ("@babel/core",)
 
 
-# ---------------------------------------------------------------------------
 # Registry wiring
 
 

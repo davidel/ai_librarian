@@ -306,8 +306,6 @@ class LanceIndexStore(IndexStore):
       self._ensure_tables(self._dim)
       self._converge_fts()
 
-  # -- table plumbing ---------------------------------------------------
-
   def _table_names(self):
     # `list_tables()` replaces the deprecated `table_names()`.
     return set(self._db.list_tables())
@@ -321,8 +319,6 @@ class LanceIndexStore(IndexStore):
 
   def _key_column(self, kind):
     return "symbol_id" if kind == "symbol" else "key"
-
-  # -- pinned config ----------------------------------------------------
 
   def _reconcile_pinned_config(self, embedding_dimension):
     """Adopt or validate the pinned config, mirroring SQLiteIndexStore.
@@ -393,8 +389,6 @@ class LanceIndexStore(IndexStore):
                                           config=_fts_index_config(),
                                           exist_ok=True)
 
-  # -- FTS convergence ---------------------------------------------------
-
   def _converge_fts(self):
     """Replay the lexical projection for symbol rows past the watermark.
 
@@ -419,8 +413,6 @@ class LanceIndexStore(IndexStore):
       } for row in chunk])
       watermark += len(chunk)
       self._write_meta(_FTS_WATERMARK_KEY, watermark)
-
-  # -- flush -------------------------------------------------------------
 
   def _flush(self):
     """Commit the staging buffer. One atomic commit per touched table,
@@ -544,8 +536,6 @@ class LanceIndexStore(IndexStore):
     if self._staged.entry_count() >= _FLUSH_THRESHOLD:
       self._flush()
 
-  # -- IndexStore: KV core -----------------------------------------------
-
   def get(self, kind, key):
     with self._lock:
       self._read_barrier()
@@ -616,8 +606,6 @@ class LanceIndexStore(IndexStore):
       self._flush_locked()
       self._maybe_compact()
 
-  # -- capabilities ------------------------------------------------------
-
   def _search_text(self, query, language, limit=10):
     if limit <= 0:
       return []
@@ -665,8 +653,6 @@ class LanceIndexStore(IndexStore):
     if record is None:
       return []
     return list(record.get("dependencies") or ())
-
-  # -- domain methods ----------------------------------------------------
 
   def upsert_symbol(self, symbol, dependencies=(), embedding=None, filestamps=()):
     record = symbol.to_dict()
@@ -818,8 +804,6 @@ class LanceIndexStore(IndexStore):
       self._stage("package", package_id, None)
       self.delete_package_files(package_id)
       self._flush_locked()
-
-  # -- helpers -----------------------------------------------------------
 
   def _live_symbol_ids(self):
     return {row["symbol_id"] for row in self._tables[_SYM_TABLE].to_arrow().to_pylist()}

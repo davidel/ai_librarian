@@ -58,9 +58,6 @@ def _names(adapter, rel="src/lib.rs"):
   }
 
 
-# -- extraction -------------------------------------------------------------
-
-
 def test_extracts_item_kinds(tmp_path):
   adapter = _lib_only(
       tmp_path, """\
@@ -176,9 +173,6 @@ def test_super_navigation_helper():
   assert relative_module_path("", 1, "crate") is None
 
 
-# -- use-tree flattening ------------------------------------------------------
-
-
 def test_simple_use_is_one_root(tmp_path):
   adapter = _lib_only(tmp_path, "use std::collections::HashMap;\n")
   assert _imports(adapter) == ("std::collections::HashMap",)
@@ -231,9 +225,6 @@ def test_crate_and_super_roots_flatten_verbatim(tmp_path):
   ]
 
 
-# -- lane identity ------------------------------------------------------------
-
-
 def test_lane_key_uses_crate_name(tmp_path):
   adapter = _lib_only(tmp_path, "")
   assert adapter.lane_key() == "rust:demo"
@@ -249,9 +240,6 @@ def test_owns_lane_key(tmp_path):
   assert adapter.owns_lane_key("rust:demo")
   assert not adapter.owns_lane_key("js:demo")
   assert not adapter.owns_lane_key("demo")
-
-
-# -- classification hooks -----------------------------------------------------
 
 
 def test_toolchain_crates_are_builtin():
@@ -271,9 +259,6 @@ def test_detect_import_roots_manifest(tmp_path):
 def test_detect_import_roots_derived(tmp_path):
   adapter = _write_package(tmp_path, "", {"src/lib.rs": ""})
   assert adapter.detected_roots == ((tmp_path.name,), "derived")
-
-
-# -- file-relative resolution (mod declarations) -------------------------------
 
 
 def test_resolves_mod_declaration_2018_style(tmp_path):
@@ -311,9 +296,6 @@ def test_multi_segment_bare_path_is_not_file_relative(tmp_path):
   assert adapter.resolve_file_relative("serde::Serialize", "src/lib.rs") is None
 
 
-# -- Cargo.toml manifest reading ------------------------------------------------
-
-
 def test_cargo_package_name(tmp_path):
   assert cargo_package_name(str(tmp_path)) is None
   (tmp_path / "Cargo.toml").write_text('[package]\nname = "demo"\n')
@@ -341,9 +323,6 @@ def test_cargo_renamed_dep_uses_local_name(tmp_path):
 def test_missing_cargo_toml_is_empty(tmp_path):
   assert cargo_package_name(str(tmp_path)) is None
   assert cargo_dependency_names(str(tmp_path)) == frozenset()
-
-
-# -- adapter contract surface ---------------------------------------------------
 
 
 def test_session_import_groups_single_rust_group(tmp_path):
