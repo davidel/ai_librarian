@@ -75,6 +75,10 @@ _PINNED_CONFIG_VERSION = 2
 
 _KV_KINDS = ("symbol", "package", "filestamp")
 
+# Sentinel for "this (kind, key) has no staged entries" — distinct from a
+# staged tombstone (None), which must HIDE the committed row.
+_NOT_STAGED = object()
+
 _SYM_TABLE = "symbols"
 _FTS_TABLE = "fts"
 _KV_TABLE = "kv"
@@ -93,7 +97,14 @@ _DEP_TREE_PREFIX = "pkg:"
 # Staged-entry budget before the buffer commits on its own; reads and
 # transaction exits flush regardless. Coalesces a wave's symbol
 # upserts into one fragment per table instead of one per upsert.
-_FLUSH_THRESHOLD = env_value("LANCE_FLUSH_THRESHOLD", int, 256)
+#
+# Sizing: one Lance commit costs a manifest + transaction delta + a new
+# fragment per touched table, so the threshold is the commit governor.
+# 8192 keeps a big-package indexing run (tens of thousands of symbol
+# upserts) in the low hundreds of commits instead of the tens of
+# thousands the old 256 default produced, at the cost of a larger
+# at-risk window on crash (acceptable: the index is rebuildable).
+_FLUSH_THRESHOLD = env_value("LANCE_FLUSH_THRESHOLD", int, 8192)
 
 # Internal housekeeping: every this-many flushes (and once at close)
 # the backend runs lancedb's optimize() to merge the small fragments
@@ -105,21 +116,34 @@ _COMPACT_EVERY_FLUSHES = env_value("LANCE_COMPACT_EVERY_FLUSHES", int, 16)
 # are expired by optimize(cleanup_older_than=...); a flush writes one
 # manifest per table, so the TTL must be comfortably longer than one
 # compaction interval but short enough that the files don't accumulate
-# forever. The 30-minute default keeps in-flight readers valid without
-# letting the index directory fill with tens of thousands of manifests.
+# forever. 10 minutes with the default compaction cadence (every 16
+# flushes) means an offline indexing run reaps superseded versions
+# while it runs instead of leaving them all behind at exit; readers
+# holding a handle across the window are unaffected (they pin their
+# own snapshot).
 _VERSION_TTL = datetime.timedelta(
-    seconds=env_value("LANCE_VERSION_TTL_SECONDS", int, 30 * 60))
+    seconds=env_value("LANCE_VERSION_TTL_SECONDS", int, 10 * 60))
 
 # Converge in chunks: the watermark advances per chunk, so a crash
 # mid-pass resumes near where it stopped, not from zero.
 _CONVERGE_CHUNK = env_value("LANCE_CONVERGE_CHUNK", int, 512)
+
+# Debug diagnostics: when set, log every commit with its trigger and
+# buffer composition (LANCE_TRACE_COMMITS=1). Zero cost when unset.
+_TRACE_COMMITS = bool(env_value("LANCE_TRACE_COMMITS", int, 0))
+
+
+def _sql_string(value):
+  """SQL string literal for Lance predicate expressions (single-quote
+  escaping)."""
+  return "'" + value.replace("'", "''") + "'"
 
 
 def _in_predicate(column, keys):
   """Build `column IN ('k1', 'k2', ...)` for a batched Lance delete.
  A predicate delete scans every table fragment, so one IN-list per
  flush keeps a flush O(fragments) instead of O(keys x fragments)."""
-  return f"{column} IN ({', '.join(repr(k) for k in keys)})"
+  return f"{column} IN ({', '.join(_sql_string(k) for k in keys)})"
 
 
 def _fts_index_config():
@@ -373,6 +397,8 @@ class LanceIndexStore(IndexStore):
 
   def _write_meta(self, key, value):
     meta = self._tables[_META_TABLE]
+    if _TRACE_COMMITS:
+      _LOG.info("LanceDB commit: meta %s (2 commits: delete+add)", key)
     meta.delete(f"key = {key!r}")
     meta.add([{"key": key, "value": json.dumps(value)}])
 
@@ -437,6 +463,11 @@ class LanceIndexStore(IndexStore):
 
   def _flush_locked(self):
     staged = self._staged
+    if _TRACE_COMMITS:
+      _LOG.info("LanceDB flush: %d entries (kv=%s files=%d meta=%d)",
+                staged.entry_count(), {
+                    k: len(v) for k, v in staged.kv.items() if v
+                }, len(staged.files), len(staged.meta))
     sym = staged.kv.get("symbol", {})
     if sym:
       sym_table = self._tables[_SYM_TABLE]
@@ -445,30 +476,32 @@ class LanceIndexStore(IndexStore):
       # a flush O(keys x fragments). An IN-list predicate keeps the
       # whole flush at O(fragments).
       sym_table.delete(_in_predicate("symbol_id", sym.keys()))
+      # ONE add per flush: rows are collected into a list and committed
+      # in a single call. Calling add() inside the per-key loop makes a
+      # flush O(keys) commits — one manifest + fragment per symbol.
+      sym_rows = []
+      fts_rows = []
       for key, entries in sym.items():
         entry = entries[-1]
-        if entry is not None:
-          record, vector = entry
-          sym_table.add([{
-              "symbol_id": key,
-              "package_id": record.get("package_id") or "",
-              "language": record.get("language") or "",
-              "blob": json.dumps(record),
-              "dependencies": list(record.get("dependencies") or ()),
-              "vector": vector,
-          }])
-      fts_table = self._tables[_FTS_TABLE]
-      # Same batched-delete argument as the symbols table above.
-      fts_table.delete(_in_predicate("symbol_id", sym.keys()))
-      for key, entries in sym.items():
-        entry = entries[-1]
-        if entry is not None:
-          record, _vector = entry
-          fts_table.add([{
-              "symbol_id": key,
-              "language": record.get("language") or "",
-              "text": _fts_text(record),
-          }])
+        if entry is None:
+          continue
+        record, vector = entry
+        sym_rows.append({
+            "symbol_id": key,
+            "package_id": record.get("package_id") or "",
+            "language": record.get("language") or "",
+            "blob": json.dumps(record),
+            "dependencies": list(record.get("dependencies") or ()),
+            "vector": vector,
+        })
+        fts_rows.append({
+            "symbol_id": key,
+            "language": record.get("language") or "",
+            "text": _fts_text(record),
+        })
+      if sym_rows:
+        sym_table.add(sym_rows)
+        self._tables[_FTS_TABLE].add(fts_rows)
       staged.kv["symbol"] = {}
 
     kv = staged.kv
@@ -480,23 +513,26 @@ class LanceIndexStore(IndexStore):
         keys = kv.get(kind) or {}
         if keys:
           kv_table.delete(f"kind = {kind!r} AND " + _in_predicate("key", keys.keys()))
+      kv_rows = []
       for kind in ("package", "filestamp"):
         for key, entries in kv.get(kind, {}).items():
           entry = entries[-1]
           if entry is not None:
-            kv_table.add([{
+            kv_rows.append({
                 "kind": kind,
                 "key": key,
                 "blob": json.dumps(entry),
-            }])
+            })
         kv.pop(kind, None)
+      if kv_rows:
+        kv_table.add(kv_rows)
 
     if staged.files:
       files_table = self._tables[_FILES_TABLE]
       files_table.delete(_in_predicate("ref_key", staged.files.keys()))
-      for _ref_key, row in staged.files.items():
-        if row is not None:
-          files_table.add([row])
+      file_rows = [row for row in staged.files.values() if row is not None]
+      if file_rows:
+        files_table.add(file_rows)
       staged.files = {}
 
     if staged.meta:
@@ -536,13 +572,36 @@ class LanceIndexStore(IndexStore):
     if self._staged.entry_count() >= _FLUSH_THRESHOLD:
       self._flush()
 
+  def _staged_kv_entry(self, kind, key):
+    """Latest staged record for (kind, key): the dict, None (tombstone),
+    or NOT-STAGED when the key has no staged writes. Symbol entries
+    stage `(record, vector)` tuples; other kinds stage the bare dict."""
+    entries = self._staged.kv.get(kind, {}).get(key)
+    if not entries:
+      return _NOT_STAGED
+    entry = entries[-1]
+    if entry is None:
+      return None
+    return entry[0] if kind == "symbol" else entry
+
   def get(self, kind, key):
+    """Point read. Staged writes are overlaid, not flushed: a read never
+    commits, so read-heavy stages no longer force a commit per get().
+    Read-your-writes holds via the overlay; durability is unchanged
+    (the buffer still commits on threshold, transaction exit, close)."""
     with self._lock:
-      self._read_barrier()
+      record = self._staged_kv_entry(kind, key)
+      if record is not _NOT_STAGED:
+        return record
       table = self._table_for(kind)
       col = self._key_column(kind)
-      arrow = table.to_arrow()
-      rows = arrow.filter(pc.equal(arrow.column(col), key)).to_pylist()
+      # Predicate pushdown: filter inside Lance instead of materializing
+      # the whole table with to_arrow() and filtering in Python — a
+      # point read on a large symbols table would otherwise copy every
+      # row (and every embedding vector) per call.
+      arrow = table.search().where(f"{col} = {_sql_string(key)}",
+                                   prefilter=True).limit(1).to_arrow()
+      rows = arrow.to_pylist()
       return json.loads(rows[0]["blob"]) if rows else None
 
   def set(self, kind, key, blob):
@@ -565,10 +624,15 @@ class LanceIndexStore(IndexStore):
     self._staged.kv.setdefault(kind, {}).setdefault(key, []).append(entry)
 
   def scan(self, kind):
+    """Full-kind scan with the staged buffer overlaid, not flushed.
+
+    Committed rows minus staged tombstones, plus staged upserts (latest
+    entry wins), skipping bookkeeping keys the same way the commit path
+    filters them. Reads never commit."""
     with self._lock:
-      self._read_barrier()
-      table = self._table_for(kind)
       col = self._key_column(kind)
+      staged = self._staged.kv.get(kind, {})
+      table = self._table_for(kind)
       arrow = table.to_arrow()
       if kind == "symbol":
         # `~` is not implemented on ChunkedArray; combine the key column
@@ -580,23 +644,41 @@ class LanceIndexStore(IndexStore):
             pc.and_(pc.invert(pc.starts_with(keys, _INDEX_KEY_PREFIX)),
                     pc.invert(pc.starts_with(keys, _DEP_TREE_PREFIX))))
       for row in arrow.to_pylist():
-        yield json.loads(row["blob"])
+        key = row[col]
+        if key not in staged:
+          yield json.loads(row["blob"])
+      for key, entries in staged.items():
+        if kind == "symbol" and (key.startswith(_INDEX_KEY_PREFIX) or
+                                 key.startswith(_DEP_TREE_PREFIX)):
+          continue
+        if entries and entries[-1] is not None:
+          yield entries[-1][0] if kind == "symbol" else entries[-1]
 
   def kind_size(self, kind):
+    """Count without committing: committed rows surviving staged
+    tombstones, plus staged upserts of new keys."""
     with self._lock:
-      self._read_barrier()
-      table = self._table_for(kind)
       col = self._key_column(kind)
+      staged = self._staged.kv.get(kind, {})
+      table = self._table_for(kind)
       arrow = table.to_arrow()
       if kind != "symbol":
         arrow = arrow.filter(pc.equal(arrow.column("kind"), kind))
       rows = arrow.to_pylist()
       if kind == "symbol":
-        return len([
+        rows = [
             row for row in rows if not row[col].startswith(_INDEX_KEY_PREFIX) and
             not row[col].startswith(_DEP_TREE_PREFIX)
-        ])
-      return len(rows)
+        ]
+      count = sum(1 for row in rows if row[col] not in staged)
+      for key, entries in staged.items():
+        if kind == "symbol" and (key.startswith(_INDEX_KEY_PREFIX) or
+                                 key.startswith(_DEP_TREE_PREFIX)):
+          continue
+        if entries and entries[-1] is not None and \
+            not any(row[col] == key for row in rows):
+          count += 1
+      return count
 
   def close(self):
     with self._lock:
@@ -715,13 +797,19 @@ class LanceIndexStore(IndexStore):
   def get_file(self, package_id, relative_path):
     ref_key = f"{package_id}|{relative_path}"
     with self._lock:
-      self._read_barrier()
-      arrow = self._tables[_FILES_TABLE].to_arrow()
-      rows = arrow.filter(pc.equal(arrow.column("ref_key"), ref_key)).to_pylist()
-      if not rows:
-        return None
+      if ref_key in self._staged.files:
+        row = self._staged.files[ref_key]
+        if row is None:
+          return None
+        data_hex = row["data"]
+      else:
+        arrow = self._tables[_FILES_TABLE].to_arrow()
+        rows = arrow.filter(pc.equal(arrow.column("ref_key"), ref_key)).to_pylist()
+        if not rows:
+          return None
+        data_hex = rows[0]["data"]
       try:
-        return gzip.decompress(bytes.fromhex(rows[0]["data"])).decode("utf-8")
+        return gzip.decompress(bytes.fromhex(data_hex)).decode("utf-8")
       except (OSError, UnicodeDecodeError, ValueError) as error:
         _LOG.warning("Stored source blob for %s:%s is unreadable: %s", package_id,
                      relative_path, error)

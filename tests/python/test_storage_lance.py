@@ -68,6 +68,70 @@ class TestLanceDimension:
     store.close()
 
 
+class TestLanceOverlayReads:
+  """Reads overlay the staging buffer instead of flushing it.
+
+  Regression: `_read_barrier` used to commit the buffer on every read,
+  so the read-heavy summarize stage forced a Lance commit per get() —
+  thousands of manifests/transaction files per run and flush thresholds
+  that never fired."""
+
+  @staticmethod
+  def _manifest_count(store, table):
+    import os
+    versions = os.path.join(store._target, f"{table}.lance", "_versions")
+    return len(os.listdir(versions))
+
+  def test_read_never_commits(self, store):
+    store.set("package", "p1", {"v": 1})
+    store.set("package", "p2", {"v": 2})
+    before = self._manifest_count(store, "kv")
+    assert store.get("package", "p1") == {"v": 1}
+    assert store.get("package", "missing") is None
+    assert list(store.scan("package"))
+    assert store.kind_size("package") >= 1
+    assert self._manifest_count(store, "kv") == before
+
+  def test_read_your_writes_via_overlay(self, store):
+    store.set("symbol", "s1", {"summary": "one"})
+    # Staged value visible without any commit having happened.
+    assert store.get("symbol", "s1") == {"summary": "one"}
+    assert {"summary": "one"} in list(store.scan("symbol"))
+    # Tombstone hides the staged row too.
+    store.delete("symbol", "s1")
+    assert store.get("symbol", "s1") is None
+    assert all(r.get("summary") != "one" for r in store.scan("symbol"))
+
+  def test_tombstone_hides_committed_row(self, store):
+    store.set("package", "p1", {"v": 1})
+    store.close()
+    store = LanceIndexStore(uri=store.uri,
+                            embedding_dimension=StorageContractSuite.DIMENSION)
+    assert store.get("package", "p1") == {"v": 1}
+    store.delete("package", "p1")
+    assert store.get("package", "p1") is None
+    assert list(store.scan("package")) == []
+    assert store.kind_size("package") == 0
+    store.close()
+
+  def test_staged_overrides_committed(self, store):
+    store.set("package", "p1", {"v": 1})
+    store.close()
+    store = LanceIndexStore(uri=store.uri,
+                            embedding_dimension=StorageContractSuite.DIMENSION)
+    assert store.get("package", "p1") == {"v": 1}
+    store.set("package", "p1", {"v": 2})
+    assert store.get("package", "p1") == {"v": 2}
+    assert [r["v"] for r in store.scan("package")] == [2]
+    store.close()
+
+  def test_staged_file_visible_without_commit(self, store):
+    store.put_file("pkg", "a.py", "print(1)")
+    assert store.get_file("pkg", "a.py") == "print(1)"
+    store.delete_package_files("pkg")
+    assert store.get_file("pkg", "a.py") is None
+
+
 class TestLanceTransactions:
   """Buffer-backed transaction() is real, not the no-op fallback."""
 
