@@ -48,6 +48,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import threading
 
 import pyarrow as pa
@@ -178,6 +179,11 @@ def _parse_lance_uri(uri):
   scheme, rest = parse_index_store_uri(uri)
   if scheme != "lance":
     raise ValueError(f"Not a lance URI: {uri!r}")
+  if re.match(r"^[a-z][a-z0-9+.-]*://", rest):
+    # Nested real scheme (e.g. `lance:s3://bucket/path`) — pass through
+    # verbatim; lancedb's object-store layer owns scheme + endpoint
+    # resolution (AWS_ENDPOINT_URL_S3 etc.).
+    return "remote", rest
   if not rest.startswith("//"):
     return "embedded", rest
   authority, _, _path = rest[2:].partition("/")
