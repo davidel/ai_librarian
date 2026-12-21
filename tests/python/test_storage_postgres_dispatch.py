@@ -12,7 +12,8 @@ pgserver = pytest.importorskip(
     "pgserver", reason="pgserver wheel unavailable on this Python version")
 
 from ai_librarian.storage.base import (  # noqa: E402, I001
-    IndexStore, UnsupportedCapabilityError, open_index_store,
+    IndexStore, StorageRegistration, UnsupportedCapabilityError,
+    open_index_store,
 )
 from ai_librarian.storage.postgres_store import PostgresIndexStore  # noqa: E402
 
@@ -22,7 +23,11 @@ class TestPostgresDispatch:
 
   @pytest.fixture(autouse=True)
   def fake_store(self, monkeypatch):
-    """Stub PostgresIndexStore so no server is needed to test dispatch."""
+    """Stub PostgresIndexStore so no server is needed to test dispatch.
+
+    The registry holds the class reference captured at discovery time,
+    so the stub is installed on the registry entry itself — patching
+    the module attribute would not affect dispatch."""
     created = []
 
     class _FakePostgresStore(IndexStore):
@@ -36,8 +41,13 @@ class TestPostgresDispatch:
       def close(self):
         self.closed = True
 
+    from ai_librarian.storage import base
     monkeypatch.setattr("ai_librarian.storage.postgres_store.PostgresIndexStore",
                         _FakePostgresStore)
+    monkeypatch.setattr(base._REGISTRY, "_by_scheme",
+                        dict(base._REGISTRY._by_scheme,
+                             **{"postgres": StorageRegistration(
+                                 "postgres", _FakePostgresStore)}))
     self.created = created
     return created
 
@@ -99,5 +109,10 @@ class TestEmbeddedDispatch:
       return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", _no_pgserver)
-    with pytest.raises(UnsupportedCapabilityError, match="pgserver"):
+    # The backend imports cleanly without the wheel (registration is
+    # the import's only side effect); the wheel load is deferred into
+    # the factory, so the failure is the natural ImportError, raised
+    # when the constructor runs — loud, but not a synthetic
+    # UnsupportedCapabilityError.
+    with pytest.raises(ImportError, match="No module named 'pgserver'"):
       open_index_store("postgres-embed:/tmp/whatever")

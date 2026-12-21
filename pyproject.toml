@@ -47,7 +47,7 @@ postgres-embed = ["ai-librarian[postgres]", "pgserver>=0.1.4; python_version < '
 # Optional because the wheel is heavy (lance + pyarrow); correctness
 # across S3/GCS writers relies on Lance's conditional-PUT commit
 # handler, which is the library default in every version we pin to.
-lance = ["lancedb>=0.20"]
+lance = ["lancedb>=0.21.1"]
 # Indexing-setup extras: everything pip can provide for an indexing
 # job. System-natured tools (gcc, clang, make, cmake, meson, ninja,
 # bazel) follow the OS-package path instead — provisioned by CI

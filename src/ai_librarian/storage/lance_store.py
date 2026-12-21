@@ -41,6 +41,7 @@ on library defaults and never installing a custom commit lock).
 """
 
 import contextlib
+import datetime
 import fcntl
 import gzip
 import hashlib
@@ -51,6 +52,8 @@ import threading
 
 import pyarrow as pa
 import pyarrow.compute as pc
+
+from ai_librarian.config.env import env_value
 
 from ai_librarian.storage.base import (
     CAP_ATOMIC_MULTI_KEY,
@@ -90,17 +93,26 @@ _DEP_TREE_PREFIX = "pkg:"
 # Staged-entry budget before the buffer commits on its own; reads and
 # transaction exits flush regardless. Coalesces a wave's symbol
 # upserts into one fragment per table instead of one per upsert.
-_FLUSH_THRESHOLD = 256
+_FLUSH_THRESHOLD = env_value("LANCE_FLUSH_THRESHOLD", int, 256)
 
 # Internal housekeeping: every this-many flushes (and once at close)
 # the backend runs lancedb's optimize() to merge the small fragments
 # that upsert-heavy staging leaves behind. Purely a DB-internal
 # maintenance call — deliberately NOT part of the IndexStore interface.
-_COMPACT_EVERY_FLUSHES = 16
+_COMPACT_EVERY_FLUSHES = env_value("LANCE_COMPACT_EVERY_FLUSHES", int, 16)
+
+# Versions (per-commit manifests + transaction deltas) older than this
+# are expired by optimize(cleanup_older_than=...); a flush writes one
+# manifest per table, so the TTL must be comfortably longer than one
+# compaction interval but short enough that the files don't accumulate
+# forever. The 30-minute default keeps in-flight readers valid without
+# letting the index directory fill with tens of thousands of manifests.
+_VERSION_TTL = datetime.timedelta(
+    seconds=env_value("LANCE_VERSION_TTL_SECONDS", int, 30 * 60))
 
 # Converge in chunks: the watermark advances per chunk, so a crash
 # mid-pass resumes near where it stopped, not from zero.
-_CONVERGE_CHUNK = 512
+_CONVERGE_CHUNK = env_value("LANCE_CONVERGE_CHUNK", int, 512)
 
 
 def _in_predicate(column, keys):
@@ -503,19 +515,30 @@ class LanceIndexStore(IndexStore):
     self._maybe_compact()
 
   def _maybe_compact(self):
-    """Merge small fragments with lancedb's optimize(). DB-internal
-    maintenance: without it the per-flush fragment growth left by
-    upsert staging degrades every later predicate delete. Runs on the
-    thread-local flush counter so long pipelines pay it periodically
-    rather than accumulating thousands of fragments. Deliberately not
-    on the IndexStore interface (agreed: compaction never crosses the
-    storage contract)."""
+    """DB-internal maintenance, deliberately not on the IndexStore
+    interface (compaction never crosses the storage contract).
+
+    optimize() merges the small fragments upsert staging leaves behind
+    (without it every later predicate delete scans an ever growing
+    fragment list) and prunes the per-commit manifests and transaction
+    deltas LanceDB keeps for time travel older than `_VERSION_TTL` —
+    each flush writes one manifest per table, so without pruning the
+    index directory fills with tens of thousands of tiny *.manifest
+    files that nothing else removes.
+
+    Runs on the flush counter so long pipelines pay it periodically
+    rather than accumulating thousands of fragments/manifests.
+    """
     self._flushes += 1
     if self._flushes < _COMPACT_EVERY_FLUSHES:
       return
     self._flushes = 0
     for table in self._tables.values():
-      table.optimize()
+      # optimize() = compact fragments + prune versions older than the
+      # retention window + update indexes, one call. The floor pin
+      # (`lancedb>=0.21.1` in pyproject) guarantees the
+      # cleanup_older_than kwarg exists — no fallback needed.
+      table.optimize(cleanup_older_than=_VERSION_TTL)
 
   def _maybe_autoflush(self):
     if self._staged.entry_count() >= _FLUSH_THRESHOLD:
@@ -591,9 +614,7 @@ class LanceIndexStore(IndexStore):
         return
       self._closed = True
       self._flush_locked()
-      self._flushes = 0
-      for table in self._tables.values():
-        table.optimize()
+      self._maybe_compact()
 
   # -- capabilities ------------------------------------------------------
 
