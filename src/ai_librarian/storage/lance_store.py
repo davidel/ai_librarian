@@ -92,9 +92,22 @@ _DEP_TREE_PREFIX = "pkg:"
 # upserts into one fragment per table instead of one per upsert.
 _FLUSH_THRESHOLD = 256
 
+# Internal housekeeping: every this-many flushes (and once at close)
+# the backend runs lancedb's optimize() to merge the small fragments
+# that upsert-heavy staging leaves behind. Purely a DB-internal
+# maintenance call — deliberately NOT part of the IndexStore interface.
+_COMPACT_EVERY_FLUSHES = 16
+
 # Converge in chunks: the watermark advances per chunk, so a crash
 # mid-pass resumes near where it stopped, not from zero.
 _CONVERGE_CHUNK = 512
+
+
+def _in_predicate(column, keys):
+  """Build `column IN ('k1', 'k2', ...)` for a batched Lance delete.
+ A predicate delete scans every table fragment, so one IN-list per
+ flush keeps a flush O(fragments) instead of O(keys x fragments)."""
+  return f"{column} IN ({', '.join(repr(k) for k in keys)})"
 
 
 def _fts_index_config():
@@ -261,6 +274,7 @@ class LanceIndexStore(IndexStore):
     self.embedding_model = embedding_model
     self._lock = threading.RLock()
     self._txn_depth = 0
+    self._flushes = 0
     self._txn_mark = None
     self._staged = _Staged()
     self._closed = False
@@ -423,9 +437,13 @@ class LanceIndexStore(IndexStore):
     sym = staged.kv.get("symbol", {})
     if sym:
       sym_table = self._tables[_SYM_TABLE]
+      # One batched predicate delete per flush: a Lance delete scans
+      # every fragment of the table, so issuing one delete per key makes
+      # a flush O(keys x fragments). An IN-list predicate keeps the
+      # whole flush at O(fragments).
+      sym_table.delete(_in_predicate("symbol_id", sym.keys()))
       for key, entries in sym.items():
         entry = entries[-1]
-        sym_table.delete(f"symbol_id = {key!r}")
         if entry is not None:
           record, vector = entry
           sym_table.add([{
@@ -437,9 +455,10 @@ class LanceIndexStore(IndexStore):
               "vector": vector,
           }])
       fts_table = self._tables[_FTS_TABLE]
+      # Same batched-delete argument as the symbols table above.
+      fts_table.delete(_in_predicate("symbol_id", sym.keys()))
       for key, entries in sym.items():
         entry = entries[-1]
-        fts_table.delete(f"symbol_id = {key!r}")
         if entry is not None:
           record, _vector = entry
           fts_table.add([{
@@ -452,10 +471,15 @@ class LanceIndexStore(IndexStore):
     kv = staged.kv
     if any(kv.get(kind) for kind in ("package", "filestamp")):
       kv_table = self._tables[_KV_TABLE]
+      # The kv key is unique per kind, so the IN-list delete is scoped
+      # per kind; predicate strings are escaped by repr().
+      for kind in ("package", "filestamp"):
+        keys = kv.get(kind) or {}
+        if keys:
+          kv_table.delete(f"kind = {kind!r} AND " + _in_predicate("key", keys.keys()))
       for kind in ("package", "filestamp"):
         for key, entries in kv.get(kind, {}).items():
           entry = entries[-1]
-          kv_table.delete(f"kind = {kind!r} AND key = {key!r}")
           if entry is not None:
             kv_table.add([{
                 "kind": kind,
@@ -466,8 +490,8 @@ class LanceIndexStore(IndexStore):
 
     if staged.files:
       files_table = self._tables[_FILES_TABLE]
-      for ref_key, row in staged.files.items():
-        files_table.delete(f"ref_key = {ref_key!r}")
+      files_table.delete(_in_predicate("ref_key", staged.files.keys()))
+      for _ref_key, row in staged.files.items():
         if row is not None:
           files_table.add([row])
       staged.files = {}
@@ -476,6 +500,23 @@ class LanceIndexStore(IndexStore):
       for key, value in staged.meta.items():
         self._write_meta(key, value)
       staged.meta = {}
+
+    self._maybe_compact()
+
+  def _maybe_compact(self):
+    """Merge small fragments with lancedb's optimize(). DB-internal
+    maintenance: without it the per-flush fragment growth left by
+    upsert staging degrades every later predicate delete. Runs on the
+    thread-local flush counter so long pipelines pay it periodically
+    rather than accumulating thousands of fragments. Deliberately not
+    on the IndexStore interface (agreed: compaction never crosses the
+    storage contract)."""
+    self._flushes += 1
+    if self._flushes < _COMPACT_EVERY_FLUSHES:
+      return
+    self._flushes = 0
+    for table in self._tables.values():
+      table.optimize()
 
   def _maybe_autoflush(self):
     if self._staged.entry_count() >= _FLUSH_THRESHOLD:
@@ -518,8 +559,14 @@ class LanceIndexStore(IndexStore):
       col = self._key_column(kind)
       arrow = table.to_arrow()
       if kind == "symbol":
-        arrow = arrow.filter(~pc.starts_with(arrow.column(col), _INDEX_KEY_PREFIX) &
-                             ~pc.starts_with(arrow.column(col), _DEP_TREE_PREFIX))
+        # `~` is not implemented on ChunkedArray; combine the key column
+        # into a plain Array before building the boolean mask.
+        keys = arrow.column(col).combine_chunks()
+        # Build the mask with pc.* kernels only: the Python `~`/`&`
+        # operators mis-handle ChunkedArray/BooleanArray mixtures.
+        arrow = arrow.filter(
+            pc.and_(pc.invert(pc.starts_with(keys, _INDEX_KEY_PREFIX)),
+                    pc.invert(pc.starts_with(keys, _DEP_TREE_PREFIX))))
       for row in arrow.to_pylist():
         yield json.loads(row["blob"])
 
@@ -545,6 +592,9 @@ class LanceIndexStore(IndexStore):
         return
       self._closed = True
       self._flush_locked()
+      self._flushes = 0
+      for table in self._tables.values():
+        table.optimize()
 
   # -- capabilities ------------------------------------------------------
 
