@@ -43,6 +43,11 @@ postgres = ["psycopg[binary]>=3.2"]
 # publishes no wheels for CPython 3.13+, hence the <3.13 marker; on
 # newer interpreters use the `postgres` scheme with an external server.
 postgres-embed = ["ai-librarian[postgres]", "pgserver>=0.1.4; python_version < '3.13'"]
+# LanceDB index store (`lance:` embedded / `lance://` remote schemes).
+# Optional because the wheel is heavy (lance + pyarrow); correctness
+# across S3/GCS writers relies on Lance's conditional-PUT commit
+# handler, which is the library default in every version we pin to.
+lance = ["lancedb>=0.20"]
 # Indexing-setup extras: everything pip can provide for an indexing
 # job. System-natured tools (gcc, clang, make, cmake, meson, ninja,
 # bazel) follow the OS-package path instead — provisioned by CI
@@ -80,7 +85,7 @@ superproxy = ["superproxy>=0.3"]
 dev = ["pytest>=8.0", "ruff>=0.4", "yapf>=0.40", "ai-librarian[mcp,index]"]
 # Umbrella extra for CI: installs the project with every optional
 # feature enabled. New extras must be added here to reach CI.
-all = ["ai-librarian[mcp,dev,postgres,postgres-embed]"]
+all = ["ai-librarian[mcp,dev,postgres,postgres-embed,lance]"]
 
 [project.scripts]
 ai-librarian = "ai_librarian.cli:main"

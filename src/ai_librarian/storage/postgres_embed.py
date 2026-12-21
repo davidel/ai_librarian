@@ -16,7 +16,10 @@ import pathlib
 
 __all__ = ["open_embedded"]
 
+from ai_librarian.storage.base import register_index_store  # noqa: E402
 
+
+@register_index_store("postgres-embed")
 def open_embedded(uri, **kwargs):
   """Open a `PostgresIndexStore` on an embedded pgserver instance.
 

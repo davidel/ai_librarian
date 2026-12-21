@@ -57,6 +57,7 @@ from ai_librarian.storage.base import (
     CAP_VECTOR_SEARCH,
     EmbeddingDimensionError,
     IndexStore,
+    register_index_store,
 )
 
 __all__ = ["PostgresIndexStore"]
@@ -208,6 +209,7 @@ class _ConnectionTransaction:
     return False
 
 
+@register_index_store("postgres")
 class PostgresIndexStore(IndexStore):
   """PostgreSQL backend; opened via `open_index_store('postgres:...')`.
 

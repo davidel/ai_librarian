@@ -75,6 +75,7 @@ from ai_librarian.storage.base import (
     IndexStore,
     UnsupportedCapabilityError,
     parse_index_store_uri,
+    register_index_store,
 )
 
 __all__ = ["SQLiteIndexStore"]
@@ -182,6 +183,7 @@ def _expand_user_path(path):
   return os.path.expanduser(path)
 
 
+@register_index_store("sqlite")
 class SQLiteIndexStore(IndexStore):
   """SQLite embedded backend; opened via `open_index_store('sqlite:...')`."""
 
