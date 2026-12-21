@@ -49,26 +49,18 @@ import logging
 import re
 import threading
 
-from psycopg.types.json import Json
-
 from ai_librarian.storage.base import (
     CAP_ATOMIC_MULTI_KEY,
     CAP_TEXT_SEARCH,
     CAP_VECTOR_SEARCH,
     EmbeddingDimensionError,
     IndexStore,
-    register_index_store,
+    StorageRegistration,
 )
 
 __all__ = ["PostgresIndexStore"]
 
 _LOG = logging.getLogger(__name__)
-
-try:
-  import psycopg
-except ImportError as _import_error:  # pragma: no cover - env-dependent
-  raise ImportError("psycopg is required for the postgres backend; install it with "
-                    "pip install 'ai-librarian[postgres]'") from _import_error
 
 _DEFAULT_DIM = 768
 _PINNED_CONFIG_KEY = "pinned_config"
@@ -167,8 +159,24 @@ def _fts_document(symbol):
                                     params) if part)
 
 
+def _psycopg():
+  """Import psycopg on first use. Discovery imports this module for
+  every `*_store.py` in the folder, so optional wheels load lazily:
+  a missing wheel surfaces as a natural ImportError at constructor
+  time, not as a registry-wide failure."""
+  import psycopg
+  return psycopg
+
+
+def _Json(*args, **kwargs):
+  """Lazy `psycopg.types.json.Json` wrapper, mirroring `_psycopg()`."""
+  from psycopg.types.json import Json
+  return Json(*args, **kwargs)
+
+
 def _pin_tsvector(config, document):
   """Format one tsvector literal with the language's text-search config."""
+  psycopg = _psycopg()
   return psycopg.sql.SQL("to_tsvector({cfg}, {doc})").format(
       cfg=psycopg.sql.Literal(_PG_TEXT_CONFIGS.get(config, "simple")),
       doc=psycopg.sql.Literal(document))
@@ -209,7 +217,6 @@ class _ConnectionTransaction:
     return False
 
 
-@register_index_store("postgres")
 class PostgresIndexStore(IndexStore):
   """PostgreSQL backend; opened via `open_index_store('postgres:...')`.
 
@@ -251,7 +258,7 @@ class PostgresIndexStore(IndexStore):
       raise
 
   def _connect(self):
-    self._conn = psycopg.connect(self._uri, autocommit=True)
+    self._conn = _psycopg().connect(self._uri, autocommit=True)
 
   def _ensure_schema(self):
     with self._conn_lock:
@@ -345,7 +352,7 @@ class PostgresIndexStore(IndexStore):
       self._conn.execute(
           f"INSERT INTO {table} (key, blob) VALUES (%s, %s)"
           " ON CONFLICT (key) DO UPDATE SET blob = EXCLUDED.blob",
-          (key, Json(blob)),
+          (key, _Json(blob)),
       )
 
   def delete(self, kind, key):
@@ -382,7 +389,7 @@ class PostgresIndexStore(IndexStore):
       self._conn.execute(
           "INSERT INTO meta (key, value) VALUES (%s, %s)"
           " ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-          (f"completed:{marker}", Json(True)),
+          (f"completed:{marker}", _Json(True)),
       )
 
   def is_completed(self, marker):
@@ -405,7 +412,7 @@ class PostgresIndexStore(IndexStore):
       self._conn.execute(
           "INSERT INTO meta (key, value) VALUES (%s, %s)"
           " ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-          (_PINNED_CONFIG_KEY, Json(config)),
+          (_PINNED_CONFIG_KEY, _Json(config)),
       )
 
   def get_file(self, package_id, relative_path):
@@ -496,7 +503,7 @@ class PostgresIndexStore(IndexStore):
       self._conn.execute(
           "INSERT INTO kv_symbol (key, blob) VALUES (%s, %s)"
           " ON CONFLICT (key) DO UPDATE SET blob = EXCLUDED.blob",
-          (symbol.symbol_id, Json(record)))
+          (symbol.symbol_id, _Json(record)))
       # 2) relational row
       self._conn.execute(
           "INSERT INTO symbols (symbol_id, package_id, language,"
@@ -513,16 +520,16 @@ class PostgresIndexStore(IndexStore):
           " parameters_desc = EXCLUDED.parameters_desc",
           (symbol.symbol_id, symbol.package_id, symbol.language,
            symbol.parent_symbol_id, symbol.kind, symbol.qualified_name,
-           symbol.signature, symbol.summary, Json(symbol.parameters_desc or {})))
+           symbol.signature, symbol.summary, _Json(symbol.parameters_desc or {})))
       # 3) FTS row (replace semantics: delete + insert)
       self._conn.execute("DELETE FROM symbols_fts WHERE symbol_id = %s",
                          (symbol.symbol_id,))
-      self._conn.execute(
-          psycopg.sql.SQL("INSERT INTO symbols_fts (symbol_id, language, document)"
-                          " VALUES ({sid}, {lang}, {tsv})").format(
-                              sid=psycopg.sql.Literal(symbol.symbol_id),
-                              lang=psycopg.sql.Literal(symbol.language),
-                              tsv=_pin_tsvector(symbol.language, document)))
+      self._conn.execute(_psycopg().sql.SQL(
+          "INSERT INTO symbols_fts (symbol_id, language, document)"
+          " VALUES ({sid}, {lang}, {tsv})").format(
+              sid=_psycopg().sql.Literal(symbol.symbol_id),
+              lang=_psycopg().sql.Literal(symbol.language),
+              tsv=_pin_tsvector(symbol.language, document)))
       # 4) vector row: replace.
       if embedding is not None:
         self._conn.execute("DELETE FROM symbols_vec WHERE symbol_id = %s",
@@ -536,7 +543,7 @@ class PostgresIndexStore(IndexStore):
         self._conn.execute(
             "INSERT INTO kv_filestamp (key, blob) VALUES (%s, %s)"
             " ON CONFLICT (key) DO UPDATE SET blob = EXCLUDED.blob",
-            (path_key, Json(stamp)))
+            (path_key, _Json(stamp)))
       # 6) dependencies
       self._conn.execute("DELETE FROM symbol_dependencies WHERE symbol_id = %s",
                          (symbol.symbol_id,))
@@ -584,11 +591,11 @@ class PostgresIndexStore(IndexStore):
           " install_spec = EXCLUDED.install_spec",
           (package.package_id, package.version, package.language, package.origin_type,
            package.repo_url, package.root_folder_name, package.repo_subpath,
-           Json(package.install_spec.to_dict()) if package.install_spec else None))
+           _Json(package.install_spec.to_dict()) if package.install_spec else None))
       self._conn.execute(
           "INSERT INTO kv_package (key, blob) VALUES (%s, %s)"
           " ON CONFLICT (key) DO UPDATE SET blob = EXCLUDED.blob",
-          (package.package_id, Json(package.to_dict())))
+          (package.package_id, _Json(package.to_dict())))
 
   def get_package(self, package_id):
     """Return the persisted package record for `package_id`, or None."""
@@ -691,3 +698,8 @@ class PostgresIndexStore(IndexStore):
       with self._conn_lock:
         conn.close()
         self._conn = None
+
+
+#: Scheme registration for the directory-enumeration registry in
+#: `base.py` (see `StorageRegistration`).
+STORAGE_INTERFACES = (StorageRegistration("postgres", PostgresIndexStore),)

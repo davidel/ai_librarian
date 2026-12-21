@@ -12,7 +12,7 @@ import pytest
 pytest.importorskip("lancedb", reason="lancedb wheel not installed")
 
 from ai_librarian.storage.base import (  # noqa: E402, I001
-    EmbeddingDimensionError, UnsupportedCapabilityError, open_index_store,
+    EmbeddingDimensionError, open_index_store,
 )
 from ai_librarian.storage.lance_store import LanceIndexStore  # noqa: E402
 
@@ -144,11 +144,10 @@ class TestLanceDispatch:
       return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", _no_lancedb)
-    # Evict any real import from the module cache: the dispatch must
+    # Evict any real import from the module cache: the constructor must
     # re-import (and fail loudly), not find the cached wheel.
     monkeypatch.delitem(sys.modules, "lancedb", raising=False)
-    monkeypatch.setattr("ai_librarian.storage.base._STORE_SCHEMES", {})
-    monkeypatch.setattr("ai_librarian.storage.base._STORE_SCHEME_ORDER", [])
-    with pytest.raises(UnsupportedCapabilityError,
-                       match=r"requires the optional lance wheel"):
+    # Discovery succeeded (the module imports fine without the wheel);
+    # the failure is a natural ImportError from the constructor.
+    with pytest.raises(ImportError, match="No module named 'lancedb'"):
       open_index_store(f"lance:{tmp_path / 'idx'}")

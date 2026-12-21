@@ -59,10 +59,10 @@ from ai_librarian.storage.base import (
     EmbeddingDimensionError,
     IndexStore,
     parse_index_store_uri,
-    register_index_store,
+    StorageRegistration,
 )
 
-__all__ = ["LanceIndexStore"]
+__all__ = ["LanceIndexStore", "STORAGE_INTERFACES"]
 
 _LOG = logging.getLogger(__name__)
 
@@ -245,7 +245,6 @@ class _Staged:
     return not any(self.kv.values()) and not self.files and not self.meta
 
 
-@register_index_store("lance")
 class LanceIndexStore(IndexStore):
   """LanceDB embedded/remote backend; opened via `open_index_store('lance:...')`."""
 
@@ -873,3 +872,8 @@ class _WriterFlock:
       os.close(self._fd)
       self._fd = None
     return False
+
+
+#: Scheme registration for the directory-enumeration registry in
+#: `base.py` (see `StorageRegistration`).
+STORAGE_INTERFACES = (StorageRegistration("lance", LanceIndexStore),)

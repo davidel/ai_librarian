@@ -14,12 +14,13 @@ postmaster (the postmaster lock enforces this regardless).
 
 import pathlib
 
-__all__ = ["open_embedded"]
+__all__ = ["open_embedded", "STORAGE_INTERFACES"]
 
-from ai_librarian.storage.base import register_index_store  # noqa: E402
+from ai_librarian.storage.base import (  # noqa: E402
+    StorageRegistration, UnsupportedCapabilityError,
+)
 
 
-@register_index_store("postgres-embed")
 def open_embedded(uri, **kwargs):
   """Open a `PostgresIndexStore` on an embedded pgserver instance.
 
@@ -29,14 +30,7 @@ def open_embedded(uri, **kwargs):
   `kwargs` (embedding_dimension, embedding_model, ...) are forwarded
   to the store untouched.
   """
-  try:
-    import pgserver
-  except ImportError as error:
-    raise UnsupportedCapabilityError(
-        "The 'postgres-embed' scheme requires the pgserver wheel "
-        "(pip install 'ai-librarian[postgres-embed]'); note it publishes "
-        "no wheels for CPython 3.13+ — use an external server with the "
-        "'postgres' scheme instead") from error
+  import pgserver
 
   from ai_librarian.storage.base import parse_index_store_uri
   from ai_librarian.storage.postgres_store import PostgresIndexStore
@@ -50,6 +44,7 @@ def open_embedded(uri, **kwargs):
   return PostgresIndexStore(uri=server.get_uri(), **kwargs)
 
 
-# Imported after the try block above so the error message names the
-# wheel, not an ImportError traceback.
-from ai_librarian.storage.base import UnsupportedCapabilityError  # noqa: E402
+#: Scheme registration for the directory-enumeration registry in
+#: `base.py` (see `StorageRegistration`). A missing pgserver wheel
+#: surfaces as a natural ImportError when the factory runs.
+STORAGE_INTERFACES = (StorageRegistration("postgres-embed", open_embedded),)

@@ -13,6 +13,9 @@ in `CAPABILITIES`; the public wrappers check the flag and route to the
 """
 
 import contextlib
+import importlib
+import os
+from collections import namedtuple
 
 __all__ = [
     "CAP_ATOMIC_MULTI_KEY",
@@ -22,6 +25,7 @@ __all__ = [
     "Capability",
     "EmbeddingDimensionError",
     "IndexStore",
+    "StorageRegistration",
     "UnsupportedCapabilityError",
     "open_index_store",
     "parse_index_store_uri",
@@ -302,101 +306,78 @@ def parse_index_store_uri(uri):
   return scheme, rest
 
 
-#: Scheme-keyed registry of index-store factories. Values are lazy:
-#: `(module_path, attribute_name)` pairs resolved on first use, so a
-#: backend's optional wheels (pgserver, lancedb, ...) are only imported
-#: when its scheme is actually opened — the same lazy-factory shape the
-#: language-adapter registry would need if adapters were optional.
-_STORE_SCHEMES = {}
-#: Registration order, kept for the unknown-scheme diagnostic.
-_STORE_SCHEME_ORDER = []
+StorageRegistration = namedtuple("StorageRegistration", ("name", "store"))
 
-#: Backend modules that self-register via `@register_index_store`.
-#: Importing this package must NOT import every backend eagerly — the
-#: wheels behind them are optional — so registration happens on the
-#: first `open_index_store` call instead.
-_BACKEND_MODULES = (
-    "ai_librarian.storage.sqlite_store",
-    "ai_librarian.storage.postgres_store",
-    "ai_librarian.storage.postgres_embed",
-    "ai_librarian.storage.lance_store",
-)
+# Index-store backends are discovered by enumeration, not by a
+# hardcoded module list: every `*_store.py` module next to this file
+# is imported, and any module declaring a `STORAGE_INTERFACES` global
+# (a tuple of `StorageRegistration`) contributes its schemes to the
+# registry. A module without the global registers nothing — the naming
+# convention is only the discovery hint, the global is the contract.
+#
+# Discovery imports every `*_store.py` module, so backend modules must
+# import cleanly without their optional wheels; a backend imports its
+# wheel inside its class/factory, so a missing wheel fails hard at
+# `open_index_store` (when the constructor runs), with the natural
+# ImportError naming the wheel — no synthetic diagnostics here.
 
 
-def register_index_store(scheme):
-  """Decorator binding a backend class (or factory callable) to a URI
-  scheme. Backend modules self-register at import, mirroring
-  `parsing.language_registry.register_adapter`."""
+class _InterfaceRegistry:
+  """Scheme -> `StorageRegistration` map, built once by enumeration.
 
-  def _bind(factory):
-    entry = (factory.__module__, factory.__name__)
-    existing = _STORE_SCHEMES.get(scheme)
-    if existing is not None:
-      # Idempotent re-registration: a module re-executed after a test
-      # evicted it from sys.modules rebinds the same class. Compare the
-      # class NAME only — the module path can differ between import
-      # roots (`src.ai_librarian...` vs `ai_librarian...`) for one and
-      # the same class.
-      if existing[1] == entry[1]:
-        _STORE_SCHEMES[scheme] = entry
-        return factory
-      raise RuntimeError(f"index store scheme {scheme!r} already registered "
-                         f"({existing}, new binding {entry})")
-    _STORE_SCHEMES[scheme] = entry
-    _STORE_SCHEME_ORDER.append(scheme)
-    return factory
+  Held in a caller-owned object instead of module globals (the
+  codebase-wide rule: no run-time-writable module state). The cache
+  lives on the instance; `rescan()` rebuilds it (tests use that to
+  re-scan after dropping a stub module).
+  """
 
-  return _bind
+  def __init__(self):
+    self._by_scheme = {}
+    self._order = ()
+
+  def _scan(self):
+    registry = {}
+    order = []
+    package_dir = os.path.dirname(os.path.abspath(__file__))
+    prefix = __name__.rsplit(".", 1)[0]
+    for entry in sorted(os.listdir(package_dir)):
+      if not entry.endswith("_store.py") or entry.startswith("_"):
+        continue
+      module = importlib.import_module(f"{prefix}.{entry[:-3]}")
+      for registration in getattr(module, "STORAGE_INTERFACES", ()):
+        existing = registry.get(registration.name)
+        if existing is not None:
+          raise RuntimeError(
+              f"Index store scheme {registration.name!r} registered by both "
+              f"{existing.store.__module__} and "
+              f"{registration.store.__module__}")
+        registry[registration.name] = registration
+        order.append(registration.name)
+    return registry, tuple(order)
+
+  def get(self, scheme):
+    if not self._by_scheme:
+      self.rescan()
+    return self._by_scheme.get(scheme)
+
+  def schemes(self):
+    if not self._by_scheme:
+      self.rescan()
+    return self._order
+
+  def rescan(self):
+    self._by_scheme, self._order = self._scan()
+    return self._by_scheme
 
 
-def _registered_factory(scheme):
-  """Resolve one lazy registry entry, importing its module on demand."""
-  _ensure_schemes_registered()
-  entry = _STORE_SCHEMES.get(scheme)
-  if entry is None:
-    raise UnsupportedCapabilityError(
-        f"Unknown index_store_uri scheme {scheme!r} (supported: "
-        f"{', '.join(repr(s) for s in _STORE_SCHEME_ORDER)})")
-  module_path, attribute = entry
-  # Normalize dual import roots: part of the test suite reaches the
-  # package through a `src.`-prefixed sys.path entry, so a backend can
-  # register under `src.ai_librarian...` while consumers import the
-  # canonical `ai_librarian...` — two module objects for one file. The
-  # canonical alias is the one every consumer (and isinstance check)
-  # uses, so resolve through it.
-  canonical = module_path[len("src."):] if module_path.startswith("src.") \
-      else module_path
-  import importlib
-  module = importlib.import_module(canonical)
-  return getattr(module, attribute)
-
-
-def _ensure_schemes_registered():
-  """Import every backend module once. Idempotent: Python caches
-  modules, and `register_index_store` is a no-op-safe double-bind
-  guard (raising on a genuine conflict, tolerating a re-import)."""
-  import importlib
-  for module_path in _BACKEND_MODULES:
-    try:
-      importlib.import_module(module_path)
-    except ImportError:
-      # A backend whose optional wheel is absent cannot even import
-      # its module (either a bare ModuleNotFoundError or the backend's
-      # own loud ImportError); that is fine — its scheme simply never
-      # registers, and opening it produces the loud missing-wheel
-      # diagnostic in `open_index_store` rather than a traceback.
-      continue
-  # A module that failed to import (missing wheel) never registered,
-  # so schemes it owns are absent from the registry. Distinguish that
-  # case from a genuinely unknown scheme so the error is actionable.
-  return None
+_REGISTRY = _InterfaceRegistry()
 
 
 def open_index_store(uri, **kwargs):
   """Open a store from `index_store_uri`.
 
-  Schemes (registered by the backend modules themselves — see
-  `register_index_store`):
+  Schemes (discovered from the `STORAGE_INTERFACES` globals of the
+  `*_store.py` modules next to this file):
 
   - `sqlite:<path>` — the v1 embedded backend (`~` expands to the home
     directory).
@@ -411,36 +392,17 @@ def open_index_store(uri, **kwargs):
     (`pip install ai-librarian[lance]`).
 
   Unknown schemes raise `UnsupportedCapabilityError` with a loud
-  diagnostic naming the scheme; known schemes whose optional wheel is
-  missing raise one naming the pip extra.
+  diagnostic naming the discovered schemes. A known scheme whose
+  optional wheel is missing raises the backend's own ImportError when
+  its constructor runs — discovery never swallows import errors.
   """
   scheme, _ = parse_index_store_uri(uri)
-  _ensure_schemes_registered()
-  entry = _STORE_SCHEMES.get(scheme)
-  if entry is None:
-    # Distinguish "never heard of it" from "its wheel is missing":
-    # a known-but-unregistered scheme means the backend module failed
-    # to import, i.e. the optional dependency is absent.
-    missing = _WHEEL_FOR_SCHEME.get(scheme)
-    if missing:
-      raise UnsupportedCapabilityError(
-          f"The {scheme!r} scheme requires the optional {missing} wheel; "
-          f"install it with `pip install ai-librarian[{missing}]`")
+  registration = _REGISTRY.get(scheme)
+  if registration is None:
     raise UnsupportedCapabilityError(
         f"Unknown index_store_uri scheme {scheme!r} (supported: "
-        f"{', '.join(repr(s) for s in _STORE_SCHEME_ORDER)})")
-  factory = _registered_factory(scheme)
-  return factory(uri=uri, **kwargs)
-
-
-#: Scheme -> pip extra name, for the loud missing-wheel diagnostic.
-#: `sqlite` and `postgres` have no optional wheel (stdlib / always-imported
-#: module), so they are absent: an unregistered non-optional scheme is a
-#: genuine registry bug and keeps the "unknown scheme" error.
-_WHEEL_FOR_SCHEME = {
-    "postgres-embed": "postgres-embed",
-    "lance": "lance",
-}
+        f"{', '.join(repr(s) for s in _REGISTRY.schemes())})")
+  return registration.store(uri=uri, **kwargs)
 
 
 @contextlib.contextmanager

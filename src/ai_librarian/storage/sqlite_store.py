@@ -73,12 +73,12 @@ from ai_librarian.storage.base import (
     CAP_VECTOR_SEARCH,
     EmbeddingDimensionError,
     IndexStore,
+    StorageRegistration,
     UnsupportedCapabilityError,
     parse_index_store_uri,
-    register_index_store,
 )
 
-__all__ = ["SQLiteIndexStore"]
+__all__ = ["SQLiteIndexStore", "STORAGE_INTERFACES"]
 
 _LOG = logging.getLogger(__name__)
 
@@ -183,7 +183,6 @@ def _expand_user_path(path):
   return os.path.expanduser(path)
 
 
-@register_index_store("sqlite")
 class SQLiteIndexStore(IndexStore):
   """SQLite embedded backend; opened via `open_index_store('sqlite:...')`."""
 
@@ -776,3 +775,8 @@ class _ConnectionTransaction:
       self._store._txn_depth -= 1
       self._store._conn_lock.release()
     return False
+
+
+#: Scheme registration for the directory-enumeration registry in
+#: `base.py` (see `StorageRegistration`).
+STORAGE_INTERFACES = (StorageRegistration("sqlite", SQLiteIndexStore),)
