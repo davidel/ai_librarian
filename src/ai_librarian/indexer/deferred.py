@@ -76,7 +76,7 @@ class DeferredLedger:
 
   def rehydrate(self):
     """Seed the ledger from the previous run's side record."""
-    stored = self._store.get("symbol", f"pkg:{self._package_id}:deferred") or {}
+    stored = self._store.get("symbol", self._store.deferred_key(self._package_id)) or {}
     with self._lock:
       self._deferred = {}
       for key, entry in stored.items():
@@ -92,7 +92,7 @@ class DeferredLedger:
     """Write (or clear) the package's deferred side record."""
     with self._lock:
       entries = {",".join(entry["members"]): entry for entry in self._deferred.values()}
-    key = f"pkg:{self._package_id}:deferred"
+    key = self._store.deferred_key(self._package_id)
     if not entries:
       self._store.delete("symbol", key)
       return

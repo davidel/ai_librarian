@@ -630,9 +630,10 @@ class PostgresIndexStore(IndexStore):
       self._conn.execute(
           "DELETE FROM kv_symbol WHERE key IN"
           " (SELECT symbol_id FROM symbols WHERE package_id = %s)"
-          " OR key IN (SELECT 'index:' || symbol_id FROM symbols"
+          " OR key IN (SELECT %s || symbol_id FROM symbols"
           " WHERE package_id = %s)"
-          " OR key LIKE %s", (package_id, package_id, package_id + ":%"))
+          " OR key LIKE %s", (package_id, package_id, package_id,
+                              IndexStore.SYMBOL_NS_PACKAGE + package_id + ":%"))
       self._conn.execute("DELETE FROM symbols WHERE package_id = %s", (package_id,))
       # kv_filestamp keys are `<package_id>:<relative_path>`; stale
       # resume state for a deleted package must go with the package.

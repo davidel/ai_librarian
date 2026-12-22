@@ -111,8 +111,8 @@ class WebSearchStage:
     # record can never resurrect through the per-package snapshot.
     state.websearch.websearch_findings = {
         key: digest for key, digest in (self._store.get(
-            "symbol", f"pkg:{self._package.package_id}:websearch_findings") or {}
-                                       ).items() if "|" not in key
+            "symbol", self._store.websearch_findings_key(self._package.package_id)) or
+                                        {}).items() if "|" not in key
     }
     for root, lane in state.gate.websearch_lanes.items():
       if lane != "websearch":
@@ -154,7 +154,8 @@ class WebSearchStage:
         if digest is None:
           continue  # LLM failure (or no searcher): nothing to show
         state.websearch.websearch_findings[f"{root}|{api_name}"] = digest
-    self._store.set("symbol", f"pkg:{self._package.package_id}:websearch_findings",
+    self._store.set("symbol",
+                    self._store.websearch_findings_key(self._package.package_id),
                     state.websearch.websearch_findings)
 
   def _cached_api_digest(self, root, api_name):

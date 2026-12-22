@@ -77,6 +77,41 @@ class IndexStore:
   #: frozenset of capability names this backend supports.
   CAPABILITIES = frozenset()
 
+  # Bookkeeping namespaces inside the "symbol" KV kind: side records
+  # and per-package ledgers are stored alongside real symbol records
+  # so that any KV backend can hold them without dedicated tables.
+  # These are cross-backend *wire* constants — the exact key shapes
+  # below are shared by every implementation and its sweeps — so they
+  # live here rather than in any one backend. Do not encode key
+  # prefixes or suffixes by hand elsewhere.
+  SYMBOL_NS_INDEX = "index:"
+  SYMBOL_NS_PACKAGE = "pkg:"
+
+  @classmethod
+  def side_record_key(cls, symbol_id):
+    """KV key of the parse side record for one symbol."""
+    return f"{cls.SYMBOL_NS_INDEX}{symbol_id}"
+
+  @classmethod
+  def dep_tree_key(cls, package_id):
+    """KV key of the per-package dependency tree."""
+    return f"{cls.SYMBOL_NS_PACKAGE}{package_id}:dep_tree_hash"
+
+  @classmethod
+  def imports_key(cls, package_id):
+    """KV key of the per-package import-classification verdicts."""
+    return f"{cls.SYMBOL_NS_PACKAGE}{package_id}:imports"
+
+  @classmethod
+  def websearch_findings_key(cls, package_id):
+    """KV key of the per-package websearch findings ledger."""
+    return f"{cls.SYMBOL_NS_PACKAGE}{package_id}:websearch_findings"
+
+  @classmethod
+  def deferred_key(cls, package_id):
+    """KV key of the per-package deferred-symbols ledger."""
+    return f"{cls.SYMBOL_NS_PACKAGE}{package_id}:deferred"
+
   def get(self, kind, key):
     """Return the JSON blob stored under (kind, key), or None if absent."""
     raise NotImplementedError

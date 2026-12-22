@@ -529,7 +529,7 @@ class SummarizeStage:
     """Hash-based freshness of the *summaries* (vector not consulted)."""
     for member in members:
       stored = self._store.get("symbol", member)
-      record = self._store.get("symbol", f"index:{member}") or {}
+      record = self._store.get("symbol", self._store.side_record_key(member)) or {}
       if stored is None:
         return False
       if stored["coordinates"]["ast_hash"] != inputs["member_hashes"][member]:
@@ -741,7 +741,7 @@ class SummarizeStage:
                                 sorted(self._static_dependencies([member], graph)),
                                 metadata)
       self._store.set(
-          "symbol", f"index:{member}", {
+          "symbol", self._store.side_record_key(member), {
               "summary_input_hash": inputs["input_hash"],
               "updated_at_version": self._package.version,
           })
@@ -750,7 +750,7 @@ class SummarizeStage:
     upsert_embedded(self._store, member, metadata,
                     sorted(self._static_dependencies([member], graph)), embedding)
     self._store.set(
-        "symbol", f"index:{member}", {
+        "symbol", self._store.side_record_key(member), {
             "summary_input_hash": inputs["input_hash"],
             "updated_at_version": self._package.version,
         })

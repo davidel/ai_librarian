@@ -335,7 +335,7 @@ class GateStage:
       # auto-index reads them to discover which providers to index
       # before retrying this package. EXTERNAL_UNRESOLVABLE entries are
       # persisted too — the websearch lane reads them on the retry.
-      self._store.set("symbol", f"pkg:{package.package_id}:imports", {
+      self._store.set("symbol", self._store.imports_key(package.package_id), {
           raw: list(verdict) for raw, verdict in gate.mapping.items()
       })
     if externals:

@@ -23,6 +23,7 @@ from ai_librarian.models import (
     PackageRecord,
 )
 from ai_librarian.parsing.base import ParseResult
+from ai_librarian.storage.base import IndexStore
 from ai_librarian.storage.sqlite_store import SQLiteIndexStore
 
 _EMPTY_IMPORTS = ModuleImports.build(imports={})
@@ -176,6 +177,14 @@ class _RecordingStore:
     self.events = []
     self.records = {}
 
+  # Key builders come from the shared IndexStore base; a recording
+  # store must expose the same wire-format vocabulary.
+  side_record_key = IndexStore.side_record_key
+  dep_tree_key = IndexStore.dep_tree_key
+  imports_key = IndexStore.imports_key
+  websearch_findings_key = IndexStore.websearch_findings_key
+  deferred_key = IndexStore.deferred_key
+
   def upsert_package(self, package):
     self.events.append(("upsert_package", package.package_id))
 
@@ -214,6 +223,8 @@ def test_bookkeeping_stage_persists_in_order_and_returns_none():
 
 class _SeededStore:
   """Fake store holding a persisted websearch-findings side record."""
+
+  websearch_findings_key = IndexStore.websearch_findings_key
 
   def __init__(self, findings):
     self._findings = findings

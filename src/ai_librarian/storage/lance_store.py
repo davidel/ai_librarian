@@ -88,12 +88,13 @@ _META_TABLE = "meta"
 
 _FTS_WATERMARK_KEY = "fts_watermark"
 
-# Bookkeeping namespaces inside the `symbol` KV kind (`index:<id>`
-# side records, `pkg:<id>:*` dep trees), mirroring the SQLite backend's
-# sweeps. The callee list is ALSO denormalized onto the symbol row
-# (`dependencies` column), so `dependencies()` reads the row directly.
-_INDEX_KEY_PREFIX = "index:"
-_DEP_TREE_PREFIX = "pkg:"
+# Bookkeeping namespace roots live on the shared IndexStore base
+# (`SYMBOL_NS_INDEX` / `SYMBOL_NS_PACKAGE`) because the SQLite and
+# Postgres sweeps encode the same shapes. The callee list is ALSO
+# denormalized onto the symbol row (`dependencies` column), so
+# `dependencies()` reads the row directly.
+_INDEX_KEY_PREFIX = IndexStore.SYMBOL_NS_INDEX
+_DEP_TREE_PREFIX = IndexStore.SYMBOL_NS_PACKAGE
 
 # Staged-entry budget before the buffer commits on its own; reads and
 # transaction exits flush regardless. Coalesces a wave's symbol

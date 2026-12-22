@@ -42,7 +42,7 @@ class GCStage:
       symbol_id = record.get("symbol_id")
       if symbol_id and symbol_id not in current:
         self._store.delete_symbol(symbol_id)
-        self._store.delete("symbol", f"index:{symbol_id}")
+        self._store.delete("symbol", self._store.side_record_key(symbol_id))
         removed += 1
     # Deferred marks for symbols that vanished from the graph are
     # stale bookkeeping; drop them so the side record stays truthful.

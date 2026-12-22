@@ -36,14 +36,14 @@ class BookkeepingStage:
     """
     # Persist bookkeeping
     self._store.upsert_package(self._package)
-    self._store.set("symbol", f"pkg:{self._package.package_id}:dep_tree_hash",
+    self._store.set("symbol", self._store.dep_tree_key(self._package.package_id),
                     {"hash": dep_tree_hash})
     # Package-level import verdicts: the CLI's auto-index reads these
     # to discover recursive indexing targets without re-parsing. Keys
     # are the raw import strings; bookkeeping records are excluded
     # from GC by the `pkg:` prefix. Persisted *before* the completion
     # marker so a crashed run's partial verdicts survive for retries.
-    self._store.set("symbol", f"pkg:{self._package.package_id}:imports", {
+    self._store.set("symbol", self._store.imports_key(self._package.package_id), {
         raw: list(verdict) for raw, verdict in gate_mapping.items()
     })
     # Deferred-ledger bookkeeping: persist what failed this run so the

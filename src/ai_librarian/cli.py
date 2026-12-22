@@ -373,7 +373,7 @@ def _acquire_env_providers(config, store, package_id, manifests, web_finder_fn=N
     from ai_librarian.indexer.env_discovery import acquire_unresolvable
     from ai_librarian.indexer.env_install import EnvInstaller
 
-    verdicts = store.get("symbol", f"pkg:{package_id}:imports") or {}
+    verdicts = store.get("symbol", store.imports_key(package_id)) or {}
     installer = EnvInstaller(root,
                              policy,
                              build_policy=getattr(config, "environment_build_policy",
@@ -445,7 +445,7 @@ def _discover_externals(config, store, package_id):
   stay silent here (the gate lane already reported them at index
   time), while missing EXTERNAL roots keep today's log line.
   """
-  verdicts = store.get("symbol", f"pkg:{package_id}:imports") or {}
+  verdicts = store.get("symbol", store.imports_key(package_id)) or {}
   candidates = []
   for raw, verdict in sorted(verdicts.items()):
     # Stored verdicts are [verdict, target] lists; the first element
@@ -625,7 +625,7 @@ def _already_indexed(store, target, config):
   version = completed_version(store, package_id)
   if version is None:
     return None
-  ledger = store.get("symbol", f"pkg:{package_id}:deferred") or {}
+  ledger = store.get("symbol", store.deferred_key(package_id)) or {}
   if ledger:
     return None
   return version
@@ -953,7 +953,7 @@ def _count_deferred(store, package_ids):
   """
   total = 0
   for package_id in package_ids:
-    record = store.get("symbol", f"pkg:{package_id}:deferred") or {}
+    record = store.get("symbol", store.deferred_key(package_id)) or {}
     total += sum(len(entry["members"]) for entry in record.values())
   return total
 
