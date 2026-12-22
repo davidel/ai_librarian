@@ -333,20 +333,37 @@ class GoAdapter(LanguageAdapter):
     symbols_by_path = {}
     for payload in outcome.symbols:
       symbols_by_path.setdefault(payload["path"], []).append(payload)
-    # A file with no symbols and no imports still carries evidence
-    # when the extractor saw it: an empty package's non-empty files
-    # would otherwise flag the run as a parse failure for files the
-    # type-checker parsed cleanly.
-    seen_paths = set(symbols_by_path) | set(outcome.imports_by_file)
+    # Coverage is child-stated via the extractor's per-file records,
+    # never inferred from record presence: a file that declares only
+    # package-level vars (no symbol under the vocabulary) or that the
+    # toolchain itself build-tag-excludes is verified-empty evidence,
+    # not a parse failure. A file with NO file record was never seen
+    # by the child — that remains a hard gap.
+    file_status = outcome.file_status_by_path or {}
+    seen_paths = (set(symbols_by_path) | set(outcome.imports_by_file) |
+                  set(file_status))
     for rel in files:
       if rel not in seen_paths:
-        results[rel] = None  # soft failure: no evidence extracted
+        results[rel] = None  # child never saw this file: real gap
         continue
-      results[rel] = self._shape_file(rel, symbols_by_path.get(rel, ()), outcome)
+      status = file_status.get(rel)
+      verified_empty = status is not None and status.reason in ("build-tag-excluded",
+                                                                "symbol-free",
+                                                                "selection-unknown")
+      results[rel] = self._shape_file(rel,
+                                      symbols_by_path.get(rel, ()),
+                                      outcome,
+                                      verified_empty=verified_empty)
     return results
 
-  def _shape_file(self, rel, payloads, outcome):
-    """Convert one file's NDJSON symbol payloads into ParseResult."""
+  def _shape_file(self, rel, payloads, outcome, verified_empty=False):
+    """Convert one file's NDJSON symbol payloads into ParseResult.
+
+    ``verified_empty`` propagates the child's per-file verdict for
+    files it processed but that legitimately declare nothing the
+    symbol vocabulary models (or that the toolchain excluded); the
+    stage consults it before flagging parse degradation.
+    """
     # The qualified name is the file's import-path prefix (module path
     # + directory parts) plus the extractor's bare symbol name — the
     # adapter owns the naming model; the extractor owns the syntax.
@@ -400,4 +417,5 @@ class GoAdapter(LanguageAdapter):
         module_imports=ModuleImports.build(imports={"go": tuple(imports)}),
         module_header=ModuleHeader(import_lines=header_lines),
         backend=outcome.backend,
+        verified_empty=verified_empty,
     )

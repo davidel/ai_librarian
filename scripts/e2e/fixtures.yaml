@@ -130,6 +130,10 @@ fetch:
     url: https://github.com/hashicorp/go-version
     sha: 5ca63ba49818bf0b8776df7976f57420f3ac169b
     workspace: .
+  go-cmp:
+    url: https://github.com/google/go-cmp
+    sha: 9b12f366a942ebc7254abc7f32ca05068b455fb7
+    workspace: .
 
 providers:
   greenlet:
@@ -170,6 +174,7 @@ fixtures:
   demo-rust: [rust, demo-rust]
   demo-go: [go, demo-go]
   go-version: [go, go-version]
+  go-cmp: [go, go-cmp]
   javapoet: [java, javapoet]
   gson: [java, gson]
   tiny-gpu: [sv, tiny-gpu]
@@ -185,6 +190,14 @@ queries:
   demo-go: [
     ["build the greeting line for a config", "Announce"],
     ["greeting helper returning hello for a name", "Greeting"],
+  ]
+
+  go-cmp: [
+    ["compare two values and produce a human readable diff of the differences", "Diff"],
+    ["report whether two values are equal using comparison options", "Equal"],
+    ["match errors by equality instead of identity when comparing", "EquateErrors"],
+    ["ignore specific struct fields during comparison", "IgnoreFields"],
+    ["compare two slices treating them as sets or sorted sequences", "cmpopts.SortSlices"],
   ]
 
   demo-js: [

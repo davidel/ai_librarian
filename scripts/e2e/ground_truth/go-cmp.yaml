@@ -1,0 +1,56 @@
+# Fixture: go-cmp — google/go-cmp, pinned upstream (v0.7.0).
+#
+# A real, idiomatic multi-package Go library at meaningful scale
+# (~4.7k LOC across cmp/, cmp/cmpopts/ and three internal packages)
+# whose module path doubles as the import root. Zero third-party
+# dependencies (stdlib-only), so the go/types session resolves fully
+# offline. Exercises what demo-go and go-version cannot:
+#
+# * multi-package module: cmp, cmp/cmpopts, cmp/internal/{diff,
+#   flags,function,teststructs,value} — per-package import-path
+#   qualified symbol ids at scale.
+# * generics: cmpopts.EquateComparable and the exported
+#   Diff[T]/Equal[T]/Reporter-based API call sites must resolve
+#   through instantiations.
+# * interface-heavy design: the Option interface with unexported
+#   implementors across packages; edges land on concrete methods.
+# * build-tag-excluded files: cmp/internal/diff/debug_enable.go is
+#   excluded by the toolchain (//go:build cmp_debug) — the child must
+#   report it as verified build-tag-excluded, never a parse failure.
+# * symbol-free files: cmp/internal/flags/flags.go declares only a
+#   package-level var — verified symbol-free under the vocabulary,
+#   never a parse failure.
+language: go
+workspace: .
+expected_files_present:
+  - cmp/compare.go
+  - cmp/options.go
+  - cmp/cmpopts/equate.go
+  - cmp/cmpopts/ignore.go
+  - cmp/internal/diff/diff.go
+  - cmp/internal/flags/flags.go
+  - cmp/internal/diff/debug_enable.go
+parse_error_threshold: 0
+headline_symbols:
+  - local:go-cmp|github.com/google/go-cmp/cmp::Diff
+  - local:go-cmp|github.com/google/go-cmp/cmp::Equal
+  - local:go-cmp|github.com/google/go-cmp/cmp::Options
+  - local:go-cmp|github.com/google/go-cmp/cmp::Option
+  - local:go-cmp|github.com/google/go-cmp/cmp/cmpopts::EquateErrors
+  - local:go-cmp|github.com/google/go-cmp/cmp/cmpopts::IgnoreFields
+  - local:go-cmp|github.com/google/go-cmp/cmp/internal/diff::Difference
+anchor_edges:
+  # exported entry point -> internal comparison engine (Diff drives
+  # the diff package's EditScript machinery via Result.Equal)
+  - ["local:go-cmp|github.com/google/go-cmp/cmp::Diff",
+     "local:go-cmp|github.com/google/go-cmp/cmp/internal/diff::Result.Equal"]
+  # cmpopts helpers build cmp Options cross-package
+  - ["local:go-cmp|github.com/google/go-cmp/cmp/cmpopts::EquateErrors",
+     "local:go-cmp|github.com/google/go-cmp/cmp::Comparer"]
+store:
+  # Tight floors against the pinned sha (actual under the go/types
+  # session: 616 symbols, 304 resolved edges).
+  symbols_min: 610
+  edges_min: 295
+  completion_markers: true
+dep_tree_hash_stable: true

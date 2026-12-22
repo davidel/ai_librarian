@@ -12,8 +12,15 @@ Records (one JSON object per line, ``"t"`` discriminator):
   import  — one raw import path per import spec
   symbol  — kind/name/sig/doc/line-range/path
   edge    — resolved callee (``<import-path>::<Name>``) per caller
+  file    — one per accepted argv file: {path, reason, diags}. Reasons:
+            ``checked`` (records above), ``build-tag-excluded`` (the
+            toolchain's own selection excludes it), ``symbol-free``
+            (checked, declares nothing the vocabulary models), or
+            ``selection-unknown`` (best-effort coverage). Membership is
+            child-stated: no record means the child never saw the file.
   done    — {packages, files, diags} sentinel (always emitted; its
-            absence means the child died — a hard reply failure)
+            absence means the child died — a hard reply failure,
+            enforced here)
 
 Record payloads land in ``ParseOutcome`` as plain data exactly as
 ``java_session`` does; the adapter reshapes them into
@@ -25,7 +32,7 @@ import os
 import subprocess
 import time
 
-from ai_librarian.parsing.proto import ParseOutcome
+from ai_librarian.parsing.proto import FileStatus, ParseOutcome
 
 _BACKEND_LABEL = "go-types"
 
@@ -116,6 +123,8 @@ def run_go_session(package_root, files, heartbeat=None):
   edges_by_caller = {}
   imports_by_file = {}
   packages = {}
+  file_status = {}
+  seen_done = False
   diagnostics = []
   for line in proc.stdout.splitlines():
     if not line.strip():
@@ -142,9 +151,24 @@ def run_go_session(package_root, files, heartbeat=None):
       imports_by_file.setdefault(rel, []).append(rec["decl"])
     elif kind == "package":
       packages[_abs_to_rel(rec["path"], package_root)] = rec["name"]
+    elif kind == "file":
+      file_status[_abs_to_rel(rec["path"], package_root)] = FileStatus(
+          reason=rec.get("reason", "selection-unknown"),
+          diags=int(rec.get("diags", 0)),
+      )
     elif kind == "done":
+      seen_done = True
       break
   diagnostics.append(proc.stderr[-2000:] if proc.stderr else "")
+
+  # done-protocol enforcement: the NDJSON contract is "always emits
+  # done"; a stream that ends without it means the child died mid-emit
+  # (or a protocol regression dropped records) — hard failure, never a
+  # partial outcome dressed up as success.
+  if not seen_done:
+    raise RuntimeError("go extractor stream ended without a done record "
+                       f"(exit {proc.returncode}); records are incomplete: "
+                       f"{proc.stderr[-500:] if proc.stderr else '(no stderr)'}")
 
   symbols_by_path = {}
   for payload in symbols:
@@ -163,4 +187,5 @@ def run_go_session(package_root, files, heartbeat=None):
       backend=_BACKEND_LABEL,
       tus_parsed=len(files),
       files_covered=len(symbols_by_path),
+      file_status_by_path=file_status,
   )

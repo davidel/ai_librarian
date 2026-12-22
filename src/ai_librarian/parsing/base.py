@@ -644,16 +644,25 @@ class ParseResult:
   ``backend`` is informational only (e.g. ``"tree_sitter"``,
   ``"libclang"``): upper layers may surface it in logs/stats but must
   never branch on it — adapters own the routing policy.
+
+  ``verified_empty`` is set only when a worker-backed session
+  positively states the file was processed and legitimately yields no
+  symbols (toolchain-excluded or symbol-free under the vocabulary).
+  It suppresses the false parse-degradation signal for such files
+  while keeping genuinely unseen files as hard failures.
   """
 
-  __slots__ = ("symbols", "module_imports", "module_header", "backend")
+  __slots__ = ("symbols", "module_imports", "module_header", "backend",
+               "verified_empty")
 
   def __init__(self,
                symbols,
                module_imports,
                module_header=None,
-               backend="tree_sitter"):
+               backend="tree_sitter",
+               verified_empty=False):
     self.symbols = symbols
     self.module_imports = module_imports
     self.module_header = module_header or ModuleHeader()
     self.backend = backend
+    self.verified_empty = verified_empty

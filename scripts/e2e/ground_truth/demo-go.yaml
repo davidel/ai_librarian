@@ -1,30 +1,72 @@
-# Fixture: demo-go — minimal Go module (intra-module import,
-# stdlib + KNOWN third-party import, method, interface, const/var).
+# Fixture: demo-go — minimal Go module (multi-package module layout,
+# intra-module imports, stdlib + KNOWN third-party import, methods,
+# interfaces, consts/vars, GENERICS, dot- and alias-imports, and
+# cross-package embedded-interface promotion).
 #
 # Exercises the Go verdict ladder end to end:
 # * "fmt" — stdlib, builtin KNOWN.
-# * "github.com/gorilla/mux" — declared dependency (unused here? used
-#   via router setup omitted for parse determinism — imported so the
+# * "github.com/gorilla/mux" — declared dependency (imported so the
 #   manifest-declared KNOWN root appears in the import surface).
-# * "demo-go/util" — intra-module import, resolves via the module
-#   path prefix rung (local lane).
-# * method Config.Run qualifies through the receiver type.
+# * "demo-go/util", "demo-go/internal/*" — intra-module imports,
+#   resolved via the module path prefix.
+#
+# Session-path exercises beyond the original single-package fixture:
+# * generics: Stack[T] methods called through a Stack[string]
+#   instantiation in Ship, plus the generic function FirstOf —
+#   callees must resolve through the instantiation.
+# * alias import: Ship imports internal/version as v; v.New and the
+#   method call on the aliased value must resolve to version symbols.
+# * embedded promotion: Dispatch calls client.Send on an api.Client
+#   that embeds api.Sender — the edge must land on the promoted
+#   api::Sender.Send method, not a synthetic Client method.
+# * multi-file/multi-package module: symbol ids are qualified with the
+#   per-package import path (demo-go, demo-go/util,
+#   demo-go/internal/api, demo-go/internal/version).
 language: go
 workspace: .
 expected_files_present:
   - main.go
   - util/greeting.go
+  - internal/api/api.go
+  - internal/version/version.go
 parse_error_threshold: 0
 headline_symbols:
   - local:demo-go|demo-go::Config
   - local:demo-go|demo-go::Announce
   - local:demo-go|demo-go::Config.Run
+  - local:demo-go|demo-go::Stack
+  - local:demo-go|demo-go::Stack.Push
+  - local:demo-go|demo-go::FirstOf
+  - local:demo-go|demo-go::Ship
+  - local:demo-go|demo-go::Dispatch
   - local:demo-go|demo-go/util::Greeting
+  - local:demo-go|demo-go/internal/api::Sender
+  - local:demo-go|demo-go/internal/api::Sender.Send
+  - local:demo-go|demo-go/internal/api::Client
+  - local:demo-go|demo-go/internal/version::New
+  - local:demo-go|demo-go/internal/version::Semver.String
 anchor_edges:
+  # original intra-module call
   - ["local:demo-go|demo-go::Announce",
      "local:demo-go|demo-go/util::Greeting"]
+  # embedded-interface promotion across packages
+  - ["local:demo-go|demo-go::Dispatch",
+     "local:demo-go|demo-go/internal/api::Sender.Send"]
+  # alias-import constructor + method call on the aliased value
+  - ["local:demo-go|demo-go::Ship",
+     "local:demo-go|demo-go/internal/version::New"]
+  - ["local:demo-go|demo-go::Ship",
+     "local:demo-go|demo-go/internal/version::Semver.String"]
+  # generic function call resolves to the generic's symbol
+  - ["local:demo-go|demo-go::Ship",
+     "local:demo-go|demo-go::FirstOf"]
+  # intra-package helper
+  - ["local:demo-go|demo-go/internal/version::Semver.String",
+     "local:demo-go|demo-go/internal/version::itoa"]
 store:
-  symbols_min: 6
-  edges_min: 1
+  # Tight floors against the tracked fixture (actual under the
+  # go/types session: 20 symbols, 7 resolved edges).
+  symbols_min: 20
+  edges_min: 7
   completion_markers: true
 dep_tree_hash_stable: true

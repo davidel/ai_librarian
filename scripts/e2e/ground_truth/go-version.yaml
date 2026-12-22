@@ -41,10 +41,11 @@ anchor_edges:
   - ["local:go-version|github.com/hashicorp/go-version::parseSingle",
      "local:go-version|github.com/hashicorp/go-version::NewVersion"]
 store:
-  # Tight floors against the pinned sha (actual: 108 symbols, 67 edges
-  # under the go/types session — fewer syntax-only rows than the old
-  # tree-sitter walk, more *resolved* edges).
-  symbols_min: 106
-  edges_min: 65
+  # Tight floors against the pinned sha (actual under the go/types
+  # session with toolchain-sourced file selection: 102 symbols — the
+  # test files' var-only declarations no longer emit syntax-only rows
+  # the extractor once minted; 66 resolved edges).
+  symbols_min: 100
+  edges_min: 64
   completion_markers: true
 dep_tree_hash_stable: true

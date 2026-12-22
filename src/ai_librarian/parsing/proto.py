@@ -21,10 +21,22 @@ ParseOutcome = namedtuple(
     "ParseOutcome",
     [
         "symbols", "resolve_events", "imports_by_file", "parse_time_s", "backend",
-        "tus_parsed", "files_covered", "headers_by_file", "packages_by_file"
+        "tus_parsed", "files_covered", "headers_by_file", "packages_by_file",
+        "file_status_by_path"
     ],
-    defaults=[None, 0, 0, None, None],
+    defaults=[None, 0, 0, None, None, None],
 )
+
+#: Per-file processing status from a worker-backed session. Membership
+#: is child-stated, never parent-inferred: a file absent from this map
+#: was NOT seen by the child and is a real coverage gap. Reasons:
+#:   checked            — type-checked, records emitted above
+#:   build-tag-excluded — the toolchain itself excludes the file
+#:                        (//go:build, GOOS/GOARCH, filename suffixes)
+#:   symbol-free        — checked but legitimately declares nothing the
+#:                        symbol vocabulary models (e.g. vars only)
+#:   selection-unknown  — the child could not determine file selection
+FileStatus = namedtuple("FileStatus", ["reason", "diags"], defaults=[0])
 
 #: One ``#include`` resolution event. ``resolved_path`` is the absolute
 #: file the spelling landed on, or None when unresolved (verdict

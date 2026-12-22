@@ -637,9 +637,14 @@ class ParseStage:
           parse_exceptions[rel] = (f"{language} parse produced no result "
                                    "for this file")
           continue
-        if not result.symbols and result.module_imports is not None:
+        if (not result.symbols and result.module_imports is not None and
+            not getattr(result, "verified_empty", False)):
           # A parsed-but-empty result on a non-trivial file is how
           # parse degradation surfaces; never silently zero-symbol.
+          # Exception: a worker-backed session that POSITIVELY states
+          # the file is legitimately empty (toolchain build-tag
+          # exclusion, or declares nothing the symbol vocabulary
+          # models) — that is verified evidence, not degradation.
           empty_note = ("Parsed but produced no symbols (possible "
                         "unparsable region); see parse_health")
           zero_symbol_files[rel] = empty_note

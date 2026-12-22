@@ -21,6 +21,13 @@ package main
 //   import  — {t, path, decl}      one raw import path per import spec
 //   symbol  — {t, line, end, kind, name, sig, doc, path}
 //   edge    — {t, caller, callee, kind, path}
+//   file    — {t, path, reason, diags}  exactly one per accepted argv file:
+//             "checked" (records above), "build-tag-excluded" (the
+//             toolchain itself excludes it), "symbol-free" (checked but
+//             declares nothing the symbol vocabulary models), or
+//             "selection-unknown" (not in go list's GoFiles; type-checked
+//             syntactically as a best effort). Membership is child-stated:
+//             a file with no file record was NOT seen by the child.
 //   done    — {t, packages, files, diags}
 //
 // Numbers are passed through num()'s \u0001 marker (see emit), exactly
@@ -31,7 +38,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/ast"
-	"go/build/constraint"
 	"go/importer"
 	"go/parser"
 	"go/token"
@@ -48,6 +54,11 @@ import (
 func num(v int) string { return "\u0001" + fmt.Sprint(v) }
 
 var out = bufio.NewWriter(os.Stdout)
+
+// symbolCount tracks emitted symbol records so run() can label files
+// that declare nothing the vocabulary models as verified symbol-free
+// rather than silently uncovered.
+var symbolCount int
 
 // emit one record: {"t":type,"k":v,...}. Values marked by num() are
 // JSON numbers; everything else is emitted as a JSON string.
@@ -90,13 +101,14 @@ func main() {
 
 // pkgExport is one row of `go list -json` output we care about.
 type pkgExport struct {
-	ImportPath string
-	Name       string
-	Export     string
-	Dir        string
-	GoFiles    []string
-	CgoFiles   []string
-	Error      *struct{ Err string }
+	ImportPath     string
+	Name           string
+	Export         string
+	Dir            string
+	GoFiles        []string
+	CgoFiles       []string
+	IgnoredGoFiles []string
+	Error          *struct{ Err string }
 }
 
 // run orchestrates: group files into packages, load dependency export
@@ -123,15 +135,22 @@ func run(absFiles []string) error {
 		dirs[d] = append(dirs[d], f)
 	}
 
-	// Dependency export data: `go list -e -deps -export -json` over the
-	// package dirs. -e keeps going on broken deps; -export hands back
-	// the compiled export file per package for the gc importer.
+	// Toolchain-sourced file selection + dependency export data:
+	// `go list -e -deps -export -json` over the package dirs. -e keeps
+	// going on broken deps; -export hands back the compiled export file
+	// per package for the gc importer; GoFiles/IgnoredGoFiles carry the
+	// toolchain's own build-constraint verdict per directory (//go:build,
+	// GOOS/GOARCH suffixes, cgo) — the authority the extractor must
+	// mirror, not re-approximate with a hand-rolled filter.
 	listArgs := append([]string{"list", "-e", "-deps", "-export", "-json"},
 		dirOrder...)
 	cmd := exec.Command("go", listArgs...)
 	cmd.Env = append(os.Environ(), "PWD="+mustWd())
 	listOut, listErr := cmd.Output()
-	exports := map[string]string{} // import path -> export data file
+	exports := map[string]string{}  // import path -> export data file
+	selected := map[string]string{} // abs file -> dir of its package
+	ignored := map[string]string{}  // abs file -> toolchain-excluded
+	seenDirs := map[string]bool{}   // dirs that go list reported on
 	if listErr == nil {
 		dec := json.NewDecoder(strings.NewReader(string(listOut)))
 		for {
@@ -141,6 +160,16 @@ func run(absFiles []string) error {
 			}
 			if p.Export != "" {
 				exports[p.ImportPath] = p.Export
+			}
+			if p.Dir == "" {
+				continue
+			}
+			seenDirs[p.Dir] = true
+			for _, gf := range p.GoFiles {
+				selected[filepath.Join(p.Dir, gf)] = p.Dir
+			}
+			for _, igf := range p.IgnoredGoFiles {
+				ignored[filepath.Join(p.Dir, igf)] = p.Dir
 			}
 		}
 	} else {
@@ -157,8 +186,16 @@ func run(absFiles []string) error {
 	for _, d := range dirOrder {
 		files := dirs[d]
 		importPath := packageImportPath(d)
-		var syntaxFiles []*ast.File
-		var parsed []*ast.File
+
+		// Toolchain-sourced selection: a file the toolchain itself
+		// excludes gets exactly one file record with the excluded
+		// reason and nothing else. Unknown files (go list data
+		// unavailable for the dir) are parsed as a best effort and
+		// marked selection-unknown so the parent can distinguish
+		// best-effort coverage from authoritative selection.
+		var checked []*ast.File
+		perFileDiags := map[*ast.File]int{}
+		var unknown []*ast.File
 		for _, f := range files {
 			src, err := os.ReadFile(f)
 			if err != nil {
@@ -170,36 +207,44 @@ func run(absFiles []string) error {
 			}
 			if err != nil {
 				diags++
+				perFileDiags[af] = 1
 				fmt.Fprintf(os.Stderr, "go-extractor: %v\n", err)
 			}
-			// Skip files excluded by build constraints (types.Check
-			// rejects them; the file still parsed — emit nothing for
-			// it, mirroring the toolchain's GOOS/GOARCH selection).
-			if !buildTagSelected(af, fset) {
+			if _, listed := selected[f]; listed {
+				checked = append(checked, af)
+			} else if _, excl := ignored[f]; excl {
+				emit("file", "path", f, "reason", "build-tag-excluded",
+					"diags", num(0))
 				continue
+			} else {
+				unknown = append(unknown, af)
+				checked = append(checked, af)
 			}
-			parsed = append(parsed, af)
-			syntaxFiles = append(syntaxFiles, af)
 		}
+		if len(checked) == 0 {
+			continue
+		}
+
+		parsed := checked
 		if len(parsed) == 0 {
 			continue
 		}
 		pkgs++
 
 		info := &types.Info{
-			Defs:      map[*ast.Ident]types.Object{},
-			Uses:      map[*ast.Ident]types.Object{},
+			Defs:       map[*ast.Ident]types.Object{},
+			Uses:       map[*ast.Ident]types.Object{},
 			Selections: map[*ast.SelectorExpr]*types.Selection{},
 		}
 		conf := types.Config{
-			Importer:                  importer,
-			Error:                     func(error) { diags++ },
-			IgnoreFuncBodies:          false,
+			Importer:                 importer,
+			Error:                    func(error) { diags++ },
+			IgnoreFuncBodies:         false,
 			DisableUnusedImportCheck: true,
 		}
 		pkg, _ := conf.Check(importPath, fset, parsed, info)
 
-		for _, af := range syntaxFiles {
+		for _, af := range checked {
 			// Absolute path; the session relativizes against the
 			// package root (the child's cwd is not the workspace).
 			relPath := fset.Position(af.Pos()).Filename
@@ -208,12 +253,36 @@ func run(absFiles []string) error {
 				ipath, _ := strconv.Unquote(imp.Path.Value)
 				emit("import", "path", relPath, "decl", ipath)
 			}
+			before := symbolCount
 			walkDecls(af, info, pkg, fset, relPath, importPath)
+			perFileDiags[af] += 0 // parsed-diags already counted above
+			if symbolCount == before {
+				// Checked but declares nothing the vocabulary
+				// models (e.g. a package-level var only): a
+				// verified-empty verdict, not a parse failure.
+				reason := "symbol-free"
+				if _, isUnknown := fileIsUnknown(unknown, af); isUnknown {
+					reason = "selection-unknown"
+				}
+				emit("file", "path", relPath, "reason", reason,
+					"diags", num(perFileDiags[af]))
+			}
 		}
 	}
 	emit("done", "packages", num(pkgs), "files", num(len(absFiles)),
 		"diags", num(diags))
 	return nil
+}
+
+// fileIsUnknown reports whether af arrived via the best-effort
+// (selection-unknown) path.
+func fileIsUnknown(unknown []*ast.File, af *ast.File) (int, bool) {
+	for i, u := range unknown {
+		if u == af {
+			return i, true
+		}
+	}
+	return -1, false
 }
 
 func mustWd() string {
@@ -244,47 +313,6 @@ func packageImportPath(dir string) string {
 	return parent + "/" + base
 }
 
-// buildTagSelected: false when a //go:build constraint excludes the
-// file for the host platform.
-func buildTagSelected(f *ast.File, fset *token.FileSet) bool {
-	for _, g := range f.Comments {
-		if g.Pos() > f.Package {
-			break
-		}
-		for _, c := range g.List {
-			text := c.Text
-			if !strings.HasPrefix(text, "//go:build") {
-				continue
-			}
-			expr, err := constraint.Parse(text)
-			if err != nil {
-				return true
-			}
-			// Host constraints: linux/amd64, cgo off.
-			keep := expr.Eval(func(tag string) bool {
-				switch tag {
-				case "linux", "unix":
-					return true
-				case "amd64":
-					return true
-				case "gc", "!gccgo":
-					return true
-				case "go1.1", "go1.2", "go1.3", "go1.4", "go1.5", "go1.6",
-					"go1.7", "go1.8", "go1.9", "go1.10", "go1.11", "go1.12",
-					"go1.13", "go1.14", "go1.15", "go1.16", "go1.17", "go1.18",
-					"go1.19", "go1.20", "go1.21", "go1.22", "go1.23", "go1.24":
-					return true
-				}
-				return false
-			})
-			if !keep {
-				return false
-			}
-		}
-	}
-	return true
-}
-
 // walkDecls emits package/import/symbol/edge records for one file.
 func walkDecls(f *ast.File, info *types.Info, pkg *types.Package,
 	fset *token.FileSet, relPath, importPath string) {
@@ -299,6 +327,7 @@ func walkDecls(f *ast.File, info *types.Info, pkg *types.Package,
 					name = rt + "." + name
 				}
 			}
+			symbolCount++
 			emit("symbol", "line", num(fset.Position(d.Pos()).Line),
 				"end", num(fset.Position(d.End()).Line),
 				"kind", kind, "name", name,
@@ -313,6 +342,7 @@ func walkDecls(f *ast.File, info *types.Info, pkg *types.Package,
 				switch s := spec.(type) {
 				case *ast.TypeSpec:
 					kind := typeKind(s, info)
+					symbolCount++
 					emit("symbol", "line", num(fset.Position(s.Pos()).Line),
 						"end", num(fset.Position(s.End()).Line),
 						"kind", kind, "name", s.Name.Name, "sig", "",
@@ -325,6 +355,7 @@ func walkDecls(f *ast.File, info *types.Info, pkg *types.Package,
 								continue
 							}
 							mn := s.Name.Name + "." + m.Names[0].Name
+							symbolCount++
 							emit("symbol", "line", num(fset.Position(m.Pos()).Line),
 								"end", num(fset.Position(m.End()).Line),
 								"kind", "method", "name", mn, "sig", "",
