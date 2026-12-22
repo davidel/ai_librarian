@@ -11,7 +11,9 @@
 
 Give your AI coding agent a librarian: a durable, searchable index of
 your private code, so it stops reinventing wheels that already exist
-in your own libraries.
+in your own libraries. Index your libraries once; your agent then
+searches them in natural language and reads only the code it chose —
+through the CLI or over MCP — with no database server required.
 
 ## The problem
 
@@ -537,47 +539,68 @@ The agent gets exactly two tools, mirroring the CLI:
 ## Languages
 
 Every package and symbol carries a canonical language key, and
-searches name one (`--lang cpp`, `--lang python`, `--lang js`, …) —
-the full set is `cpp`, `go`, `java`, `js`, `python`, `rust`, `sv`,
-`ts`. These keys are discovered at index time, not configured: see
-[Index a library](#2-index-a-library) for how a package's language
-set is inferred. `--lang` is only about narrowing the query — it
-never tells the indexer what language it is looking at.
-Today, adapters exist for **Python, C++, JavaScript,
-TypeScript, Rust, SystemVerilog, and Java**; the remaining key (`go`)
-is reserved for a future adapter, so there is nothing to index in
-that language yet.
-C++ parsing uses libclang semantics (the `index` extra) with
-tree-sitter for structure; Python uses tree-sitter alone (there is no
-stdlib `ast` fallback); SystemVerilog uses the slang (pyslang)
-elaboration pass (`.sv`, `.svh`, `.v`, `.vh`) covering modules,
-interfaces, packages, classes, tasks/functions, prototypes, DPI
-imports, and module instantiations; JavaScript uses an in-process
-tree-sitter adapter (`.js`, `.mjs`, `.cjs`, `.jsx`) covering ESM and
-CommonJS imports
-(including `@scope/pkg` roots and Node builtins), functions, classes,
-arrow functions, and top-level bindings; TypeScript rides the same
-npm/Node import machinery (`.ts`, `.tsx`, `.mts`, `.cts`) and adds
-interfaces, type aliases, enums (members as symbols), abstract
-classes, namespaces, ambient `declare` blocks, `.d.ts` declaration
-sources (`has_body=False`, the C++ header convention), and tsconfig
-`paths`/`baseUrl` alias resolution; Rust uses an in-process
-tree-sitter adapter (`.rs`) with one lane per crate keyed
-`rust:<crate name>` from `Cargo.toml` — module-tree symbol paths
-(2015 `mod.rs` and 2018-style layouts), use-tree flattening
-(`use a::b::{c, d as e}` → one root per leaf, aliases attribution-only,
-`self` collapses to the parent, wildcards root at the module),
-`crate::`/`super::`/`self::` resolution, `mod m;` → `m.rs`/`m/mod.rs`
-file binding, trait impls (trait recorded in the signature, methods
-qualified `Type::method`), and `pub use` re-exports as import roots
-(never duplicate symbol rows); Java uses the JDK Compiler Tree API in
-a spawned JVM child (`.java`; needs a JDK — `javac` — on PATH) with
-one whole-package semantic pass per batch: resolved call edges only
-(builtin `java.*`/`javax.*` runtime noise is dropped in the child),
-records as `struct`, enums as `class`, interfaces as `interface`,
-constructors named `Owner.ownerShort`, imports grouped under `java`
-with the `static` keyword folded into the spelling, and package-decl
-import roots with `"observed"` provenance.
+searches can narrow on it (`--lang python`, `--lang cpp`, …). The
+full set of keys is `cpp`, `go`, `java`, `js`, `python`, `rust`, `sv`,
+`ts`.
+
+Two things worth knowing up front:
+
+- **Languages are discovered, not configured.** The indexer infers
+  each package's language set from what it finds on disk — see
+  [Index a library](#2-index-a-library). `--lang` only narrows the
+  query; it never tells the indexer what language a file is.
+- **Not every key has an adapter yet.** Today you can index Python,
+  C++, JavaScript, TypeScript, Rust, SystemVerilog, and Java. The
+  `go` key is reserved for a future adapter, so there is nothing to
+  index in Go yet.
+
+What each adapter captures:
+
+- **Python** (`.py`) — functions, classes, and methods, with imports
+  and call edges resolved within the indexed tree. Parsing uses
+  tree-sitter only; there is no stdlib `ast` fallback.
+- **C++** (`.cc`, `.hh`, …) — libclang semantics via the `index`
+  extra, with tree-sitter for structure. See [Install](#install) for
+  the extra.
+- **JavaScript** (`.js`, `.mjs`, `.cjs`, `.jsx`) — functions, classes,
+  arrow functions, and top-level bindings, plus ESM and CommonJS
+  imports (including `@scope/pkg` roots and Node builtins).
+- **TypeScript** (`.ts`, `.tsx`, `.mts`, `.cts`) — everything the
+  JavaScript adapter captures, plus interfaces, type aliases, enums
+  (members as symbols), abstract classes, namespaces, ambient
+  `declare` blocks, and tsconfig `paths`/`baseUrl` alias resolution.
+  `.d.ts` files are indexed as declaration sources (no bodies), the
+  same convention as C++ headers.
+- **Rust** (`.rs`) — one lane per crate, keyed `rust:<crate name>`
+  from `Cargo.toml`. Symbol paths follow the module tree (both 2015
+  `mod.rs` and 2018-style layouts), `use` trees are flattened so
+  `use a::b::{c, d as e}` yields one import root per leaf, and
+  `crate::`/`super::`/`self::` paths are resolved to files. Trait
+  impls record the trait in the signature with methods qualified as
+  `Type::method`; `pub use` re-exports become import roots rather
+  than duplicate symbols.
+- **SystemVerilog** (`.sv`, `.svh`, `.v`, `.vh`) — modules,
+  interfaces, packages, classes, tasks/functions, prototypes, DPI
+  imports, and module instantiations, via the slang (pyslang)
+  elaboration pass.
+- **Java** (`.java`) — resolved call edges from a whole-package
+  semantic pass (builtin `java.*`/`javax.*` runtime noise is
+  dropped). Records are indexed as `struct`, enums as `class`,
+  interfaces as `interface`, and constructors as `Owner.ownerShort`.
+  Requires a JDK (`javac` on PATH); see [Install](#install).
+
+<details>
+<summary>Adapter internals (for the curious)</summary>
+
+Rust aliases in use-trees are attribution-only and `self` collapses
+to the parent module; wildcards root at the containing module, and
+`mod m;` binds to `m.rs` or `m/mod.rs`. Java imports are grouped
+under the `java` language key with the `static` keyword folded into
+the spelling, and package declarations become import roots with
+`"observed"` provenance. The Java pass runs in a spawned JVM child,
+one batch per package.
+
+</details>
 
 ## What search and fetch return
 
