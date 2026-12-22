@@ -7,8 +7,11 @@ are constructed here, never received over the wire (they are
 unpicklable by design, and the boundary enforces the c58512a rule) —
 parses and walks the package closure, and sends back a Reply of plain
 data. The ``backend`` discriminator routes ``"slang"`` requests to
-``parsing/sv/sv_session.py`` (pyslang, imported only in that branch);
-everything else takes the clang path unchanged.
+``parsing/sv/sv_session.py`` (pyslang, imported only in that branch),
+``"java"`` to ``parsing/java/java_session.py`` (JDK extractor child),
+``"go"`` to ``parsing/go/go_session.py`` (go/types extractor child) —
+each imported only in its branch; everything else takes the clang
+path unchanged.
 
 ``serve_loop`` is the persistent-pool variant (parsing/pool.py): the
 same ``serve`` one request at a time, for as long as the pipe stays
@@ -68,6 +71,8 @@ def _run(request, conn):
     return _run_slang(request, conn)
   if backend == "java":
     return _run_java(request, conn)
+  if backend == "go":
+    return _run_go(request, conn)
   return _run_clang(request, conn)
 
 
@@ -128,6 +133,23 @@ def _run_java(request, conn):
       conn.send(("hb", done, list(batch_files)))
 
   return run_java_session(
+      request.package_root,
+      files=request.files,
+      heartbeat=heartbeat,
+  )
+
+
+def _run_go(request, conn):
+  """Go session branch: the go/types extractor is spawned only here,
+  in the child (the parent never needs a Go toolchain)."""
+  from ai_librarian.parsing.go.go_session import run_go_session
+
+  def heartbeat(done, batch_files):
+    """Forward a progress heartbeat to the parent over the pipe."""
+    if conn is not None:
+      conn.send(("hb", done, list(batch_files)))
+
+  return run_go_session(
       request.package_root,
       files=request.files,
       heartbeat=heartbeat,

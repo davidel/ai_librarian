@@ -63,6 +63,31 @@ def _jdk_available():
   return result.returncode == 0
 
 
+def _go_available():
+  """Whether the Go toolchain is on PATH (probe via subprocess only).
+
+  The parent process must never import anything Go; the probe is an
+  availability check only — the parse child builds and spawns the
+  go/types extractor. Mirrors the JDK gate: a worker-backed language
+  whose toolchain is missing is a hard capability gap, not a silent
+  degradation.
+
+  Returns:
+    bool: True when ``go version`` exits 0 within the timeout.
+  """
+  try:
+    result = subprocess.run(
+        ["go", "version"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+  except (OSError, subprocess.SubprocessError):
+    return False
+  return result.returncode == 0
+
+
 def _slang_available(adapter_cls):
   """Whether the slang backend module is importable (never imported here).
 
@@ -495,6 +520,10 @@ class ParseStage:
             f"java indexing requires a JDK (javac): install OpenJDK "
             f"(e.g. apt-get install -y openjdk-25-jdk-headless) — package "
             f"{self._package.package_id} cannot be parsed")
+      if adapter_cls.WORKER_KIND == "go" and not _go_available():
+        raise IndexingError(f"go indexing requires the Go toolchain: install golang-go "
+                            f"(e.g. apt-get install -y golang-go) — package "
+                            f"{self._package.package_id} cannot be parsed")
     ctx = self._parse_context()
     (results, parsed, parse_exceptions, zero_symbol_files,
      present_files) = self._walk_and_parse(state, ctx)

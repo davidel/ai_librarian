@@ -41,8 +41,10 @@ anchor_edges:
   - ["local:go-version|github.com/hashicorp/go-version::parseSingle",
      "local:go-version|github.com/hashicorp/go-version::NewVersion"]
 store:
-  # Tight floors against the pinned sha (actual: 117 symbols, 62 edges).
-  symbols_min: 110
-  edges_min: 55
+  # Tight floors against the pinned sha (actual: 108 symbols, 67 edges
+  # under the go/types session — fewer syntax-only rows than the old
+  # tree-sitter walk, more *resolved* edges).
+  symbols_min: 106
+  edges_min: 65
   completion_markers: true
 dep_tree_hash_stable: true

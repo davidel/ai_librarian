@@ -8,5 +8,8 @@ build/
 # Compiled Java extractor classes (built lazily by java_session)
 src/ai_librarian/parsing/java/_classes/
 
+# Compiled Go extractor binary (built lazily by go_session)
+src/ai_librarian/parsing/go/_bin/
+
 # Websearch page cache
 .url_cache/
