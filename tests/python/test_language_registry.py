@@ -35,10 +35,12 @@ def test_bootstrap_populates_registry_in_canonical_order():
   assert canonical_languages() == ("python", "js", "ts", "cpp", "rust", "go", "sv",
                                    "java")
   assert languages() == canonical_languages()
-  # Java registers no profile (like sv): JDK builtin roots are parsing
-  # behavior on the adapter, not curated ecosystem knowledge.
-  assert set(PROFILES.language_names()) == {"python", "cpp", "js", "ts", "rust", "go"}
-  assert "java" not in PROFILES.language_names()
+  # Every language ships a profile: curated ecosystem knowledge per
+  # the profile rule (an LLM-trained corpus allowlist), including the
+  # deliberately thin SV list.
+  assert (set(PROFILES.language_names()) == {
+      "python", "cpp", "js", "ts", "rust", "go", "sv", "java"
+  })
 
 
 def test_bootstrap_is_idempotent():
@@ -74,9 +76,9 @@ def test_dispatch_agrees_on_adapter_identity():
       assert get_adapter(f"file{extension}") is adapter_cls
 
 
-def test_unknown_language_profile_falls_back_to_base():
+def test_unknown_tag_profile_falls_back_to_base_language_profile():
   ensure_registered()
-  profile = profile_for_language("sv")
+  profile = profile_for_language("made_up")
   assert profile is LanguageProfile
   assert (profile.classify_module("whatever") is ModuleClassification.UNLISTED)
 
