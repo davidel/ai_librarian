@@ -37,6 +37,9 @@ jobs:
           # Headless JDK for the Java adapter tests (javac + java on
           # PATH; no GUI/AWT bits needed).
           sudo apt-get install -y openjdk-25-jdk-headless
+          # Go toolchain for the Go adapter tests (go on PATH builds
+          # and spawns the go/types extractor child).
+          sudo apt-get install -y golang-go
       - name: Install toolchain (python packages)
         run: |
           python -m pip install --upgrade pip
@@ -63,7 +66,7 @@ jobs:
       - name: Verify indexing toolchain present
         run: |
           set -euo pipefail
-          for tool in gcc clang make cmake meson ninja compiledb bazel javac; do
+          for tool in gcc clang make cmake meson ninja compiledb bazel javac go; do
             command -v "$tool"
           done
       - name: Verify dependency tree
