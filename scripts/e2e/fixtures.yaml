@@ -126,6 +126,10 @@ fetch:
     url: https://github.com/google/gson
     sha: e44a74aa314719656369f5f6773fe0d358f8a8cd
     workspace: gson/src/main/java
+  go-version:
+    url: https://github.com/hashicorp/go-version
+    sha: 5ca63ba49818bf0b8776df7976f57420f3ac169b
+    workspace: .
 
 providers:
   greenlet:
@@ -165,6 +169,7 @@ fixtures:
   demo-ts: [ts, demo-ts]
   demo-rust: [rust, demo-rust]
   demo-go: [go, demo-go]
+  go-version: [go, go-version]
   javapoet: [java, javapoet]
   gson: [java, gson]
   tiny-gpu: [sv, tiny-gpu]

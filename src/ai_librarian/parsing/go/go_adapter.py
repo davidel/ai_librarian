@@ -480,7 +480,7 @@ class GoAdapter(LanguageAdapter):
             docstring=docstring,
             leading_comments="",
             parent_symbol_id=None,
-            calls=tuple(self._collect_calls(node, source, import_aliases)),
+            calls=tuple(self._collect_calls(node, source, file_path, import_aliases)),
             dynamic_calls=(),
             keywords=(),
         )
@@ -596,7 +596,7 @@ class GoAdapter(LanguageAdapter):
       head = head[:117] + "..."
     return head or name
 
-  def _collect_calls(self, node, source, import_aliases):
+  def _collect_calls(self, node, source, file_path, import_aliases):
     """Statically-spelled callees inside one function body (CallEdges).
 
     A ``selector_expression`` callee whose qualifier is a *package
@@ -610,7 +610,11 @@ class GoAdapter(LanguageAdapter):
     variable) stays as-written evidence: method calls through a
     variable receiver stay ``namespace`` with the written spelling —
     the graph resolves through the type lane, same policy as Rust's
-    ``Type::method``. A bare ``identifier`` callee is a plain call.
+   ``Type::method``. A bare ``identifier`` callee is a plain call
+   resolved at parse time into the qualified-name syntax (Go's flat
+   package scope puts every same-package name under the file's own
+   import-path prefix — the graph's plain-call rung cannot guess a
+   ``::`` prefix, since its module-scope candidate joins with a dot).
     """
     calls = []
     stack = [node]
@@ -641,8 +645,15 @@ class GoAdapter(LanguageAdapter):
                     CallEdge(callee_name=_node_text(callee, source).strip(),
                              call_kind="namespace"))
             elif callee.type == "identifier":
+              bare = _node_text(callee, source).strip()
+              prefix = self.module_prefix(file_path)
+              # Same-package bare call: mint the callee in the
+              # qualified-name syntax ({module/path}::{bare}) the
+              # graph's as-written rung matches. Builtins (len, append)
+              # and type conversions mint the bare name; they can never
+              # match a local symbol and resolve as evidence.
               calls.append(
-                  CallEdge(callee_name=_node_text(callee, source).strip(),
+                  CallEdge(callee_name=(f"{prefix}::{bare}" if prefix else bare),
                            call_kind="plain"))
         if child.type not in ("function_declaration", "func_literal"):
           stack.append(child)

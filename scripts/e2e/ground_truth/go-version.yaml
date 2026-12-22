@@ -1,0 +1,48 @@
+# Fixture: go-version — hashicorp/go-version, pinned upstream.
+#
+# A real, idiomatic Go library at meaningful scale (~2.1k LOC, three
+# source files + three test files, single flat package) whose module
+# path doubles as the import root. Exercises what the minimal demo-go
+# fixture cannot:
+#
+# * module-path qualified names at scale (81 symbols probed): every
+#   symbol id is prefixed ``github.com/hashicorp/go-version``.
+# * receiver methods with pointer receivers (``Version.Compare``,
+#   ``Constraint.Check``) against upstream naming, not ours.
+# * cross-file package-qualified call edges (``parseSingle`` in
+#   constraint.go calls ``NewVersion`` in version.go) — the as-written
+#   namespace rung of the call graph at >100-edge scale.
+# * the stdlib builtin ladder across 7 roots (fmt, regexp, strconv,
+#   strings, sync, sort, database/sql/driver) — all KNOWN, zero
+#   external websearch lanes offline.
+# * idiomatic patterns the hand-written fixtures lack: sync.Once,
+#   func-typed types (constraintFunc), defined slice types
+#   (Constraints), sort.Interface impl (Collection), database/sql
+#   driver methods.
+#
+# Test files are deliberately indexed: for a library, the tests are
+# the public-API consumer surface.
+language: go
+workspace: .
+expected_files_present:
+  - version.go
+  - constraint.go
+  - version_collection.go
+parse_error_threshold: 0
+headline_symbols:
+  - local:go-version|github.com/hashicorp/go-version::Version
+  - local:go-version|github.com/hashicorp/go-version::NewVersion
+  - local:go-version|github.com/hashicorp/go-version::Version.Compare
+  - local:go-version|github.com/hashicorp/go-version::NewConstraint
+  - local:go-version|github.com/hashicorp/go-version::Collection
+anchor_edges:
+  - ["local:go-version|github.com/hashicorp/go-version::NewVersion",
+     "local:go-version|github.com/hashicorp/go-version::newVersion"]
+  - ["local:go-version|github.com/hashicorp/go-version::parseSingle",
+     "local:go-version|github.com/hashicorp/go-version::NewVersion"]
+store:
+  # Tight floors against the pinned sha (actual: 117 symbols, 62 edges).
+  symbols_min: 110
+  edges_min: 55
+  completion_markers: true
+dep_tree_hash_stable: true
