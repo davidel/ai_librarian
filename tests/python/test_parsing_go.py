@@ -146,8 +146,17 @@ def test_parse_records_call_edges(tmp_path):
       for symbol in adapter.parse(["main.go"])["main.go"].symbols
   }
   announce_calls = [edge.callee_name for edge in by_name["Announce"].calls]
-  assert "fmt.Sprint" in announce_calls
-  assert "util.Greeting" in announce_calls
+  # Package-qualified calls mint the callee in qualified-name syntax:
+  # the alias (or last path segment) resolves through the file's own
+  # import specs, so the graph's as-written rung matches directly.
+  assert "fmt::Sprint" in announce_calls
+  assert "example.com/demo/util::Greeting" in announce_calls
+  assert "fmt.Sprint" not in announce_calls
+  assert "util.Greeting" not in announce_calls
+  # Aliased imports rebind the local name (``m`` → ``math/rand``).
+  run_calls = [edge.callee_name for edge in by_name["Config.Run"].calls]
+  assert "math/rand::Int" in run_calls
+  assert "m.Int" not in run_calls
 
 
 def test_doc_comment_attached(tmp_path):

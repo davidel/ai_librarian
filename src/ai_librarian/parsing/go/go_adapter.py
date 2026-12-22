@@ -235,16 +235,26 @@ class GoAdapter(LanguageAdapter):
       return base
     return f"{base}/{directory}"
 
-  def local_module_names(self):
-    """Names this package's own imports may be spelled with.
+  def local_module_names(self, rel_path, package_root):
+    """Import-path anchors one ``.go`` file contributes (gate ladder).
 
-    The module path (what sibling directories import) plus the
-    directory name (rootless single-package snapshots).
+    The file's own import-path prefix (module path + its directory
+    parts, ``util/greet.go`` in module ``demo-go`` → ``demo-go/util``)
+    plus every ancestor chain (``demo-go``) — the same widening the
+    Go import ladder uses in reverse: a sibling file's
+    ``import "demo-go/util"`` matches at the declared anchor.
+    Rootless single-package snapshots (no go.mod) contribute the
+    directory name the same way ``module_prefix`` derives one.
     """
-    names = ()
-    if self._module_path:
-      names += (self._module_path,)
-    return names + (os.path.basename(self.package_root),)
+    del package_root
+    prefix = self.module_prefix(rel_path)
+    if not prefix:
+      return ()
+    segments = prefix.split("/")
+    anchors = []
+    for depth in range(len(segments), 0, -1):
+      anchors.append("/".join(segments[:depth]))
+    return tuple(anchors)
 
   def include_candidates(self, raw_import, including_rel, include_dirs):
     """No include-dir grammar: Go imports resolve by path prefix only.
@@ -352,19 +362,55 @@ class GoAdapter(LanguageAdapter):
     prefix = self.module_prefix(file_path)
     symbols = []
     imports = []
+    import_aliases = {}
     for node in root.named_children:
       if node.type == "import_declaration":
         imports.extend(self._flatten_import(node, source))
+        import_aliases.update(self._import_aliases(node, source))
         continue
       if node.type in _DECLARATION_TYPES:
         symbols.extend(
-            self._extract_declaration(node, source, file_path, prefix, comments))
+            self._extract_declaration(node, source, file_path, prefix, comments,
+                                      import_aliases))
     header = self._collect_header(root, source)
     return ParseResult(
         symbols=symbols,
         module_imports=ModuleImports.build(imports={"go": imports}),
         module_header=header,
     )
+
+  def _import_aliases(self, node, source):
+    """Alias → import-path map for package-qualified call resolution.
+
+    Go's package-qualified lookup binds the *local* name: the alias
+    when written (``m "math/rand"`` → ``m``), the last path segment
+    otherwise (``"math/rand"`` → ``rand``). Dot and blank imports
+    bind no package-qualified name and are skipped.
+    """
+    aliases = {}
+    stack = [node]
+    while stack:
+      spec = stack.pop()
+      if spec.type in ("import_declaration", "import_spec_list"):
+        stack.extend(spec.named_children)
+        continue
+      if spec.type != "import_spec":
+        continue
+      path = None
+      alias = None
+      for child in spec.named_children:
+        if child.type in ("package_identifier", "dot", "blank"):
+          alias = _node_text(child, source).strip()
+        elif child.type == "interpreted_string_literal":
+          for piece in child.named_children:
+            if piece.type == "interpreted_string_literal_content":
+              path = _node_text(piece, source).strip().strip('"').strip("`")
+      if not path:
+        continue
+      if alias in (".", "_"):
+        continue
+      aliases[alias or path.rsplit("/", 1)[-1]] = path
+    return aliases
 
   def _flatten_import(self, node, source):
     """All module paths of one ``import_declaration``.
@@ -391,7 +437,8 @@ class GoAdapter(LanguageAdapter):
           break
     return paths
 
-  def _extract_declaration(self, node, source, file_path, prefix, comments):
+  def _extract_declaration(self, node, source, file_path, prefix, comments,
+                           import_aliases):
     """One top-level declaration → symbol(s).
 
     Functions and methods yield ``function`` rows; ``type`` blocks
@@ -399,12 +446,14 @@ class GoAdapter(LanguageAdapter):
     and var blocks yield one ``global`` row per spec name.
     """
     if node.type in ("function_declaration", "method_declaration"):
-      return self._extract_function(node, source, file_path, prefix, comments)
+      return self._extract_function(node, source, file_path, prefix, comments,
+                                    import_aliases)
     if node.type == "type_declaration":
       return self._extract_type(node, source, file_path, prefix)
     return self._extract_value_block(node, source, file_path, prefix)
 
-  def _extract_function(self, node, source, file_path, prefix, comments):
+  def _extract_function(self, node, source, file_path, prefix, comments,
+                        import_aliases):
     """Function or method → one symbol; methods qualify via receiver."""
     name_node = node.child_by_field_name("name")
     if name_node is None:
@@ -431,7 +480,7 @@ class GoAdapter(LanguageAdapter):
             docstring=docstring,
             leading_comments="",
             parent_symbol_id=None,
-            calls=tuple(self._collect_calls(node, source)),
+            calls=tuple(self._collect_calls(node, source, import_aliases)),
             dynamic_calls=(),
             keywords=(),
         )
@@ -547,16 +596,21 @@ class GoAdapter(LanguageAdapter):
       head = head[:117] + "..."
     return head or name
 
-  def _collect_calls(self, node, source):
+  def _collect_calls(self, node, source, import_aliases):
     """Statically-spelled callees inside one function body (CallEdges).
 
-    A ``selector_expression`` callee (``fmt.Println(..)``,
-    ``s.Run()``) is a qualified call with kind ``namespace`` (the
-    graph's as-written rung matches Go's package-qualified lookup);
-    a bare ``identifier`` callee is a plain call. Method calls through
-    a variable receiver (``t.Run()``) stay ``namespace`` as-written —
+    A ``selector_expression`` callee whose qualifier is a *package
+    alias* (``fmt.Println(..)``, ``util.Greeting(..)``) resolves to a
+    fully-qualified ``<import-path>::<leaf>`` callee (kind
+    ``namespace``) — Go's package-qualified lookup, phrased in the
+    qualified-name syntax the graph's as-written rung matches.
+    Aliasing (``m "math/rand"``) and dot/blank imports rebind the
+    local name, so the alias→path map is built from the file's own
+    import specs. An unresolvable qualifier (``s.Run()`` — s is a
+    variable) stays as-written evidence: method calls through a
+    variable receiver stay ``namespace`` with the written spelling —
     the graph resolves through the type lane, same policy as Rust's
-    ``Type::method``.
+    ``Type::method``. A bare ``identifier`` callee is a plain call.
     """
     calls = []
     stack = [node]
@@ -567,9 +621,25 @@ class GoAdapter(LanguageAdapter):
           callee = child.child_by_field_name("function")
           if callee is not None:
             if callee.type == "selector_expression":
-              calls.append(
-                  CallEdge(callee_name=_node_text(callee, source).strip(),
-                           call_kind="namespace"))
+              qualifier_node = callee.child_by_field_name("operand")
+              leaf_node = callee.child_by_field_name("field")
+              qualifier = (_node_text(qualifier_node, source).strip()
+                           if qualifier_node is not None else "")
+              leaf = (_node_text(leaf_node, source).strip()
+                      if leaf_node is not None else "")
+              path = import_aliases.get(qualifier)
+              if path and leaf:
+                # Package-qualified call: mint the callee in the
+                # qualified-name syntax (``demo-go/util::Greeting``)
+                # the graph's as-written namespace rung matches.
+                calls.append(
+                    CallEdge(callee_name=f"{path}::{leaf}", call_kind="namespace"))
+              else:
+                # Variable receiver or unknown package: keep the
+                # as-written spelling as evidence.
+                calls.append(
+                    CallEdge(callee_name=_node_text(callee, source).strip(),
+                             call_kind="namespace"))
             elif callee.type == "identifier":
               calls.append(
                   CallEdge(callee_name=_node_text(callee, source).strip(),

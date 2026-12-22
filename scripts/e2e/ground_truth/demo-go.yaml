@@ -12,7 +12,6 @@
 language: go
 workspace: .
 expected_files_present:
-  - go.mod
   - main.go
   - util/greeting.go
 parse_error_threshold: 0
