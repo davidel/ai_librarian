@@ -60,11 +60,14 @@ def serve(request, conn=None):
 
 
 def _run(request, conn):
-  """Dispatch one ParseRequest to its backend branch (clang/slang)."""
+  """Dispatch one ParseRequest to its backend branch (clang/slang/java)."""
   if not isinstance(request, ParseRequest):
     raise TypeError(f"ParseRequest expected, got {type(request).__name__}")
-  if (getattr(request, "backend", None) or "clang") == "slang":
+  backend = getattr(request, "backend", None) or "clang"
+  if backend == "slang":
     return _run_slang(request, conn)
+  if backend == "java":
+    return _run_java(request, conn)
   return _run_clang(request, conn)
 
 
@@ -103,6 +106,30 @@ def _run_slang(request, conn):
       files=request.files,
       defines=request.defines,
       include_dirs=request.sv_include_dirs,
+      heartbeat=heartbeat,
+  )
+
+
+def _run_java(request, conn):
+  """Java branch: spawn the JDK extractor as a grandchild subprocess.
+
+  The parse child (a fresh Python interpreter) itself spawns ``java``
+  to run the Compiler-Tree-API extractor; the parent process still
+  never touches Java. Files are passed as argv paths (the extractor
+  reads them from disk itself — no texts on the wire), NDJSON records
+  come back on stdout, and javac diagnostics are drained on stderr so
+  they never pollute the record stream.
+  """
+  from ai_librarian.parsing.java.java_session import run_java_session
+
+  def heartbeat(done, batch_files):
+    """Forward a progress heartbeat to the parent over the pipe."""
+    if conn is not None:
+      conn.send(("hb", done, list(batch_files)))
+
+  return run_java_session(
+      request.package_root,
+      files=request.files,
       heartbeat=heartbeat,
   )
 

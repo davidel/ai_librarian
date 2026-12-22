@@ -13,6 +13,7 @@ import hashlib
 import importlib.util
 import logging
 import os
+import subprocess
 
 from ai_librarian.indexer.errors import IndexingError
 from ai_librarian.indexer.include_index import include_dirs_from_flags
@@ -34,6 +35,32 @@ from ai_librarian.parsing.language_registry import (
 )
 
 _LOG = logging.getLogger(__name__)
+
+
+def _jdk_available():
+  """Whether a Java compiler is on PATH (probe via subprocess only).
+
+  The parent process must never import anything Java; the probe is an
+  availability check only — the parse child spawns ``javac``/``java``.
+  Mirrors the slang capability gate: a worker-backed language whose
+  toolchain is missing is a hard capability gap, not a silent
+  degradation, so the caller gets an install hint instead of empty
+  results.
+
+  Returns:
+    bool: True when ``javac -version`` exits 0 within the timeout.
+  """
+  try:
+    result = subprocess.run(
+        ["javac", "-version"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+  except (OSError, subprocess.SubprocessError):
+    return False
+  return result.returncode == 0
 
 
 def _slang_available(adapter_cls):
@@ -463,6 +490,11 @@ class ParseStage:
         raise IndexingError(f"sv indexing requires pyslang: install the indexer extra "
                             f"(pip install 'ai-librarian[index]') — package "
                             f"{self._package.package_id} cannot be parsed")
+      if adapter_cls.WORKER_KIND == "java" and not _jdk_available():
+        raise IndexingError(
+            f"java indexing requires a JDK (javac): install OpenJDK "
+            f"(e.g. apt-get install -y openjdk-25-jdk-headless) — package "
+            f"{self._package.package_id} cannot be parsed")
     ctx = self._parse_context()
     (results, parsed, parse_exceptions, zero_symbol_files,
      present_files) = self._walk_and_parse(state, ctx)
