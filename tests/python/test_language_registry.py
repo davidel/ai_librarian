@@ -29,12 +29,15 @@ def test_bootstrap_populates_registry_in_canonical_order():
   # Canonical order = registration order (see ensure_registered's
   # import sequence); languages() and adapter_classes() must agree
   # with canonical_languages() on both content and order.
-  assert set(languages()) == {"python", "js", "ts", "cpp", "rust", "sv"}
+  assert set(languages()) == {"python", "js", "ts", "cpp", "rust", "sv", "java"}
   assert [cls.LANGUAGE_NAME for cls in adapter_classes()
-         ] == ["python", "js", "ts", "cpp", "rust", "sv"]
-  assert canonical_languages() == ("python", "js", "ts", "cpp", "rust", "sv")
+         ] == ["python", "js", "ts", "cpp", "rust", "sv", "java"]
+  assert canonical_languages() == ("python", "js", "ts", "cpp", "rust", "sv", "java")
   assert languages() == canonical_languages()
+  # Java registers no profile (like sv): JDK builtin roots are parsing
+  # behavior on the adapter, not curated ecosystem knowledge.
   assert set(PROFILES.language_names()) == {"python", "cpp", "js", "ts", "rust"}
+  assert "java" not in PROFILES.language_names()
 
 
 def test_bootstrap_is_idempotent():
@@ -52,10 +55,12 @@ def test_extension_and_language_dispatch_after_bootstrap():
   assert get_adapter("rtl/top.sv") is not None
   assert get_adapter("rtl/defs.svh") is not None
   assert get_adapter("src/main.rs") is not None
+  assert get_adapter("src/Payment.java") is not None
   assert adapter_for_language("python") is not None
   assert adapter_for_language("cpp") is not None
   assert adapter_for_language("rust") is not None
   assert adapter_for_language("sv") is not None
+  assert adapter_for_language("java") is not None
   assert get_adapter("notes.txt") is None
 
 
