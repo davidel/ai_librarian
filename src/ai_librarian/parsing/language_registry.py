@@ -285,9 +285,10 @@ def ensure_registered():
   from ai_librarian.parsing.cpp import register as _cpp_register
   from ai_librarian.parsing.rust import register as _rust_register
   from ai_librarian.parsing.sv import register as _sv_register
+  from ai_librarian.parsing.java import register as _java_register
 
   del (_python_register, _js_register, _ts_register, _cpp_register, _rust_register,
-       _sv_register)  # import side effect
+       _sv_register, _java_register)  # import side effect
   return REGISTRY, PROFILES
 
 
