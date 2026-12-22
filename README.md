@@ -71,12 +71,15 @@ providers:
   openrouter:
     base_url: "https://openrouter.ai/api/v1"
     api_key_env: "OPENROUTER_API_KEY"
+  openai:
+    base_url: "https://api.openai.com/v1"
+    api_key_env: "OPENAI_API_KEY"
 
 llm:
   indexer_llm:
     model: "openrouter:some-good-chat-model"
     embedding:
-      model: "openai/text-embedding-3-small"
+      model: "openai:text-embedding-3-small"
       dimension: 1536
   query_llm:
     model: "openrouter:some-fast-chat-model"
@@ -95,6 +98,16 @@ profile's chat model unless you give the profile its own
 `embedding:` block, as above; the dimension must match the
 embedder, and once a store exists its dimension and model are
 pinned, so reopening it with different ones is refused.
+
+Model strings carry a provider prefix (`openrouter:`, `openai:`,
+`ollama:`) that must name a `[providers.*]` entry — that is where the
+base URL and the API key environment variable come from (the config
+never holds the key itself). A model string whose prefix matches no
+declared provider is sent to the profile's default endpoint, a local
+OpenAI-compatible server (`http://localhost:11434/v1`, i.e. Ollama
+out of the box) with no credentials. There is no implicit fallback to
+`OPENAI_API_KEY`: to reach OpenAI, declare the provider and use the
+`openai:` prefix, as above.
 
 The CLI selects the config file with `--config-file` (YAML,
 JSON, or TOML, detected by extension).
@@ -395,6 +408,7 @@ local model — that is the comma-stack from above doing the work.
 
 ```Shell
 export OPENROUTER_API_KEY="sk-or-..."   # the config only names the *env var*
+export OPENAI_API_KEY="sk-..."          # only if you use OpenAI embeddings
 ollama pull llama3.1:8b                 # the fallback
 ```
 
@@ -404,12 +418,15 @@ providers:
   openrouter:
     base_url: "https://openrouter.ai/api/v1"
     api_key_env: "OPENROUTER_API_KEY"   # name, not the key itself
+  openai:
+    base_url: "https://api.openai.com/v1"
+    api_key_env: "OPENAI_API_KEY"
 
 llm:
   indexer_llm:
     model: "openrouter:some-good-chat-model,llama3.1:8b"
     embedding:
-      model: "openai/text-embedding-3-small"
+      model: "openai:text-embedding-3-small"
       dimension: 1536
   query_llm:
     model: "openrouter:some-fast-chat-model"
@@ -432,7 +449,19 @@ annotated in [`config.example.yaml`](config.example.yaml).
 ai-librarian --config-file ~/etc/ai_librarian.yaml index ~/code/mylib
 ```
 
-That indexes one package. `auto-index` instead walks the
+That indexes one package. Language discovery is automatic: the index
+command takes no language flag. Each language adapter declares the
+manifest files it recognizes (`pyproject.toml`, `setup.py`,
+`CMakeLists.txt`, `conanfile.py`, …), and a manifest match wins
+outright; with no recognizable manifest, a census of source-file
+extensions decides. A package may carry several languages — a
+pybind11 kit indexes as `python` and `cpp`, with the first one as
+primary — and every symbol is tagged with its own language. If
+neither manifest nor extensions are recognized (a pure-Go tree, say),
+indexing fails with a clear error, since there is no adapter to parse
+it anyway.
+
+`auto-index` instead walks the
 package's external dependencies as it resolves them and indexes
 those too, until it reaches a fixpoint or the configured cap
 (`auto_index_max_packages`).
@@ -508,7 +537,11 @@ The agent gets exactly two tools, mirroring the CLI:
 Every package and symbol carries a canonical language key, and
 searches name one (`--lang cpp`, `--lang python`, `--lang js`, …) —
 the full set is `cpp`, `go`, `java`, `js`, `python`, `rust`, `sv`,
-`ts`. Today, adapters exist for **Python, C++, JavaScript,
+`ts`. These keys are discovered at index time, not configured: see
+[Index a library](#2-index-a-library) for how a package's language
+set is inferred. `--lang` is only about narrowing the query — it
+never tells the indexer what language it is looking at.
+Today, adapters exist for **Python, C++, JavaScript,
 TypeScript, Rust, and SystemVerilog**; the remaining two keys (`go`,
 `java`) are reserved for future adapters, so there is nothing to index
 in those languages yet.
