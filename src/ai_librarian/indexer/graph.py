@@ -245,6 +245,11 @@ class SymbolGraph:
     #   4. global scope (Python top-level function in a bare file)
     #   5. the bare name as written (last resort; matches only when a
     #     symbol exists at exactly that qualified name)
+    #   6. compiler-resolved suffixes (Java and other languages whose
+    #     extractor hands back the fully qualified callee: strip the
+    #     leading package segments — ``com.sq.Util.checkState`` matches
+    #     ``Util.checkState``). Package-private spellings collide only
+    #     when two same-named members exist; then the edge drops.
     # All candidates together must hit exactly one symbol or the edge
     # is dropped — Python name lookup crosses files only via imports,
     # which the Phase 3 gate resolves, so a bare call never
@@ -260,6 +265,8 @@ class SymbolGraph:
     if module:
       candidates.append(f"{module}.{edge.callee_name}")
     candidates.append(edge.callee_name)
+    parts = edge.callee_name.split(".")
+    candidates.extend(".".join(parts[i:]) for i in range(1, len(parts)))
     hits = {c for c in candidates if self._by_name(c)}
     if len(hits) == 1:
       return self._by_name(hits.pop()).symbol_id

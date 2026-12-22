@@ -1,0 +1,37 @@
+# Fixture: javapoet — upstream Java library (square/javapoet), pinned.
+#
+# Exercises the Java verdict ladder end to end:
+# * `java.util.*`, `java.io.*`, `javax.lang.model.*` — JDK builtins,
+#   KNOWN without a lane (including `static` member imports, whose
+#   `static` keyword is stripped before the ladder runs).
+# * `com.squareup.javapoet.*` — same-package internal references,
+#   INTERNAL via the package-declaration local rung.
+#
+# Call edges come from the JDK Compiler Tree API extractor: resolved
+# callees only (JDK-runtime noise filtered in-Java), wired through
+# java_session's edge records into CallEdge evidence and resolved by
+# the graph stage's plain-call ladder (bare-name + FQN-suffix rungs).
+
+name: javapoet
+sha: b9017a9503b76e11b4ad4c1a9f050e2d29112cb0
+language: java
+workspace: src/main/java
+expected_files_present:
+  - com/squareup/javapoet/JavaFile.java
+  - com/squareup/javapoet/TypeSpec.java
+  - com/squareup/javapoet/ClassName.java
+  - com/squareup/javapoet/CodeBlock.java
+parse_error_threshold: 0
+headline_symbols:
+  - local:javapoet|JavaFile.builder
+  - local:javapoet|TypeSpec.classBuilder
+  - local:javapoet|CodeBlock.builder
+  - local:javapoet|ClassName.bestGuess
+anchor_edges:
+  - ["local:javapoet|JavaFile.builder", "local:javapoet|Util.checkNotNull"]
+  - ["local:javapoet|JavaFile.Builder.addStaticImport", "local:javapoet|ClassName.get"]
+store:
+  symbols_min: 600
+  edges_min: 800
+  completion_markers: true
+dep_tree_hash_stable: true

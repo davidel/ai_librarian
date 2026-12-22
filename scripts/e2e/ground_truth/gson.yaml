@@ -1,0 +1,57 @@
+# Fixture: gson — upstream Java library (google/gson), pinned.
+#
+# Complex Java fixture: 5 subpackages (annotations, internal, reflect,
+# stream, root), generics-heavy TypeToken/TypeAdapter hierarchy,
+# interfaces + inheritance, annotations, enums, records, dollar-prefixed
+# names ($Gson$ prefix — its GsonTypes class lives in internal/).
+#
+# Exercises the Java verdict ladder past what javapoet covers:
+# * cross-package imports (com.google.gson.reflect → com.google.gson),
+#   resolved through the package-declaration local rung at each depth.
+# * JDK builtins (java.lang.reflect, javax.annotation) — KNOWN, incl.
+#   static member imports (static-stripped before the ladder).
+# * compiler-resolved call edges wired through the graph's suffix rung;
+#   JDK-runtime noise is filtered in-Java before emission.
+#
+# The anchor edges come from the real offline store snapshot (sha
+# below). Gson.getAdapter is the hub of the TypeAdapter hierarchy and
+# links root → reflect (TypeToken.get) and the factory interfaces.
+
+name: gson
+sha: e44a74aa314719656369f5f6773fe0d358f8a8cd
+language: java
+workspace: gson/src/main/java
+expected_files_present:
+  - com/google/gson/Gson.java
+  - com/google/gson/reflect/TypeToken.java
+  - com/google/gson/internal/bind/TypeAdapters.java
+  - com/google/gson/stream/JsonReader.java
+# package-info.java files exist exactly to carry package-level docs
+# (and module-info.java declares the module) — javac parses them
+# cleanly but they yield no member symbols by design.
+parse_error_threshold: 6
+allowed_zero_symbols:
+  - module-info.java
+  - com/google/gson/package-info.java
+  - com/google/gson/annotations/package-info.java
+  - com/google/gson/internal/package-info.java
+  - com/google/gson/reflect/package-info.java
+  - com/google/gson/stream/package-info.java
+headline_symbols:
+  - local:gson|Gson
+  - local:gson|Gson.toJson
+  - local:gson|Gson.getAdapter
+  - local:gson|TypeToken
+  - local:gson|TypeAdapter
+  - local:gson|JsonReader
+  - local:gson|JsonParser.parseReader
+  - local:gson|GsonTypes
+anchor_edges:
+  - ["local:gson|Gson.getAdapter", "local:gson|TypeToken.get"]
+  - ["local:gson|Gson.getAdapter", "local:gson|Gson.FutureTypeAdapter.setDelegate"]
+  - ["local:gson|Gson.toJson", "local:gson|Gson.getAdapter"]
+store:
+  symbols_min: 1300
+  edges_min: 1200
+  completion_markers: true
+dep_tree_hash_stable: true

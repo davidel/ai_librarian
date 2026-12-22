@@ -155,13 +155,20 @@ def run_java_session(package_root, files, heartbeat=None):
     elif kind == "done":
       break
 
+  # Attach each edge to its caller's symbol payload (the caller
+  # qualified name is the symbol stream's identity), so the adapter
+  # can shape them into CallEdges without a second pass.
+  for payload in symbols:
+    payload["calls"] = tuple(edges_by_caller.get(payload["name"], ()))
+
   if heartbeat is not None:
     heartbeat(len(files), files)
-  _ = diagnostics, packages, _BUILTIN_PREFIXES  # wired in Phase 3 adapter
+  _ = diagnostics, _BUILTIN_PREFIXES  # wired in Phase 3 adapter
   return ParseOutcome(
       symbols=symbols,
       resolve_events=(),
       imports_by_file=imports_by_file,
+      packages_by_file=packages,
       parse_time_s=time.time() - started,
       backend=_BACKEND_LABEL,
       tus_parsed=len(files),

@@ -31,7 +31,7 @@ import hashlib
 import json
 import os
 
-from ai_librarian.models import ExtractedSymbol, ModuleImports
+from ai_librarian.models import CallEdge, ExtractedSymbol, ModuleImports
 from ai_librarian.parsing.base import LanguageAdapter, ModuleHeader, ParseResult
 from ai_librarian.parsing.proto import ParseRequest
 
@@ -110,10 +110,20 @@ class JavaAdapter(LanguageAdapter):
     symbols_by_path = {}
     for payload in outcome.symbols:
       symbols_by_path.setdefault(payload["path"], []).append(payload)
+    packages_by_file = outcome.packages_by_file or {}
     for rel in files:
       payloads = symbols_by_path.get(rel, [])
       imports = outcome.imports_by_file.get(rel, [])
-      if not payloads and not imports:
+      declared_package = packages_by_file.get(rel, "")
+      # A file with no symbols and no imports still carries evidence
+      # when it declares a package: package-info.java exists exactly
+      # to carry package-level annotations/docs, and module-info.java
+      # declares a module (no package name — its empty declaration is
+      # itself the evidence javac parsed it cleanly). Dropping them
+      # would flag the run as a parse failure for files javac parsed.
+      is_module_info = rel.rsplit("/", 1)[-1] == "module-info.java"
+      if not payloads and not imports and not declared_package \
+          and not is_module_info:
         results[rel] = None  # soft failure: no evidence recovered
         continue
       symbols = self._shape_symbols(payloads, rel)
@@ -171,7 +181,11 @@ class JavaAdapter(LanguageAdapter):
               ast_hash=ast_hash,
               docstring=doc,
               parent_symbol_id=parent,
-              calls=(),
+              calls=tuple(
+                  CallEdge(callee_name=edge["callee"],
+                           call_kind=(
+                               "class" if edge.get("kind") == "ctor" else "plain"),
+                           resolved_target=None) for edge in payload.get("calls", ())),
               has_body=True,
           ))
     return symbols
@@ -209,6 +223,10 @@ class JavaAdapter(LanguageAdapter):
   def import_roots(raw_import):
     """Ladder anchors for one dotted import, longest prefix first.
 
+    Static imports arrive with the ``static`` keyword folded into the
+    spelling (``static java.util.Map.entry``); the keyword is not part
+    of the dotted namespace, so it is stripped before prefixing.
+
     ``java.util.List`` -> ``("java.util.List", "java.util", "java")``:
     the gate's local ladder matches at whichever anchor a sibling
     module actually exports; external names match at the deepest
@@ -220,7 +238,10 @@ class JavaAdapter(LanguageAdapter):
     Returns:
       tuple[str, ...]: Prefixes, longest first.
     """
-    segments = [s for s in raw_import.split(".") if s]
+    spelling = raw_import
+    if spelling.startswith("static "):
+      spelling = spelling[len("static "):]
+    segments = [s for s in spelling.split(".") if s]
     return tuple(".".join(segments[:depth]) for depth in range(len(segments), 0, -1))
 
   @staticmethod
@@ -238,7 +259,10 @@ class JavaAdapter(LanguageAdapter):
       runtime root (``java.``/``javax.``/``jdk.``/``com.sun.``).
     """
     del roots, system_dirs
-    return any(raw_import.startswith(prefix) for prefix in _BUILTIN_PREFIXES)
+    spelling = raw_import
+    if spelling.startswith("static "):
+      spelling = spelling[len("static "):]
+    return any(spelling.startswith(prefix) for prefix in _BUILTIN_PREFIXES)
 
   def local_module_names(self, rel_path, package_root):
     """Names one file contributes: its declared package chain.
@@ -250,13 +274,15 @@ class JavaAdapter(LanguageAdapter):
 
     Args:
       rel_path: Workspace-relative path of the file.
-      package_root: Absolute package root.
+      package_root: Package manifest name (accepted for interface
+        parity; the instance is already bound to the on-disk root).
 
     Returns:
       tuple[str, ...]: Declared package dotted chain, longest first;
       empty when the file has no package declaration.
     """
-    declared = _package_decl(os.path.join(package_root, rel_path))
+    del package_root
+    declared = _package_decl(os.path.join(self.package_root, rel_path))
     if not declared:
       return ()
     segments = declared.split(".")

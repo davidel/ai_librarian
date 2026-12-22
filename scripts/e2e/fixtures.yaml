@@ -118,6 +118,14 @@ fetch:
     url: https://github.com/alexforencich/verilog-ethernet
     sha: 77320a9471d19c7dd383914bc049e02d9f4f1ffb
     workspace: rtl
+  javapoet:
+    url: https://github.com/square/javapoet
+    sha: b9017a9503b76e11b4ad4c1a9f050e2d29112cb0
+    workspace: src/main/java
+  gson:
+    url: https://github.com/google/gson
+    sha: e44a74aa314719656369f5f6773fe0d358f8a8cd
+    workspace: gson/src/main/java
 
 providers:
   greenlet:
@@ -156,6 +164,8 @@ fixtures:
   demo-js: [js, demo-js]
   demo-ts: [ts, demo-ts]
   demo-rust: [rust, demo-rust]
+  javapoet: [java, javapoet]
+  gson: [java, gson]
   tiny-gpu: [sv, tiny-gpu]
   httpx: [python, httpx]
   attrs: [python, attrs]
@@ -169,6 +179,12 @@ queries:
   demo-js: [
     ["format a greeting for a visitor count", "buildGreeting"],
     ["trim input with the lodash package", "loadConfig"],
+  ]
+
+  javapoet: [
+    ["build a Java source file with a package header and imports",
+     "JavaFile.builder"],
+    ["define a class with methods fields and modifiers", "TypeSpec.classBuilder"],
   ]
 
   demo_repo: [
