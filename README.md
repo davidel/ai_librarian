@@ -61,7 +61,9 @@ pip install 'ai-librarian[mcp,index]'
 (without `[index]` you can search and serve an existing index, but
 not build one; `[mcp]` adds the MCP server described below. For
 C/C++ indexing you also need system tools: `sudo apt-get install
--y gcc clang make cmake meson ninja-build`.)
+-y gcc clang make cmake meson ninja-build`. For Java indexing also
+install a JDK: `sudo apt-get install -y openjdk-25-jdk-headless`
+(or any JDK ≥ 17; only `javac`/`java` on PATH are used).
 
 Say your code lives under `~/code`. Create a minimal config:
 
@@ -542,9 +544,9 @@ the full set is `cpp`, `go`, `java`, `js`, `python`, `rust`, `sv`,
 set is inferred. `--lang` is only about narrowing the query — it
 never tells the indexer what language it is looking at.
 Today, adapters exist for **Python, C++, JavaScript,
-TypeScript, Rust, and SystemVerilog**; the remaining two keys (`go`,
-`java`) are reserved for future adapters, so there is nothing to index
-in those languages yet.
+TypeScript, Rust, SystemVerilog, and Java**; the remaining key (`go`)
+is reserved for a future adapter, so there is nothing to index in
+that language yet.
 C++ parsing uses libclang semantics (the `index` extra) with
 tree-sitter for structure; Python uses tree-sitter alone (there is no
 stdlib `ast` fallback); SystemVerilog uses the slang (pyslang)
@@ -568,7 +570,14 @@ tree-sitter adapter (`.rs`) with one lane per crate keyed
 `crate::`/`super::`/`self::` resolution, `mod m;` → `m.rs`/`m/mod.rs`
 file binding, trait impls (trait recorded in the signature, methods
 qualified `Type::method`), and `pub use` re-exports as import roots
-(never duplicate symbol rows).
+(never duplicate symbol rows); Java uses the JDK Compiler Tree API in
+a spawned JVM child (`.java`; needs a JDK — `javac` — on PATH) with
+one whole-package semantic pass per batch: resolved call edges only
+(builtin `java.*`/`javax.*` runtime noise is dropped in the child),
+records as `struct`, enums as `class`, interfaces as `interface`,
+constructors named `Owner.ownerShort`, imports grouped under `java`
+with the `static` keyword folded into the spelling, and package-decl
+import roots with `"observed"` provenance.
 
 ## What search and fetch return
 

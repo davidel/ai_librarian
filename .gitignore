@@ -5,5 +5,8 @@
 build/
 *.egg-info/
 
+# Compiled Java extractor classes (built lazily by java_session)
+src/ai_librarian/parsing/java/_classes/
+
 # Websearch page cache
 .url_cache/

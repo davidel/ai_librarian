@@ -20,10 +20,13 @@ jobs:
       # unit tests soft-fail without them, and the e2e-style checks can
       # run the real converter against a tiny workspace.
       # System-natured indexing tools (gcc, clang, make, cmake, meson,
-      # ninja) follow the OS-package path — the pip `index` extra
-      # carries only python-ish tooling (libclang-ng, compiledb). make
-      # is preinstalled on ubuntu runners; listing it explicitly so a
-      # runner-image change can never silently skip the real-make tests.
+      # ninja, a JDK for Java indexing) follow the OS-package path —
+      # the pip `index` extra carries only python-ish tooling
+      # (libclang-ng, compiledb). make is preinstalled on ubuntu
+      # runners; listing it explicitly so a runner-image change can
+      # never silently skip the real-make tests. The JDK provision is
+      # what makes the JDK-gated java tests actually run (they skip
+      # without it, silently shrinking coverage).
       - name: Install indexing toolchain (system packages)
         run: |
           set -euo pipefail
@@ -31,6 +34,9 @@ jobs:
           # The `ninja` binary ships in the `ninja-build` apt package;
           # there is no package named `ninja` on Debian/Ubuntu.
           sudo apt-get install -y gcc clang make cmake meson ninja-build
+          # Headless JDK for the Java adapter tests (javac + java on
+          # PATH; no GUI/AWT bits needed).
+          sudo apt-get install -y openjdk-25-jdk-headless
       - name: Install toolchain (python packages)
         run: |
           python -m pip install --upgrade pip
@@ -57,7 +63,7 @@ jobs:
       - name: Verify indexing toolchain present
         run: |
           set -euo pipefail
-          for tool in gcc clang make cmake meson ninja compiledb bazel; do
+          for tool in gcc clang make cmake meson ninja compiledb bazel javac; do
             command -v "$tool"
           done
       - name: Verify dependency tree

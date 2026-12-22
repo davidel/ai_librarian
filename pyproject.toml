@@ -50,10 +50,11 @@ postgres-embed = ["ai-librarian[postgres]", "pgserver>=0.1.4; python_version < '
 lance = ["lancedb>=0.21.1"]
 # Indexing-setup extras: everything pip can provide for an indexing
 # job. System-natured tools (gcc, clang, make, cmake, meson, ninja,
-# bazel) follow the OS-package path instead — provisioned by CI
-# (.github/workflows/ci.yml apt step) and documented in the README
-# install block; pyproject.toml cannot name apt packages. Serving mode
-# ("read the index": query pipeline, MCP server) needs none of these.
+# bazel, a JDK — javac/java for Java indexing) follow the OS-package
+# path instead — provisioned by CI (.github/workflows/ci.yml apt step)
+# and documented in the README install block; pyproject.toml cannot
+# name apt packages. Serving mode ("read the index": query pipeline,
+# MCP server) needs none of these.
 index = [
   # Semantic C++ backend (real preprocessor): the ONLY C++ parser.
   # C++ indexing hard-requires it — a C++ package without it fails
