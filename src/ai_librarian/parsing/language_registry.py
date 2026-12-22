@@ -135,16 +135,19 @@ def register_adapter(adapter_cls):
 
 def adapter_for_language(language_name):
   """Return the adapter class bound to a language *name* (or None)."""
+  ensure_registered()
   return REGISTRY.for_language(language_name)
 
 
 def languages():
   """Registered language names, in registration order."""
+  ensure_registered()
   return REGISTRY.language_names()
 
 
 def get_adapter(file_path):
   """Return the adapter class bound to ``file_path``'s extension (or None)."""
+  ensure_registered()
   return REGISTRY.for_file(file_path)
 
 
@@ -253,6 +256,7 @@ def register_profile(profile_cls):
 
 def profile_for_language(language_name):
   """Return the profile class for a language tag (base class if none)."""
+  ensure_registered()
   return PROFILES.for_language(language_name)
 
 
@@ -284,11 +288,12 @@ def ensure_registered():
   from ai_librarian.parsing.ts import register as _ts_register
   from ai_librarian.parsing.cpp import register as _cpp_register
   from ai_librarian.parsing.rust import register as _rust_register
+  from ai_librarian.parsing.go import register as _go_register
   from ai_librarian.parsing.sv import register as _sv_register
   from ai_librarian.parsing.java import register as _java_register
 
   del (_python_register, _js_register, _ts_register, _cpp_register, _rust_register,
-       _sv_register, _java_register)  # import side effect
+       _go_register, _sv_register, _java_register)  # import side effect
   return REGISTRY, PROFILES
 
 

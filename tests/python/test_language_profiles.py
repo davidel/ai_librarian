@@ -27,6 +27,18 @@ def test_cpp_roots_classify_known():
   assert profile.classify_module("Eigen::Matrix3d") is ModuleClassification.KNOWN
 
 
+def test_go_modules_classify_known():
+  profile = profile_for_language("go")
+  assert (profile.classify_module("github.com/gorilla/mux")
+          is ModuleClassification.KNOWN)
+  # Sub-paths of a known module keep the KNOWN verdict.
+  assert (profile.classify_module("github.com/gorilla/mux/middleware")
+          is ModuleClassification.KNOWN)
+  assert (profile.classify_module("google.golang.org/grpc")
+          is ModuleClassification.KNOWN)
+  assert profile.classify_module("go.uber.org/zap") is ModuleClassification.KNOWN
+
+
 def test_unlisted_is_no_claim_not_unknown():
   # stdlib is deliberately not in the allowlist (see the register
   # module docstring): the gate resolves it with sys.stdlib_module_names.
@@ -36,6 +48,9 @@ def test_unlisted_is_no_claim_not_unknown():
   # Package-internal names too.
   assert (profile_for_language("cpp").classify_module("geometry::Shape")
           is ModuleClassification.UNLISTED)
+  # Niche / hypothetical Go modules are UNLISTED, not UNKNOWN.
+  assert (profile_for_language("go").classify_module("example.com/odd/mod")
+          is ModuleClassification.UNLISTED)
 
 
 def test_empty_input_is_unlisted():
@@ -43,11 +58,15 @@ def test_empty_input_is_unlisted():
           is ModuleClassification.UNLISTED)
   assert (profile_for_language("cpp").classify_module("")
           is ModuleClassification.UNLISTED)
+  assert (profile_for_language("go").classify_module("")
+          is ModuleClassification.UNLISTED)
 
 
 def test_known_modules_expose_curated_lists():
   ensure_registered()
   assert len(profile_for_language("python").known_modules()) > 10
   assert len(profile_for_language("cpp").known_modules()) > 10
+  assert len(profile_for_language("go").known_modules()) > 10
   assert "numpy" in profile_for_language("python").known_modules()
   assert "boost" in profile_for_language("cpp").known_modules()
+  assert ("github.com/gorilla/mux" in profile_for_language("go").known_modules())

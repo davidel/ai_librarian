@@ -1,0 +1,31 @@
+# Fixture: demo-go — minimal Go module (intra-module import,
+# stdlib + KNOWN third-party import, method, interface, const/var).
+#
+# Exercises the Go verdict ladder end to end:
+# * "fmt" — stdlib, builtin KNOWN.
+# * "github.com/gorilla/mux" — declared dependency (unused here? used
+#   via router setup omitted for parse determinism — imported so the
+#   manifest-declared KNOWN root appears in the import surface).
+# * "demo-go/util" — intra-module import, resolves via the module
+#   path prefix rung (local lane).
+# * method Config.Run qualifies through the receiver type.
+language: go
+workspace: .
+expected_files_present:
+  - go.mod
+  - main.go
+  - util/greeting.go
+parse_error_threshold: 0
+headline_symbols:
+  - local:demo-go|demo-go::Config
+  - local:demo-go|demo-go::Announce
+  - local:demo-go|demo-go::Config.Run
+  - local:demo-go|demo-go/util::Greeting
+anchor_edges:
+  - ["local:demo-go|demo-go::Announce",
+     "local:demo-go|demo-go/util::Greeting"]
+store:
+  symbols_min: 6
+  edges_min: 1
+  completion_markers: true
+dep_tree_hash_stable: true

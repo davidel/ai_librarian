@@ -164,6 +164,7 @@ fixtures:
   demo-js: [js, demo-js]
   demo-ts: [ts, demo-ts]
   demo-rust: [rust, demo-rust]
+  demo-go: [go, demo-go]
   javapoet: [java, javapoet]
   gson: [java, gson]
   tiny-gpu: [sv, tiny-gpu]
@@ -175,6 +176,11 @@ fixtures:
   verilog-ethernet: [sv, verilog-ethernet]
 
 queries:
+
+  demo-go: [
+    ["build the greeting line for a config", "Announce"],
+    ["greeting helper returning hello for a name", "Greeting"],
+  ]
 
   demo-js: [
     ["format a greeting for a visitor count", "buildGreeting"],

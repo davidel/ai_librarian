@@ -245,6 +245,7 @@ _MANIFEST_FILES = (
     ("vcpkg.json", "vcpkg"),
     ("package.json", "package_json"),
     ("Cargo.toml", "cargo_toml"),
+    ("go.mod", "go_mod"),
     ("Makefile", "makefile"),
     ("README.md", "readme"),
 )
@@ -258,6 +259,7 @@ STORED_MANIFEST_PATHS = (
     "conanfile.txt",
     "vcpkg.json",
     "package.json",
+    "go.mod",
 )
 
 #: Short git query wall time; init/remote-add/fetch of a pinned SHA is
@@ -1118,6 +1120,53 @@ def _read_cargo_toml(path):
   )
 
 
+def _read_go_mod(path):
+  """Facts from ``go.mod`` (the Go ecosystem manifest).
+
+  ``project_name`` = the module path's last element (what the lane key
+  and dependent import spellings surface). ``declared_dependencies`` =
+  sorted module paths across single-line and block ``require`` entries;
+  ``replace``/``exclude``/``retract`` are deliberately ignored (source
+  and version-selection facts, not additional import paths — same
+  precedent as ignoring renamed Rust deps). Malformed input yields
+  empty facts, never raises: a broken go.mod must not fail a load.
+  """
+  with open(path, encoding="utf-8") as handle:
+    text = handle.read()
+  module = None
+  deps = []
+  in_block = False
+  for raw_line in text.splitlines():
+    index = raw_line.find("//")
+    line = (raw_line if index < 0 else raw_line[:index]).strip()
+    if not line:
+      continue
+    if in_block:
+      if line == ")":
+        in_block = False
+      else:
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] != ")":
+          deps.append(parts[0])
+      continue
+    if line.startswith("require"):
+      body = line[len("require"):].strip()
+      if body.startswith("("):
+        in_block = True
+      else:
+        parts = body.split()
+        if len(parts) >= 2:
+          deps.append(parts[0])
+      continue
+    if line.startswith("module") and module is None:
+      parts = line[len("module"):].split()
+      if parts:
+        module = parts[0]
+  project_name = module.rsplit("/", 1)[-1] if module else None
+  return _ManifestFacts(project_name=project_name,
+                        declared_dependencies=sorted(set(deps)))
+
+
 def _strip_npm_range(spec):
   """Drop an npm range specifier, keeping the package name.
 
@@ -1139,6 +1188,7 @@ _MANIFEST_READERS = {
     "vcpkg": _read_vcpkg_json,
     "package_json": _read_package_json,
     "cargo_toml": _read_cargo_toml,
+    "go_mod": _read_go_mod,
     "makefile": _read_unparsed,
     "readme": _read_unparsed,
 }
@@ -1209,4 +1259,4 @@ def _detect_languages(package_root, manifests):
     return present
   raise SourceLoadError(
       f"Cannot determine the language of {package_root!r}: no Python, "
-      "C++, or SystemVerilog manifests and no .py/.cpp/.hpp/.sv sources")
+      "C++, Rust, or Go manifests and no .py/.cpp/.hpp/.rs/.go sources")
