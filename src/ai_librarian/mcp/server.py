@@ -1,8 +1,8 @@
-"""MCP stdio server: `search_library` + `fetch_symbol_source` (4.4).
+"""MCP server: `search_library` + `fetch_symbol_source` (4.4).
 
-Exposes the two Phase-4 query operations as MCP tools over the stdio
-transport — the transport every MCP client launches by default and the
-only one in v1 scope (no Streamable HTTP, no SSE). The tool surface is
+Exposes the two Phase-4 query operations as MCP tools over stdio
+(the transport every MCP client launches by default) or Streamable
+HTTP (`mcp --transport http`) for a shared, resident server. The tool surface is
 deliberately exactly two entries so an agent either discovers existing
 functionality (`search_library`) or reads what it found
 (`fetch_symbol_source`); both return the engine's plain dicts, which
@@ -179,17 +179,29 @@ def build_server(config, store, gateway):
 
 
 def serve(config):
-  """Run the stdio server until the client disconnects.
+  """Run the MCP server until the client disconnects.
 
-  Opens the store, serves on stdio (blocking), and always closes the
-  store afterwards. Callers get no return value; errors propagate.
+  Opens the store, serves on the configured transport (blocking),
+  and always closes the store afterwards. Callers get no return
+  value; errors propagate. Stdio serves one client until stdin EOF;
+  HTTP accepts sessions until the process is terminated.
   """
   store = service.open_store(config)
   try:
     gateway = service.open_gateway(config)
     server = build_server(config, store, gateway)
-    _LOG.info("ai-librarian MCP server listening on stdio")
-    server.run(transport="stdio")
+    mcp_cfg = config.mcp
+    if mcp_cfg["transport"] == "http":
+      _LOG.info("ai-librarian MCP server listening on http://%s:%s%s", mcp_cfg["host"],
+                mcp_cfg["port"], mcp_cfg["path"])
+      server.run(transport="streamable-http",
+                 host=mcp_cfg["host"],
+                 port=mcp_cfg["port"],
+                 streamable_http_path=mcp_cfg["path"],
+                 stateless_http=mcp_cfg["stateless"])
+    else:
+      _LOG.info("ai-librarian MCP server listening on stdio")
+      server.run(transport="stdio")
   finally:
     store.close()
 

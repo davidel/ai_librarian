@@ -16,7 +16,7 @@ Subcommands (Phase 3 scope; query commands land with Phase 4):
   LLM query rewrite and LLM rerank; agent-lean dict output.
 * ``fetch-source`` — resolve a symbol_id to source text, a URL, or
   unavailable; optionally attach depth-1 internal deps.
-* ``mcp`` — serve the MCP stdio server (AI coding agent bridge).
+* ``mcp`` — serve the MCP server, stdio or HTTP (AI coding agent bridge).
 
 Exit semantics (the failure policy): individual package failures are
 logged + tallied, the run continues; a non-empty tally exits 1.
@@ -1075,7 +1075,13 @@ def _build_parsers():
                      help="Write the result to PATH instead of stdout; the "
                      "format is detected from the extension: .json, "
                      ".yaml/.yml, or .txt (the human-readable listing)")
-  subparsers.add_parser("mcp", help="Serve the MCP stdio server")
+  mcp = subparsers.add_parser(
+      "mcp", help="Serve the MCP server (stdio by default, or Streamable HTTP)")
+  mcp.add_argument("--transport",
+                   choices=("stdio", "http"),
+                   default=None,
+                   help="Transport for this run (overrides mcp.transport "
+                   "from the config; defaults to the config value, stdio)")
   return parser
 
 
@@ -1116,6 +1122,9 @@ def main(argv=None):
   if known.command == "mcp":
     # The MCP server opens and closes its own store; serve blocks until
     # the client disconnects, so hand over after releasing ours.
+    if getattr(known, "transport", None):
+      # CLI flag beats the config file (same precedence as --env-policy).
+      config.mcp["transport"] = known.transport
     store.close()
     from ai_librarian.mcp.server import serve
     serve(config)

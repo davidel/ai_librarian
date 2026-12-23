@@ -18,6 +18,7 @@ import pytest
 pytest.importorskip("mcp", reason="mcp extra not installed (pip install -e '.[mcp]')")
 
 from ai_librarian import service
+from ai_librarian.config.errors import ConfigError
 from ai_librarian.config.loader import load_config
 from ai_librarian.llm.gateway import LLMGateway
 from ai_librarian.llm.transport import FakeLLM
@@ -514,3 +515,123 @@ def test_search_library_tool_default_limit_comes_from_shared_constant(tmp_path):
                                        rerank=False)
   assert len(one) == 1
   store.close()
+
+
+class _TrackingStore:
+  """Minimal store stand-in recording close() calls."""
+
+  def __init__(self, closed):
+    self._closed = closed
+
+  def close(self):
+    self._closed.append(True)
+
+
+def _transport_config(tmp_path, mcp_section):
+  """Write a TOML config with an optional [mcp] section; return path."""
+  cfg = tmp_path / "cfg.toml"
+  lines = []
+  if mcp_section:
+    lines.append("[mcp]")
+    lines += [f'{k} = {json.dumps(v)}' for k, v in mcp_section.items()]
+  cfg.write_text("\n".join(lines) + "\n")
+  return cfg
+
+
+def test_serve_stdio_is_the_default_contract(tmp_path, monkeypatch):
+  config = load_config()
+  calls = {}
+
+  class _FakeServer:
+
+    def run(self, **kwargs):
+      calls.update(kwargs)
+      raise _StopServing()
+
+  closed = []
+  monkeypatch.setattr(mcp_server.service, "open_store",
+                      lambda config: _TrackingStore(closed))
+  monkeypatch.setattr(mcp_server.service, "open_gateway", lambda config: object())
+  monkeypatch.setattr(mcp_server, "build_server",
+                      lambda config, store, gateway: _FakeServer())
+  with pytest.raises(_StopServing):
+    mcp_server.serve(config)
+  assert calls["transport"] == "stdio"
+  assert closed == [True]
+
+
+def test_serve_http_passes_config_knobs(tmp_path, monkeypatch):
+  cfg = _transport_config(
+      tmp_path, {
+          "transport": "http",
+          "host": "127.0.0.1",
+          "port": 8901,
+          "path": "/mcp",
+          "stateless": True
+      })
+  config = load_config(path=str(cfg))
+  calls = {}
+
+  class _FakeServer:
+
+    def run(self, **kwargs):
+      calls.update(kwargs)
+      raise _StopServing()
+
+  closed = []
+  monkeypatch.setattr(mcp_server.service, "open_store",
+                      lambda config: _TrackingStore(closed))
+  monkeypatch.setattr(mcp_server.service, "open_gateway", lambda config: object())
+  monkeypatch.setattr(mcp_server, "build_server",
+                      lambda config, store, gateway: _FakeServer())
+  with pytest.raises(_StopServing):
+    mcp_server.serve(config)
+  assert calls["transport"] == "streamable-http"
+  assert calls["host"] == "127.0.0.1"
+  assert calls["port"] == 8901
+  assert calls["streamable_http_path"] == "/mcp"
+  assert calls["stateless_http"] is True
+  assert closed == [True]
+
+
+class _StopServing(Exception):
+  pass
+
+
+def test_mcp_transport_flag_overrides_config(tmp_path, monkeypatch):
+  """`mcp --transport http` beats a config file saying stdio."""
+  import ai_librarian.cli as cli
+  cfg = _transport_config(tmp_path, {"transport": "stdio"})
+  seen = {}
+
+  def fake_serve(config):
+    seen["transport"] = config.mcp["transport"]
+
+  monkeypatch.setattr(cli.service, "open_store", lambda config: _TrackingStore([]))
+  monkeypatch.setattr(mcp_server, "serve", fake_serve)
+  cli.main(
+      ["--log_level", "error", "--config-file",
+       str(cfg), "mcp", "--transport", "http"])
+  assert seen["transport"] == "http"
+
+
+def test_mcp_default_transport_comes_from_config(tmp_path, monkeypatch):
+  """Without --transport, the config file's mcp.transport wins."""
+  import ai_librarian.cli as cli
+  cfg = _transport_config(tmp_path, {"transport": "http", "port": 8902})
+  seen = {}
+
+  def fake_serve(config):
+    seen["transport"] = config.mcp["transport"]
+    seen["port"] = config.mcp["port"]
+
+  monkeypatch.setattr(cli.service, "open_store", lambda config: _TrackingStore([]))
+  monkeypatch.setattr(mcp_server, "serve", fake_serve)
+  cli.main(["--log_level", "error", "--config-file", str(cfg), "mcp"])
+  assert seen == {"transport": "http", "port": 8902}
+
+
+def test_mcp_materialize_rejects_bad_transport(tmp_path):
+  cfg = _transport_config(tmp_path, {"transport": "websocket"})
+  with pytest.raises(ConfigError, match="mcp.transport"):
+    load_config(path=str(cfg))

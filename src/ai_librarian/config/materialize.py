@@ -66,7 +66,31 @@ def _materialize(raw, environ):
   _materialize_indexer(raw.get("indexer") or {}, config)
   _materialize_websearch(raw.get("websearch") or {}, config, environ)
   _materialize_environment(raw.get("environment") or {}, config)
+  _materialize_mcp(raw.get("mcp") or {}, config)
   return config
+
+
+def _materialize_mcp(raw_mcp, config):
+  """Fill `config.mcp` from the `[mcp]` section (or defaults).
+
+  `transport` must be "stdio" or "http"; the remaining knobs only
+  apply to the HTTP transport and are validated loosely here (the
+  HTTP server surfaces bind/parse errors at startup anyway).
+  """
+  mcp_cfg = dict(DEFAULTS["mcp"])
+  mcp_cfg.update(raw_mcp)
+  if mcp_cfg["transport"] not in ("stdio", "http"):
+    raise ConfigError(
+        f"The mcp.transport must be 'stdio' or 'http'; got {mcp_cfg['transport']!r}")
+  mcp_cfg["port"] = _as_int(mcp_cfg["port"], "mcp.port")
+  if not 1 <= mcp_cfg["port"] <= 65535:
+    raise ConfigError(f"The mcp.port must be in [1, 65535]; got {mcp_cfg['port']}")
+  mcp_cfg["host"] = _as_str(mcp_cfg["host"], "mcp.host")
+  mcp_cfg["path"] = _as_str(mcp_cfg["path"], "mcp.path")
+  if not mcp_cfg["path"].startswith("/"):
+    raise ConfigError(f"The mcp.path must start with '/'; got {mcp_cfg['path']!r}")
+  mcp_cfg["stateless"] = _as_bool(mcp_cfg["stateless"], "mcp.stateless")
+  config.mcp = mcp_cfg
 
 
 def _materialize_query(raw_query, config):

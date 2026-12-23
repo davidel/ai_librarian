@@ -185,6 +185,7 @@ class Config:
     self.max_context_lines = DEFAULTS["max_context_lines"]
     self.query = dict(DEFAULTS["query"])
     self.indexer = dict(DEFAULTS["indexer"])
+    self.mcp = dict(DEFAULTS["mcp"])
     self.websearch = {
         "policy": DEFAULTS["websearch"]["policy"],
         "backends": list(DEFAULTS["websearch"]["backends"]),

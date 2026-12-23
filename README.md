@@ -179,12 +179,25 @@ cross-package internal deps.
 #### `mcp`
 
 ```
-ai_librarian mcp [--config CFG_PATH=VALUE ...]
+ai_librarian mcp [--transport {stdio,http}] [--config CFG_PATH=VALUE ...]
 ```
 
-Serves the MCP stdio server. The server takes no other flags; it is
-configured via the config file (pointed at by `AI_LIBRARIAN_CONFIG`,
-since MCP clients do not let you pass arguments) or `--config`.
+Serves the MCP server (`search_library` + `fetch_symbol_source`).
+`--transport` picks the transport for this run and overrides
+`mcp.transport` from the config; the default is the config value,
+itself defaulting to `stdio`. The server is otherwise configured via
+the config file (pointed at by `AI_LIBRARIAN_CONFIG`, since MCP
+clients do not let you pass arguments) or `--config`.
+
+Transports:
+
+- **stdio** (default) — one agent, one machine: the client launches
+  the server as a child process; the server lives as long as that
+  session.
+- **http** (Streamable HTTP) — one resident server shared by several
+  clients; see the [`mcp.*` config keys](#mcp) below. Binds
+  `127.0.0.1` by default and has **no authentication**: do not expose
+  it beyond localhost without an auth proxy in front.
 
 ### Overriding config values with `--config`
 

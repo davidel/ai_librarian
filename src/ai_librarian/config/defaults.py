@@ -72,6 +72,7 @@ TOP_LEVEL_FIELDS = (
     "query",
     "indexer",
     "websearch",
+    "mcp",
     "environment",
     "git_clone_hosts",
     "git_allow_file_targets",
@@ -140,6 +141,18 @@ DEFAULTS = {
         "compile_db_max_groups": INDEXER_COMPILE_DB_MAX_GROUPS,
         # Escalation switch (string parsed in _materialize).
         "compile_db_fallback_fatal": INDEXER_COMPILE_DB_FALLBACK_FATAL,
+    },
+    "mcp": {
+        # "stdio" (default, unchanged) or "http" (Streamable HTTP).
+        "transport": "stdio",
+        # HTTP-only knobs, ignored for stdio. Localhost bind by
+        # default: the HTTP transport has no authentication story,
+        # so never expose it beyond localhost without an auth proxy.
+        "host": "127.0.0.1",
+        "port": 8765,
+        "path": "/mcp",
+        # True = no server-side session state (stateless HTTP mode).
+        "stateless": False,
     },
     "websearch": {
         # "fallback": index locally when possible, else websearch the

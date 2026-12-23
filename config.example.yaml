@@ -185,6 +185,17 @@ websearch:
   timeout_s: 20.0
   max_unknown_apis: 8
 
+# MCP server (`ai-librarian mcp`): stdio by default (one agent, one
+# machine); "http" serves Streamable HTTP for a shared resident server.
+# HTTP has NO authentication: keep host at 127.0.0.1 unless you put an
+# auth proxy in front.
+mcp:
+  transport: "stdio"      # "stdio" | "http"
+  host: "127.0.0.1"       # HTTP only
+  port: 8765              # HTTP only
+  path: "/mcp"            # HTTP only: endpoint path
+  stateless: false        # HTTP only: no server-side session state
+
 # Environment folder for missing dependencies: when indexing hits an
 # EXTERNAL import whose source cannot be located, providers can be
 # fetched into this folder instead of failing. Disabled by default
