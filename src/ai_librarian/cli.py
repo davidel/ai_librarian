@@ -990,24 +990,6 @@ def _run_fetch_source(known, config, store):
   return 0
 
 
-def _add_config_override_args(sub):
-  """Attach the --config override flag to a subcommand parser.
-
-  It must appear *after* the positional arguments on the command
-  line: with nargs="+" argparse consumes every following token, so
-  the invocation shape is `ai_librarian index TARGET --config a.b=1`.
-  """
-  sub.add_argument("--config",
-                   nargs="+",
-                   dest="config_overrides",
-                   metavar="CFG_PATH=VALUE",
-                   help="Override parsed YAML values; CFG_PATH is a dot-separated "
-                   "path into the config tree, so a.b.c=17 sets cfg['a']['b']['c']; "
-                   "use a /-separated path to keep dots literal in key names; VALUE "
-                   "is parsed with ast.literal_eval (plain words fall back to the "
-                   "raw string); repeatable, later values win")
-
-
 def _build_parsers():
   """Build the argparse CLI with all subcommands and shared options."""
   parser = argparse.ArgumentParser(
@@ -1017,6 +999,15 @@ def _build_parsers():
       "--config-file",
       help="Path to the config file (YAML, JSON, or TOML; default: the "
       "AI_LIBRARIAN_CONFIG environment variable, else built-in defaults)")
+  parser.add_argument("--config",
+                      action="append",
+                      dest="config_overrides",
+                      metavar="CFG_PATH=VALUE",
+                      help="Override parsed YAML values; CFG_PATH is a dot-separated "
+                      "path into the config tree, so a.b.c=17 sets cfg['a']['b']['c']; "
+                      "use a /-separated path to keep dots literal in key names; VALUE "
+                      "is parsed with ast.literal_eval (plain words fall back to the "
+                      "raw string); repeatable, later values win")
   parser.add_argument("--log_level",
                       default="info",
                       help="Minimum log level for stderr and the log file")
@@ -1046,7 +1037,6 @@ def _build_parsers():
                      default=None,
                      help="Build-method policy for this run "
                      "(overrides environment.build_policy)")
-    _add_config_override_args(sub)
   search = subparsers.add_parser("search",
                                  help="Search_library: hybrid recall + LLM stages")
   search.add_argument("query", help="Natural-language query for the indexed libraries")
@@ -1071,7 +1061,6 @@ def _build_parsers():
                       help="Write results to PATH instead of stdout; the "
                       "format is detected from the extension: .json, "
                       ".yaml/.yml, or .txt (the human-readable listing)")
-  _add_config_override_args(search)
   fetch = subparsers.add_parser("fetch-source",
                                 help="Fetch_symbol_source: text, URL, or neither")
   fetch.add_argument("symbol_id",
@@ -1086,9 +1075,7 @@ def _build_parsers():
                      help="Write the result to PATH instead of stdout; the "
                      "format is detected from the extension: .json, "
                      ".yaml/.yml, or .txt (the human-readable listing)")
-  _add_config_override_args(fetch)
-  mcp = subparsers.add_parser("mcp", help="Serve the MCP stdio server")
-  _add_config_override_args(mcp)
+  subparsers.add_parser("mcp", help="Serve the MCP stdio server")
   return parser
 
 

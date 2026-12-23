@@ -334,18 +334,18 @@ def test_cli_config_override_specs_reach_load_config(tmp_path, monkeypatch):
 
   monkeypatch.setattr(cli, "load_config", recorder)
   config_file = tmp_path / "cfg.yaml"
-  # --config must come AFTER the subcommand/positionals: with nargs="+"
-  # argparse consumes every token that follows it.
+  # --config is a global flag, so it precedes the subcommand.
   argv = [
       "--log_level",
       "error",
       "--config-file",
       str(config_file),
-      "index",
-      str(tmp_path / "whatever"),
       "--config",
       "websearch.max_results=9",
+      "--config",
       "websearch.policy=fallback",
+      "index",
+      str(tmp_path / "whatever"),
   ]
   with pytest.raises(_StopAfterLoad):
     cli.main(argv)
@@ -365,7 +365,7 @@ def test_cli_config_bad_spec_raises_config_error(monkeypatch, tmp_path):
   monkeypatch.setattr(cli, "load_config", lambda **kwargs:
                       (_ for _ in ()).throw(_StopAfterLoad()))
   with pytest.raises(ConfigError):
-    cli.main(["--log_level", "error", "index", "-", "--config", "noequals"])
+    cli.main(["--log_level", "error", "--config", "noequals", "index", "-"])
 
 
 def test_index_missing_target_tallies_failure(tmp_path, monkeypatch):

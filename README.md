@@ -121,7 +121,8 @@ JSON, or TOML, detected by extension).
 ## CLI reference
 
 ```
-ai_librarian [--config-file FILE] [--log_level LEVEL] [--log_file FILE]
+ai_librarian [--config-file FILE] [--config CFG_PATH=VALUE ...]
+             [--log_level LEVEL] [--log_file FILE]
              [--log_mod_levels SPEC] COMMAND ...
 ```
 
@@ -130,6 +131,7 @@ ai_librarian [--config-file FILE] [--log_level LEVEL] [--log_file FILE]
 | Flag | Description |
 |---|---|
 | `--config-file FILE` | Path to the config file (YAML, JSON, or TOML; default: built-in defaults — `AI_LIBRARIAN_CONFIG` is read only by the MCP entrypoint, see below) |
+| `--config CFG_PATH=VALUE` | Override one config value (global flag, repeatable; parsed with `ast.literal_eval`; see [Overriding config values with `--config`](#overriding-config-values-with---config) for syntax and precedence) |
 | `--log_level LEVEL` | Minimum log level for stderr and the log file |
 | `--log_file FILE` | Also append the log to this file (same lines as stderr) |
 | `--log_mod_levels SPEC` | Per-module log levels, comma-separated: `mod.name:level,...` |
@@ -186,7 +188,9 @@ since MCP clients do not let you pass arguments) or `--config`.
 
 ### Overriding config values with `--config`
 
-Every subcommand accepts `--config CFG_PATH=VALUE [CFG_PATH=VALUE ...]`.
+`--config` is a global flag, so it must come **before** the
+subcommand, one override per flag (repeatable):
+`ai_librarian --config A=1 --config B=2 COMMAND ...`.
 
 `CFG_PATH` is a dot-separated path into the config tree:
 `a.b.c=17` sets `cfg['a']['b']['c']`. If a key name contains a
@@ -207,16 +211,6 @@ In the resolution order (see [Configuration](#configuration)),
 vars, the config file, and built-in defaults. `--config-file`, by
 contrast, only picks *which* file is parsed.
 
-Because `--config` takes multiple values, it must come **after** the
-positional arguments:
-
-```bash
-# correct
-ai_librarian index ~/code/mylib --config environment.install_policy=never
-
-# wrong: argparse would treat ~/code/mylib as another override value
-ai_librarian index --config environment.install_policy=never ~/code/mylib
-```
 
 ## Configuration
 
