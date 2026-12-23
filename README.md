@@ -550,9 +550,7 @@ Two things worth knowing up front:
   [Index a library](#2-index-a-library). `--lang` only narrows the
   query; it never tells the indexer what language a file is.
 - **Not every key has an adapter yet.** Today you can index Python,
-  C++, JavaScript, TypeScript, Rust, SystemVerilog, and Java. The
-  `go` key is reserved for a future adapter, so there is nothing to
-  index in Go yet.
+  C++, JavaScript, TypeScript, Rust, SystemVerilog, Java, and Go.
 
 What each adapter captures:
 
@@ -588,6 +586,12 @@ What each adapter captures:
   dropped). Records are indexed as `struct`, enums as `class`,
   interfaces as `interface`, and constructors as `Owner.ownerShort`.
   Requires a JDK (`javac` on PATH); see [Install](#install).
+- **Go** (`.go`) — functions, methods (qualified `Recv.Method` via the
+  receiver's declaring type), and types (`struct{}`/`interface{}` as
+  struct/interface, other declared types as class surfaces), with
+  imports and call edges resolved by a whole-module `go/types`
+  semantic pass; keyed from the `module` line of `go.mod`. Requires
+  the Go toolchain on PATH; see [Install](#install).
 
 <details>
 <summary>Adapter internals (for the curious)</summary>

@@ -20,7 +20,7 @@ from ai_librarian.parsing.js.register import JsProfile
 class TsProfile(JsProfile):
   """TypeScript: JS ecosystem classification under the ``ts`` tag."""
 
-  language = "ts"
+  LANGUAGE = "ts"
 
 
 # Adapter registration comes last (see module docstring).

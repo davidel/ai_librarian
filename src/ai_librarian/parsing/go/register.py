@@ -67,7 +67,7 @@ _GO_KNOWN_MODULES = frozenset((
 class GoProfile:
   """Curated ecosystem knowledge for Go (see module docstring)."""
 
-  language = "go"
+  LANGUAGE = "go"
 
   @staticmethod
   def interpretation():

@@ -78,7 +78,7 @@ _PYTHON_KNOWN_MODULES = frozenset({
 class PythonProfile(LanguageProfile):
   """Curated Python knowledge: the known external-module allowlist."""
 
-  language = "python"
+  LANGUAGE = "python"
 
   @classmethod
   def classify_module(cls, module_root):

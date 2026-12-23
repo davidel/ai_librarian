@@ -138,7 +138,7 @@ class JsProfile:
   declared-file path (see the C++ ``cpp:boost`` gap this mirrors).
   """
 
-  language = "js"
+  LANGUAGE = "js"
 
   @classmethod
   def classify_module(cls, module_root):

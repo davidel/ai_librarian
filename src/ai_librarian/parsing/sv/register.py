@@ -62,7 +62,7 @@ class SvProfile:
   stripped defensively, mirroring the JS ``"js:"`` handling.
   """
 
-  language = "sv"
+  LANGUAGE = "sv"
 
   @classmethod
   def classify_module(cls, module_root):

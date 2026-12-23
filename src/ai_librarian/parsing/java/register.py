@@ -137,7 +137,7 @@ class JavaProfile:
   directly.
   """
 
-  language = "java"
+  LANGUAGE = "java"
 
   @classmethod
   def classify_module(cls, module_root):

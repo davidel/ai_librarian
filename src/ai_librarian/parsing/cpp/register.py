@@ -57,7 +57,7 @@ _CPP_KNOWN_MODULES = frozenset({
 class CppProfile(LanguageProfile):
   """Curated C++ knowledge: the known external-module allowlist."""
 
-  language = "cpp"
+  LANGUAGE = "cpp"
 
   @classmethod
   def classify_module(cls, module_root):

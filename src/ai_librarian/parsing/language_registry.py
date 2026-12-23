@@ -174,7 +174,7 @@ class LanguageProfile:
   lane-key syntax, install-spec naming) slot in as new methods without
   touching this base's consumers.
 
-  Subclasses must set ``language`` to a tag in ``models.LANGUAGE_TAGS``.
+  Subclasses must set ``LANGUAGE`` to a tag in ``models.LANGUAGE_TAGS``.
   Registering a profile for a language that already has one raises —
   like adapter registration, the tables are single-owner by contract.
 
@@ -184,7 +184,7 @@ class LanguageProfile:
   """
 
   #: Canonical language tag (``models.LANGUAGE_TAGS`` member).
-  language = None
+  LANGUAGE = None
 
   @classmethod
   def classify_module(cls, module_root):
@@ -222,8 +222,8 @@ class ProfileRegistry:
     self._language_order = []
 
   def register_profile(self, profile_cls):
-    """Bind one profile class keyed by its ``language`` tag."""
-    language = profile_cls.language
+    """Bind one profile class keyed by its ``LANGUAGE`` tag."""
+    language = profile_cls.LANGUAGE
     if language in self._by_language:
       raise ValueError(f"profile for language {language!r} already registered: "
                        f"{self._by_language[language].__name__}")

@@ -41,6 +41,9 @@ def test_bootstrap_populates_registry_in_canonical_order():
   assert (set(PROFILES.language_names()) == {
       "python", "cpp", "js", "ts", "rust", "go", "sv", "java"
   })
+  for name in PROFILES.language_names():
+    profile_cls = profile_for_language(name)
+    assert profile_cls.LANGUAGE == name
 
 
 def test_bootstrap_is_idempotent():

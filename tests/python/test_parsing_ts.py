@@ -300,4 +300,4 @@ def test_ts_registers_in_registry():
   assert get_adapter("src/main.ts") is TsAdapter
   assert get_adapter("src/main.tsx") is TsAdapter
   profile = profile_for_language("ts")
-  assert profile.language == "ts"
+  assert profile.LANGUAGE == "ts"

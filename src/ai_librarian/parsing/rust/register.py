@@ -43,7 +43,7 @@ _RUST_KNOWN_CRATES = frozenset((
 class RustProfile:
   """Rust: Cargo-ecosystem classification under the ``rust`` tag."""
 
-  language = "rust"
+  LANGUAGE = "rust"
   #: Manifest kinds the auto-indexer recognizes for package discovery.
   MANIFEST_KINDS = ("cargo_toml",)
 
