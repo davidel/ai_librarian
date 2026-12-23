@@ -191,14 +191,14 @@ def serve(config):
     gateway = service.open_gateway(config)
     server = build_server(config, store, gateway)
     mcp_cfg = config.mcp
-    if mcp_cfg["transport"] == "http":
-      _LOG.info("ai-librarian MCP server listening on http://%s:%s%s", mcp_cfg["host"],
-                mcp_cfg["port"], mcp_cfg["path"])
+    if mcp_cfg.transport == "http":
+      _LOG.info("ai-librarian MCP server listening on http://%s:%s%s", mcp_cfg.host,
+                mcp_cfg.port, mcp_cfg.path)
       server.run(transport="streamable-http",
-                 host=mcp_cfg["host"],
-                 port=mcp_cfg["port"],
-                 streamable_http_path=mcp_cfg["path"],
-                 stateless_http=mcp_cfg["stateless"])
+                 host=mcp_cfg.host,
+                 port=mcp_cfg.port,
+                 streamable_http_path=mcp_cfg.path,
+                 stateless_http=mcp_cfg.stateless)
     else:
       _LOG.info("ai-librarian MCP server listening on stdio")
       server.run(transport="stdio")

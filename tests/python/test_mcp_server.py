@@ -605,7 +605,7 @@ def test_mcp_transport_flag_overrides_config(tmp_path, monkeypatch):
   seen = {}
 
   def fake_serve(config):
-    seen["transport"] = config.mcp["transport"]
+    seen["transport"] = config.mcp.transport
 
   monkeypatch.setattr(cli.service, "open_store", lambda config: _TrackingStore([]))
   monkeypatch.setattr(mcp_server, "serve", fake_serve)
@@ -622,8 +622,8 @@ def test_mcp_default_transport_comes_from_config(tmp_path, monkeypatch):
   seen = {}
 
   def fake_serve(config):
-    seen["transport"] = config.mcp["transport"]
-    seen["port"] = config.mcp["port"]
+    seen["transport"] = config.mcp.transport
+    seen["port"] = config.mcp.port
 
   monkeypatch.setattr(cli.service, "open_store", lambda config: _TrackingStore([]))
   monkeypatch.setattr(mcp_server, "serve", fake_serve)

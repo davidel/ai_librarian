@@ -124,8 +124,8 @@ def query_services(config, store, gateway):
   from ai_librarian.query.fetcher import SourceFetcher
   engine = SearchEngine(store,
                         gateway=gateway,
-                        fetch_k=config.query["recall_limit"],
-                        rerank_pool=config.query["rerank_pool"])
+                        fetch_k=config.query.recall_limit,
+                        rerank_pool=config.query.rerank_pool)
   fetcher = SourceFetcher(store)
   return engine, fetcher
 
@@ -143,15 +143,15 @@ def websearch_services(config):
   constructor is pure assembly.
   """
   settings = config.websearch
-  if settings["policy"] == "never":
+  if settings.policy == "never":
     return None, None
-  http = RequestsHttp(timeout_s=settings["timeout_s"])
-  keys = settings["backend_keys"]
+  http = RequestsHttp(timeout_s=settings.timeout_s)
+  keys = settings.backend_keys
   # Endpoint overrides from [websearch].backend_urls: keyed backends
   # can be pointed at an auth-injecting proxy (the superproxy package) or a
   # private mirror instead of their vendor URL. Keyless backends and
   # SearXNG already carry their URL through config or have none.
-  urls = settings.get("backend_urls", {})
+  urls = settings.backend_urls
   constructors = {
       "tavily":
           lambda: TavilySearch(http, keys["tavily"], endpoint=urls.get("tavily")),
@@ -167,18 +167,18 @@ def websearch_services(config):
       "brightdata":
           lambda: BrightDataSearch(http,
                                    keys["brightdata"],
-                                   settings["brightdata_zone"],
+                                   settings.brightdata_zone,
                                    endpoint=urls.get("brightdata")),
       "searxng":
-          lambda: SearxngSearch(http, settings["searxng_url"]),
+          lambda: SearxngSearch(http, settings.searxng_url),
       "duckduckgo":
           lambda: DuckDuckGoSearch(http),
       "yahoo":
           lambda: YahooSearch(http),
   }
-  backends = [constructors[name]() for name in settings["backends"]]
+  backends = [constructors[name]() for name in settings.backends]
   searcher = WebSearch(backends)
-  max_chars = settings["fetch_max_chars"]
+  max_chars = settings.fetch_max_chars
 
   def fetch(url):
     """Fetch and extract text from `url` through the SSRF guard.

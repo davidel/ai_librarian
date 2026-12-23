@@ -1,6 +1,7 @@
 """Config dataclasses: LlmProfile, ModelStackEntry, ProviderSpec, Config."""
 
 from collections import namedtuple
+from types import SimpleNamespace
 
 from ai_librarian.config.coerce import _as_float, _as_int, _as_str, _require
 from ai_librarian.config.defaults import (
@@ -183,20 +184,27 @@ class Config:
     self.auto_index_max_packages = 5
     self.max_summary_chars = DEFAULTS["max_summary_chars"]
     self.max_context_lines = DEFAULTS["max_context_lines"]
-    self.query = dict(DEFAULTS["query"])
-    self.indexer = dict(DEFAULTS["indexer"])
-    self.mcp = dict(DEFAULTS["mcp"])
-    self.websearch = {
-        "policy": DEFAULTS["websearch"]["policy"],
-        "backends": list(DEFAULTS["websearch"]["backends"]),
-        "backend_keys": {},
-        "brightdata_zone": "",
-        "searxng_url": "",
-        "max_results": DEFAULTS["websearch"]["max_results"],
-        "fetch_max_chars": DEFAULTS["websearch"]["fetch_max_chars"],
-        "timeout_s": DEFAULTS["websearch"]["timeout_s"],
-        "max_unknown_apis": DEFAULTS["websearch"]["max_unknown_apis"],
-    }
+    # Sections are SimpleNamespace objects: uniform attribute access
+    # (config.indexer.max_workers), mutable, no annotations/dataclasses.
+    self.query = SimpleNamespace(**DEFAULTS["query"])
+    self.indexer = SimpleNamespace(**DEFAULTS["indexer"])
+    self.mcp = SimpleNamespace(**DEFAULTS["mcp"])
+    self.websearch = SimpleNamespace(
+        policy=DEFAULTS["websearch"]["policy"],
+        backends=list(DEFAULTS["websearch"]["backends"]),
+        backend_keys={},
+        backend_urls={},
+        brightdata_zone="",
+        searxng_url="",
+        max_results=DEFAULTS["websearch"]["max_results"],
+        fetch_max_chars=DEFAULTS["websearch"]["fetch_max_chars"],
+        timeout_s=DEFAULTS["websearch"]["timeout_s"],
+        max_unknown_apis=DEFAULTS["websearch"]["max_unknown_apis"],
+        max_searches_per_package=DEFAULTS["websearch"]["max_searches_per_package"],
+        max_searches_per_root=DEFAULTS["websearch"]["max_searches_per_root"],
+        cache_ttl_s=DEFAULTS["websearch"]["cache_ttl_s"],
+        requests_per_minute=DEFAULTS["websearch"]["requests_per_minute"],
+    )
     # Environment folder for missing dependencies (Part B); empty root =
     # disabled. Populated by `_materialize_environment`.
     self.environment_root = ""

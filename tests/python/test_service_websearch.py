@@ -3,7 +3,7 @@
 The factory must assemble exactly the configured backend chain over
 one shared transport, degrade to `(None, None)` under policy=never,
 and bind `fetch_url` to the configured character budget. All keys come
-from `config.websearch["backend_keys"]` (resolved at materialization
+from `config.websearch.backend_keys` (resolved at materialization
 time) — the factory itself never touches the environment.
 """
 
@@ -107,6 +107,6 @@ def test_keyed_backend_without_resolved_key_is_loud():
                        overrides={"websearch": {
                            "backends": ["duckduckgo"]
                        }})
-  config.websearch["backends"].append("brave")
+  config.websearch.backends.append("brave")
   with pytest.raises(KeyError):
     websearch_services(config)

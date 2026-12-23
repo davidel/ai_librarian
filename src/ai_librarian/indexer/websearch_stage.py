@@ -87,7 +87,7 @@ class WebSearchStage:
     self._fetch_url_fn = fetch_url_fn
     #: The search budget is stage-owned config, so the limiter is built
     #: here instead of being carried through RunState.
-    rpm = (websearch_config or {}).get("requests_per_minute")
+    rpm = getattr(websearch_config, "requests_per_minute", None)
     self._rate_limiter = RateLimiter(rpm) if rpm is not None else None
 
   def run(self, state):
@@ -137,8 +137,8 @@ class WebSearchStage:
         _LOG.info("Websearch lane documented %s (root-level)", root)
         continue
       # Per-API lane: cache first, then budget, then search+summarize.
-      max_apis = min((self._websearch_config or {}).get("max_unknown_apis", 8),
-                     (self._websearch_config or {}).get("max_searches_per_root", 5))
+      max_apis = min(getattr(self._websearch_config, "max_unknown_apis", 8),
+                     getattr(self._websearch_config, "max_searches_per_root", 5))
       adapter = adapter_for_language(lane_language(root))
       for api_name in apis[:max_apis]:
         digest = self._cached_api_digest(root, api_name)
@@ -169,7 +169,7 @@ class WebSearchStage:
     record = self._store.get("symbol", key)
     if record is None:
       return None
-    ttl = (self._websearch_config or {}).get("cache_ttl_s", 0)
+    ttl = getattr(self._websearch_config, "cache_ttl_s", 0)
     if ttl > 0 and (now() - record.get("ts", 0)) > ttl:
       self._store.delete("symbol", key)
       _LOG.info("websearch lane: cache expired for %s", key)
@@ -305,7 +305,7 @@ class WebSearchStage:
     not-found outcome — no marker is persisted for skipped APIs, so the
     next run retries them.
     """
-    cap = (self._websearch_config or {}).get("max_searches_per_package", 20)
+    cap = getattr(self._websearch_config, "max_searches_per_package", 20)
     if state.websearch.searches_this_run < cap:
       return True
     _LOG.warning("websearch lane: search budget exhausted (%s) — skipping %s (%s)", cap,
@@ -315,4 +315,4 @@ class WebSearchStage:
 
   def _fetch_max_chars(self):
     """Per-API excerpt budget; the config's fetch cap (2000 fallback)."""
-    return (self._websearch_config or {}).get("fetch_max_chars", 2000)
+    return getattr(self._websearch_config, "fetch_max_chars", 2000)

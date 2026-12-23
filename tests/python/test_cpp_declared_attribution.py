@@ -11,6 +11,7 @@ root lands in the websearch lane with its real API list.
 
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -135,10 +136,8 @@ def test_declared_home_wins_over_spelling(store, clang, tmp_path, apifoo_sysroot
                         compile_commands="auto",
                         clang_session=clang,
                         web_searcher=searcher,
-                        websearch_config={
-                            "policy": "fallback",
-                            "max_unknown_apis": 8,
-                        }).run()
+                        websearch_config=SimpleNamespace(policy="fallback",
+                                                         max_unknown_apis=8)).run()
   # Declaration evidence existed and attributed through the index.
   assert stats["declared_edges"] >= 1
   assert stats["attributed_calls"] >= 1
@@ -203,12 +202,10 @@ def test_cpp_root_with_apis_goes_per_api(store, clang, tmp_path, apifoo_sysroot,
                         clang_session=clang,
                         web_searcher=searcher,
                         fetch_url_fn=lambda url: "int greet();",
-                        websearch_config={
-                            "policy": "fallback",
-                            "max_unknown_apis": 8,
-                            "max_searches_per_root": 5,
-                            "cache_ttl_s": 0,
-                        }).run()
+                        websearch_config=SimpleNamespace(policy="fallback",
+                                                         max_unknown_apis=8,
+                                                         max_searches_per_root=5,
+                                                         cache_ttl_s=0)).run()
   # Per-API lane fired with the cpp-stripped query (not "cpp:apifoo ...").
   assert searcher.queries == ["apifoo C++ Apfoo::greet reference documentation"
                              ], searcher.queries

@@ -98,7 +98,7 @@ def _websearch_tools(config):
   touches; transport reuse matters when the backend chain has rate
   limits.
   """
-  if (config.websearch or {}).get("policy") == "never":
+  if config.websearch.policy == "never":
     return None, None, None
   searcher, fetch = service.websearch_services(config)
   return config.websearch, searcher, fetch
@@ -193,7 +193,7 @@ def _index_one(target,
     # guessed flags.
     for reason, detail in stats.get("compile_db_fallbacks") or ():
       _LOG.warning("Compile-db fallback[%s] %s: %s", reason, package.package_id, detail)
-      if config.indexer["compile_db_fallback_fatal"]:
+      if config.indexer.compile_db_fallback_fatal:
         tally.record("compile-db-fallback", f"{package.package_id}: "
                      f"{reason}: {detail}")
     _LOG.info("Indexed %s: %s symbols, %s llm calls, %s websearch calls",
@@ -249,31 +249,30 @@ def _build_pipeline(config,
   # Websearch lane (6.6): the caller's shared toolset is used when
   # injected; only direct callers (tests) fall back to building one
   # here — never per package, or backend rate limits re-prime.
-  if websearch_config is None and (config.websearch or {}).get("policy") != "never":
+  if websearch_config is None and config.websearch.policy != "never":
     websearch_config = config.websearch
     web_searcher, fetch_url_fn = service.websearch_services(config)
-  pipeline = IndexPipeline(
-      store,
-      gateway or service.open_gateway(config),
-      package,
-      loaded.workspace_path,
-      source_lookup_paths=_effective_lookup_paths(config),
-      websearch_config=websearch_config,
-      web_searcher=web_searcher,
-      fetch_url_fn=fetch_url_fn,
-      clang_session=clang_session or ClangSession(),
-      max_summary_chars=config.max_summary_chars,
-      max_context_lines=config.max_context_lines,
-      max_workers=config.indexer["max_workers"],
-      deferred_retry_rounds=config.indexer["deferred_retry_rounds"],
-      parse_idle_timeout_s=config.indexer["parse_idle_timeout_s"],
-      compile_commands=config.indexer["compile_commands"],
-      compile_db_timeout_s=config.indexer["compile_db_timeout_s"],
-      compile_db_max_groups=config.indexer["compile_db_max_groups"],
-      parse_pool=parse_pool,
-      env_include_dirs=_env_include_dirs(config),
-      env_cmake_env=_env_cmake_env(config, loaded.manifests),
-      manifests=loaded.manifests)
+  pipeline = IndexPipeline(store,
+                           gateway or service.open_gateway(config),
+                           package,
+                           loaded.workspace_path,
+                           source_lookup_paths=_effective_lookup_paths(config),
+                           websearch_config=websearch_config,
+                           web_searcher=web_searcher,
+                           fetch_url_fn=fetch_url_fn,
+                           clang_session=clang_session or ClangSession(),
+                           max_summary_chars=config.max_summary_chars,
+                           max_context_lines=config.max_context_lines,
+                           max_workers=config.indexer.max_workers,
+                           deferred_retry_rounds=config.indexer.deferred_retry_rounds,
+                           parse_idle_timeout_s=config.indexer.parse_idle_timeout_s,
+                           compile_commands=config.indexer.compile_commands,
+                           compile_db_timeout_s=config.indexer.compile_db_timeout_s,
+                           compile_db_max_groups=config.indexer.compile_db_max_groups,
+                           parse_pool=parse_pool,
+                           env_include_dirs=_env_include_dirs(config),
+                           env_cmake_env=_env_cmake_env(config, loaded.manifests),
+                           manifests=loaded.manifests)
   return package, pipeline
 
 
@@ -502,14 +501,14 @@ def _run_auto_index(args,
     from ai_librarian.indexer.env_discovery import make_web_finder
 
     web_finder_fn = make_web_finder(gateway, web_searcher, fetch_url_fn)
-  pool_size = int(config.indexer["parse_pool_size"])
+  pool_size = int(config.indexer.parse_pool_size)
   # The pool is ALWAYS on: even at size 1 it amortizes the spawned
   # child's interpreter + libclang boot across packages AND across
   # per-file rescues, which is what keeps warm runs fast (a one-shot
   # spawn per rescue re-pays ~1s of boot every
   # time — measured as a 3.2x warm regression on fmt before this).
   pool = ParseWorkerPool(size=pool_size,
-                         idle_timeout_s=config.indexer["parse_idle_timeout_s"])
+                         idle_timeout_s=config.indexer.parse_idle_timeout_s)
   try:
     if pool_size > 1:
       # Wave mode: each round's whole queue is indexed concurrently,
@@ -1124,7 +1123,7 @@ def main(argv=None):
     # the client disconnects, so hand over after releasing ours.
     if getattr(known, "transport", None):
       # CLI flag beats the config file (same precedence as --env-policy).
-      config.mcp["transport"] = known.transport
+      config.mcp.transport = known.transport
     store.close()
     from ai_librarian.mcp.server import serve
     serve(config)

@@ -13,6 +13,7 @@ Public surface only: the pipeline API and the store.
 
 import json
 import os
+from types import SimpleNamespace
 
 from ai_librarian.indexer.pipeline import IndexPipeline
 from ai_librarian.models import PackageRecord
@@ -67,9 +68,7 @@ def _run(store, package_id, root, clang_session):
                        root,
                        clang_session=clang_session,
                        web_searcher=None,
-                       websearch_config={
-                           "policy": "fallback"
-                       }).run()
+                       websearch_config=SimpleNamespace(policy="fallback")).run()
 
 
 def _symbols(store, package_id):

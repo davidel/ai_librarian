@@ -94,8 +94,8 @@ def test_load_config_overrides_win_over_file(tmp_path):
                        environ={},
                        overrides=overrides_from_specs(
                            ["websearch.policy=fallback", "websearch.max_results=9"]))
-  assert config.websearch["policy"] == "fallback"
-  assert config.websearch["max_results"] == 9
+  assert config.websearch.policy == "fallback"
+  assert config.websearch.max_results == 9
 
 
 def test_provider_stack_resolution(tmp_path):
@@ -167,10 +167,10 @@ def test_env_overrides_accept_list_values():
       "AI_LIBRARIAN_WEBSEARCH__BACKENDS": '["tavily"]',
       "TAVILY_API_KEY": "k",
   })
-  assert json_form.websearch["backends"] == ["tavily"]
+  assert json_form.websearch.backends == ["tavily"]
   csv_form = load_config(
       environ={"AI_LIBRARIAN_WEBSEARCH__BACKENDS": "duckduckgo, yahoo"})
-  assert csv_form.websearch["backends"] == ["duckduckgo", "yahoo"]
+  assert csv_form.websearch.backends == ["duckduckgo", "yahoo"]
   paths = load_config(environ={"AI_LIBRARIAN_SOURCE_LOOKUP_PATHS": "/tmp/a, /tmp/b"})
   assert paths.source_lookup_paths == ["/tmp/a", "/tmp/b"]
   blank_entries_dropped = load_config(
@@ -178,7 +178,7 @@ def test_env_overrides_accept_list_values():
   assert blank_entries_dropped.source_lookup_paths == ["/tmp/a", "/tmp/b"]
   # Defaults still apply with no env.
   default = load_config(environ={})
-  assert default.websearch["backends"] == ["duckduckgo", "yahoo"]
+  assert default.websearch.backends == ["duckduckgo", "yahoo"]
 
 
 def test_env_list_json_must_parse():
@@ -283,15 +283,15 @@ def test_websearch_defaults_are_keyless_and_usable():
   """Default chain = the two keyless backends; default config never errors."""
   config = load_config(environ={})
   settings = config.websearch
-  assert settings["policy"] == "fallback"
-  assert settings["backends"] == ["duckduckgo", "yahoo"]
-  assert settings["backend_keys"] == {}
-  assert settings["brightdata_zone"] == ""
-  assert settings["searxng_url"] == ""
-  assert settings["max_results"] == 5
-  assert settings["fetch_max_chars"] == 24000
-  assert settings["timeout_s"] == 20.0
-  assert settings["max_unknown_apis"] == 8
+  assert settings.policy == "fallback"
+  assert settings.backends == ["duckduckgo", "yahoo"]
+  assert settings.backend_keys == {}
+  assert settings.brightdata_zone == ""
+  assert settings.searxng_url == ""
+  assert settings.max_results == 5
+  assert settings.fetch_max_chars == 24000
+  assert settings.timeout_s == 20.0
+  assert settings.max_unknown_apis == 8
 
 
 def test_websearch_env_keys_resolve_into_backend_keys():
@@ -314,10 +314,10 @@ def test_websearch_env_keys_resolve_into_backend_keys():
                            }
                        })
   settings = config.websearch
-  assert settings["backends"] == [
+  assert settings.backends == [
       "tavily", "brave", "google", "serper", "serpapi", "brightdata"
   ]
-  assert settings["backend_keys"] == {
+  assert settings.backend_keys == {
       "tavily": "tvly-1",
       "brave": "brv-1",
       "google": "g-1",
@@ -326,7 +326,7 @@ def test_websearch_env_keys_resolve_into_backend_keys():
       "serpapi": "sa-1",
       "brightdata": "bd-1",
   }
-  assert settings["brightdata_zone"] == "zone-a"
+  assert settings.brightdata_zone == "zone-a"
 
 
 def test_websearch_keyed_backend_without_key_is_dropped_with_warning(caplog):
@@ -339,7 +339,7 @@ def test_websearch_keyed_backend_without_key_is_dropped_with_warning(caplog):
       overrides={"websearch": {
           "backends": ["tavily", "duckduckgo", "brave"]
       }})
-  assert config.websearch["backends"] == ["duckduckgo"]
+  assert config.websearch.backends == ["duckduckgo"]
   assert any("tavily" in record.message and "TAVILY_API_KEY" in record.message
              for record in caplog.records)
 
@@ -362,8 +362,8 @@ def test_websearch_searxng_requires_url():
                            "searxng_url": "http://localhost:8888"
                        }
                    })
-  assert ok.websearch["backends"] == ["searxng"]
-  assert ok.websearch["searxng_url"] == "http://localhost:8888"
+  assert ok.websearch.backends == ["searxng"]
+  assert ok.websearch.searxng_url == "http://localhost:8888"
 
 
 def test_websearch_unknown_backend_and_unknown_field_are_loud():
@@ -394,10 +394,10 @@ def test_websearch_numeric_fields_coerce():
                            }
                        })
   settings = config.websearch
-  assert settings["max_results"] == 7
-  assert settings["fetch_max_chars"] == 1000
-  assert settings["timeout_s"] == 2.5
-  assert settings["max_unknown_apis"] == 3
+  assert settings.max_results == 7
+  assert settings.fetch_max_chars == 1000
+  assert settings.timeout_s == 2.5
+  assert settings.max_unknown_apis == 3
 
 
 def test_max_context_lines_config_env_and_validation():
@@ -427,12 +427,12 @@ def test_websearch_zone_config_value_used_when_env_unset():
                        overrides={"websearch": {
                            "brightdata_zone": "from-config"
                        }})
-  assert config.websearch["brightdata_zone"] == "from-config"
+  assert config.websearch.brightdata_zone == "from-config"
   config = load_config(environ={"BRIGHTDATA_ZONE": "from-env"},
                        overrides={"websearch": {
                            "brightdata_zone": "from-config"
                        }})
-  assert config.websearch["brightdata_zone"] == "from-env"
+  assert config.websearch.brightdata_zone == "from-env"
 
 
 def test_websearch_backend_urls_pass_through_when_valid():
@@ -446,7 +446,7 @@ def test_websearch_backend_urls_pass_through_when_valid():
                                }
                            }
                        })
-  urls = config.websearch["backend_urls"]
+  urls = config.websearch.backend_urls
   assert urls["tavily"] == "http://127.0.0.1:9400/tavily/search"
   # A trailing slash is stripped so endpoint concatenation stays clean.
   assert urls["serper"] == "http://10.0.0.5:9400/serper/search"
@@ -486,10 +486,10 @@ def test_config_file_yaml_is_loaded(tmp_path):
                          "  backend_urls:\n"
                          "    serper: http://127.0.0.1:9400/serper/search\n")
   config = load_config(environ={}, path=str(config_file))
-  assert config.websearch["backends"] == ["serper"]
-  assert (config.websearch["backend_urls"]["serper"] ==
-          "http://127.0.0.1:9400/serper/search")
-  assert config.websearch["backend_keys"]["serper"] == ""
+  assert config.websearch.backends == ["serper"]
+  assert (
+      config.websearch.backend_urls["serper"] == "http://127.0.0.1:9400/serper/search")
+  assert config.websearch.backend_keys["serper"] == ""
 
 
 def test_environment_defaults_and_overrides():
@@ -588,7 +588,7 @@ def test_llm_round_budget_defaults_override_and_validation():
 
 def test_indexer_knobs_defaults_override_and_validation():
   config = load_config(environ={})
-  assert config.indexer == {
+  assert vars(config.indexer) == {
       "deferred_retry_rounds": 2,
       "max_workers": 4,
       "parse_idle_timeout_s": 120.0,
@@ -600,7 +600,7 @@ def test_indexer_knobs_defaults_override_and_validation():
   }
   # Partial YAML override keeps the unset siblings at their defaults.
   config = load_config(environ={}, overrides={"indexer": {"max_workers": 8,}})
-  assert config.indexer == {
+  assert vars(config.indexer) == {
       "deferred_retry_rounds": 2,
       "max_workers": 8,
       "parse_idle_timeout_s": 120.0,
@@ -612,10 +612,10 @@ def test_indexer_knobs_defaults_override_and_validation():
   }
   # Parse-idle watchdog override: seconds of silence, positive float.
   config = load_config(environ={}, overrides={"indexer": {"parse_idle_timeout_s": 60}})
-  assert config.indexer["parse_idle_timeout_s"] == 60.0
+  assert config.indexer.parse_idle_timeout_s == 60.0
   # Pool size: how many persistent parse children the run keeps warm.
   config = load_config(environ={}, overrides={"indexer": {"parse_pool_size": 3}})
-  assert config.indexer["parse_pool_size"] == 3
+  assert config.indexer.parse_pool_size == 3
   # Unknown key names the allowed set; invalid values are loud.
   with pytest.raises(ConfigError, match="allowed: .*deferred_retry_rounds"):
     load_config(environ={}, overrides={"indexer": {"retry_rounds": 2}})
@@ -632,19 +632,19 @@ def test_indexer_knobs_defaults_override_and_validation():
 def test_compile_commands_knobs_defaults_override_and_validation():
   # Defaults: auto mode, 180s configure budget, 600-group cap.
   config = load_config(environ={})
-  assert config.indexer["compile_commands"] == "auto"
-  assert config.indexer["compile_db_timeout_s"] == 180
-  assert config.indexer["compile_db_max_groups"] == 600
+  assert config.indexer.compile_commands == "auto"
+  assert config.indexer.compile_db_timeout_s == 180
+  assert config.indexer.compile_db_max_groups == 600
   # YAML override: pinned explicit DB path.
   config = load_config(
       environ={},
       overrides={"indexer": {
           "compile_commands": "/opt/db/compile_commands.json"
       }})
-  assert config.indexer["compile_commands"] == "/opt/db/compile_commands.json"
+  assert config.indexer.compile_commands == "/opt/db/compile_commands.json"
   # YAML override: off disables discovery and generation entirely.
   config = load_config(environ={}, overrides={"indexer": {"compile_commands": "off"}})
-  assert config.indexer["compile_commands"] == "off"
+  assert config.indexer.compile_commands == "off"
   # Budget and cap override.
   config = load_config(
       environ={},
@@ -652,8 +652,8 @@ def test_compile_commands_knobs_defaults_override_and_validation():
           "compile_db_timeout_s": 60,
           "compile_db_max_groups": 512
       }})
-  assert config.indexer["compile_db_timeout_s"] == 60
-  assert config.indexer["compile_db_max_groups"] == 512
+  assert config.indexer.compile_db_timeout_s == 60
+  assert config.indexer.compile_db_max_groups == 512
   # Import-time env defaults (the lowest-precedence layer).
   import ai_librarian.config.defaults as config_module
   assert config_module.INDEXER_COMPILE_DB_TIMEOUT_S == 180
@@ -664,7 +664,7 @@ def test_compile_commands_knobs_defaults_override_and_validation():
                        overrides={"indexer": {
                            "compile_db_fallback_fatal": True
                        }})
-  assert config.indexer["compile_db_fallback_fatal"] is True
+  assert config.indexer.compile_db_fallback_fatal is True
   with pytest.raises(ConfigError, match="compile_db_fallback_fatal"):
     load_config(environ={},
                 overrides={"indexer": {
@@ -681,17 +681,25 @@ def test_compile_commands_knobs_defaults_override_and_validation():
 
 def test_query_knobs_defaults_override_and_validation():
   config = load_config(environ={})
-  assert config.query == {"recall_limit": 50, "rerank_pool": 20, "search_limit": 10}
+  assert vars(config.query) == {
+      "recall_limit": 50,
+      "rerank_pool": 20,
+      "search_limit": 10
+  }
   # Partial YAML override keeps the unset siblings at their defaults.
   config = load_config(environ={},
                        overrides={"query": {
                            "recall_limit": 100,
                            "search_limit": 3,
                        }})
-  assert config.query == {"recall_limit": 100, "rerank_pool": 20, "search_limit": 3}
+  assert vars(config.query) == {
+      "recall_limit": 100,
+      "rerank_pool": 20,
+      "search_limit": 3
+  }
   # Env mapping follows the established AI_LIBRARIAN_ __ path scheme.
   config = load_config(environ={"AI_LIBRARIAN_QUERY__RECALL_LIMIT": "128"})
-  assert config.query["recall_limit"] == 128
+  assert config.query.recall_limit == 128
   # Validation: positive integers only, unknown keys rejected.
   with pytest.raises(ConfigError):
     load_config(environ={}, overrides={"query": {"recall_limit": 0}})

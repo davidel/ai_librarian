@@ -139,4 +139,4 @@ def websearch_policy(websearch_config):
   """Resolved policy for this run: config value, defaulting to never."""
   if websearch_config is None:
     return "never"
-  return websearch_config["policy"]
+  return websearch_config.policy

@@ -9,6 +9,7 @@ never by touching pipeline internals.
 
 import json
 import os
+from types import SimpleNamespace
 import time
 
 import pytest
@@ -1014,10 +1015,8 @@ def test_cpp_unresolvable_lane_searches_cpp_language(store, clang, tmp_path):
                         package,
                         str(tmp_path),
                         source_lookup_paths=[str(tmp_path)],
-                        websearch_config={
-                            "policy": "fallback",
-                            "max_unknown_apis": 8,
-                        },
+                        websearch_config=SimpleNamespace(policy="fallback",
+                                                         max_unknown_apis=8),
                         web_searcher=searcher,
                         fetch_url_fn=lambda url: "myfuncs is a C++ library.",
                         clang_session=clang).run()
@@ -1056,10 +1055,8 @@ def test_env_include_dir_classifies_known_without_websearch(store, clang, tmp_pa
                         gateway,
                         package,
                         str(tmp_path),
-                        websearch_config={
-                            "policy": "fallback",
-                            "max_unknown_apis": 8,
-                        },
+                        websearch_config=SimpleNamespace(policy="fallback",
+                                                         max_unknown_apis=8),
                         web_searcher=searcher,
                         fetch_url_fn=lambda url: "unused",
                         clang_session=clang,
@@ -1081,16 +1078,15 @@ def _api_summary():
 
 def _ws_config(**overrides):
   """Websearch config for the per-API lane tests."""
-  config = {
-      "policy": "fallback",
-      "max_unknown_apis": 8,
-      "max_searches_per_package": 20,
-      "max_searches_per_root": 5,
-      "cache_ttl_s": 0,
-      "requests_per_minute": None,
-      "fetch_max_chars": 2000,
-  }
-  config.update(overrides)
+  config = SimpleNamespace(policy="fallback",
+                           max_unknown_apis=8,
+                           max_searches_per_package=20,
+                           max_searches_per_root=5,
+                           cache_ttl_s=0,
+                           requests_per_minute=None,
+                           fetch_max_chars=2000)
+  for key, value in overrides.items():
+    setattr(config, key, value)
   return config
 
 
@@ -1585,10 +1581,8 @@ def test_mixed_package_cpp_lane_keyed_by_origin(store, clang, tmp_path):
                         gateway,
                         package,
                         str(tmp_path),
-                        websearch_config={
-                            "policy": "fallback",
-                            "max_unknown_apis": 8,
-                        },
+                        websearch_config=SimpleNamespace(policy="fallback",
+                                                         max_unknown_apis=8),
                         web_searcher=searcher,
                         fetch_url_fn=lambda url: "myfuncs is a C++ library.",
                         clang_session=clang).run()

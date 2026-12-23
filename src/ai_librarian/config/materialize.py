@@ -2,6 +2,7 @@
 
 import logging
 import os
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from ai_librarian.config.coerce import (
@@ -90,7 +91,7 @@ def _materialize_mcp(raw_mcp, config):
   if not mcp_cfg["path"].startswith("/"):
     raise ConfigError(f"The mcp.path must start with '/'; got {mcp_cfg['path']!r}")
   mcp_cfg["stateless"] = _as_bool(mcp_cfg["stateless"], "mcp.stateless")
-  config.mcp = mcp_cfg
+  config.mcp = SimpleNamespace(**mcp_cfg)
 
 
 def _materialize_query(raw_query, config):
@@ -108,7 +109,7 @@ def _materialize_query(raw_query, config):
     value = _as_int(raw_query.get(key, DEFAULTS["query"][key]), f"query.{key}")
     if value <= 0:
       raise ConfigError(f"The query.{key} must be a positive integer")
-    config.query[key] = value
+    setattr(config.query, key, value)
 
 
 _ENVIRONMENT_POLICIES = ("never", "manual", "auto")
@@ -221,16 +222,16 @@ def _materialize_indexer(raw_indexer, config):
       raw_indexer.get("compile_db_fallback_fatal",
                       DEFAULTS["indexer"]["compile_db_fallback_fatal"]),
       "indexer.compile_db_fallback_fatal")
-  config.indexer = {
-      "deferred_retry_rounds": rounds,
-      "max_workers": workers,
-      "parse_idle_timeout_s": idle_s,
-      "parse_pool_size": pool_size,
-      "compile_commands": compile_commands,
-      "compile_db_timeout_s": compile_db_timeout_s,
-      "compile_db_max_groups": compile_db_max_groups,
-      "compile_db_fallback_fatal": compile_db_fallback_fatal,
-  }
+  config.indexer = SimpleNamespace(
+      deferred_retry_rounds=rounds,
+      max_workers=workers,
+      parse_idle_timeout_s=idle_s,
+      parse_pool_size=pool_size,
+      compile_commands=compile_commands,
+      compile_db_timeout_s=compile_db_timeout_s,
+      compile_db_max_groups=compile_db_max_groups,
+      compile_db_fallback_fatal=compile_db_fallback_fatal,
+  )
 
 
 _BACKEND_KEY_ENV = {
@@ -359,79 +360,67 @@ def _materialize_websearch(raw_websearch, config, environ):
       raise ConfigError(f"The websearch.backend_urls.{backend_name} must be an "
                         f"absolute http(s) URL with a host, got {url!r}")
     urls[backend_name] = url.rstrip("/")
-  config.websearch = {
-      "policy":
-          policy,
-      "backends":
-          resolved,
+  config.websearch = SimpleNamespace(
+      policy=policy,
+      backends=resolved,
       # Full endpoint URL overrides, taking precedence over the class
       # defaults; the websearch lane never re-reads the environment.
-      "backend_urls":
-          dict(urls),
+      backend_urls=dict(urls),
       # Resolved API keys (values, not env names) so consumers never
       # re-read the environment; Google carries its engine id here too.
-      "backend_keys":
-          dict(backend_keys),
+      backend_keys=dict(backend_keys),
       # Bright Data needs a zone name alongside its key; empty when
       # unset (brightdata construction then fails loudly later, only
       # if actually reached in the chain). Env wins over the config
       # value, matching how every other secret resolves.
-      "brightdata_zone":
-          environ.get("BRIGHTDATA_ZONE") or _as_str(
-              raw_websearch.get("brightdata_zone", ""), "websearch.brightdata_zone"),
-      "searxng_url":
-          _as_str(raw_websearch.get("searxng_url", ""), "websearch.searxng_url"),
-      "max_results":
-          _as_int(
-              raw_websearch.get("max_results", DEFAULTS["websearch"]["max_results"]),
-              "websearch.max_results"),
-      "fetch_max_chars":
-          _as_int(
-              raw_websearch.get("fetch_max_chars",
-                                DEFAULTS["websearch"]["fetch_max_chars"]),
-              "websearch.fetch_max_chars"),
-      "timeout_s":
-          _as_float(raw_websearch.get("timeout_s", DEFAULTS["websearch"]["timeout_s"]),
-                    "websearch.timeout_s"),
-      "max_unknown_apis":
-          _as_int(
-              raw_websearch.get("max_unknown_apis",
-                                DEFAULTS["websearch"]["max_unknown_apis"]),
-              "websearch.max_unknown_apis"),
+      brightdata_zone=environ.get("BRIGHTDATA_ZONE") or
+      _as_str(raw_websearch.get("brightdata_zone", ""), "websearch.brightdata_zone"),
+      searxng_url=_as_str(raw_websearch.get("searxng_url", ""),
+                          "websearch.searxng_url"),
+      max_results=_as_int(
+          raw_websearch.get("max_results", DEFAULTS["websearch"]["max_results"]),
+          "websearch.max_results"),
+      fetch_max_chars=_as_int(
+          raw_websearch.get("fetch_max_chars",
+                            DEFAULTS["websearch"]["fetch_max_chars"]),
+          "websearch.fetch_max_chars"),
+      timeout_s=_as_float(
+          raw_websearch.get("timeout_s", DEFAULTS["websearch"]["timeout_s"]),
+          "websearch.timeout_s"),
+      max_unknown_apis=_as_int(
+          raw_websearch.get("max_unknown_apis",
+                            DEFAULTS["websearch"]["max_unknown_apis"]),
+          "websearch.max_unknown_apis"),
       # Per-API websearch budgets (per-API websearch change, git f3840de).
       # requests_per_minute is None = unlimited (the LLM rate-limiter
       # pattern); cache_ttl_s >= 0 with 0 = never expire.
-      "max_searches_per_package":
-          _as_int(
-              raw_websearch.get("max_searches_per_package",
-                                DEFAULTS["websearch"]["max_searches_per_package"]),
-              "websearch.max_searches_per_package"),
-      "max_searches_per_root":
-          _as_int(
-              raw_websearch.get("max_searches_per_root",
-                                DEFAULTS["websearch"]["max_searches_per_root"]),
-              "websearch.max_searches_per_root"),
-      "cache_ttl_s":
-          _as_int(
-              raw_websearch.get("cache_ttl_s", DEFAULTS["websearch"]["cache_ttl_s"]),
-              "websearch.cache_ttl_s"),
-      "requests_per_minute":
-          _as_int_or_none(
-              raw_websearch.get("requests_per_minute",
-                                DEFAULTS["websearch"]["requests_per_minute"]),
-              "websearch.requests_per_minute"),
-  }
+      max_searches_per_package=_as_int(
+          raw_websearch.get("max_searches_per_package",
+                            DEFAULTS["websearch"]["max_searches_per_package"]),
+          "websearch.max_searches_per_package"),
+      max_searches_per_root=_as_int(
+          raw_websearch.get("max_searches_per_root",
+                            DEFAULTS["websearch"]["max_searches_per_root"]),
+          "websearch.max_searches_per_root"),
+      cache_ttl_s=_as_int(
+          raw_websearch.get("cache_ttl_s", DEFAULTS["websearch"]["cache_ttl_s"]),
+          "websearch.cache_ttl_s"),
+      requests_per_minute=_as_int_or_none(
+          raw_websearch.get("requests_per_minute",
+                            DEFAULTS["websearch"]["requests_per_minute"]),
+          "websearch.requests_per_minute"),
+  )
   if missing_keys:
     logging.getLogger("ai_librarian.config").warning(
         "websearch backends dropped for missing API keys: %s", ", ".join(missing_keys))
-  if config.websearch["max_searches_per_package"] <= 0:
+  if config.websearch.max_searches_per_package <= 0:
     raise ConfigError("The websearch.max_searches_per_package must be positive")
-  if config.websearch["max_searches_per_root"] <= 0:
+  if config.websearch.max_searches_per_root <= 0:
     raise ConfigError("The websearch.max_searches_per_root must be positive")
-  if config.websearch["cache_ttl_s"] < 0:
+  if config.websearch.cache_ttl_s < 0:
     raise ConfigError("The websearch.cache_ttl_s must be >= 0 (0 = never expire)")
-  if (config.websearch["requests_per_minute"] is not None and
-      config.websearch["requests_per_minute"] <= 0):
+  if (config.websearch.requests_per_minute is not None and
+      config.websearch.requests_per_minute <= 0):
     raise ConfigError(
         "The websearch.requests_per_minute must be positive or null (unlimited)")
   return config.websearch
