@@ -80,7 +80,7 @@ def _build_binary():
       timeout=300,
   )
   if proc.returncode != 0:
-    raise RuntimeError(f"go extractor build failed: {proc.stderr[-2000:]}")
+    raise RuntimeError(f"Go extractor build failed: {proc.stderr[-2000:]}")
 
 
 def _abs_to_rel(path, package_root):
@@ -117,7 +117,7 @@ def run_go_session(package_root, files, heartbeat=None):
       cwd=package_root,
   )
   if proc.returncode != 0:
-    raise RuntimeError(f"go extractor exited {proc.returncode}: {proc.stderr[-2000:]}")
+    raise RuntimeError(f"Go extractor exited {proc.returncode}: {proc.stderr[-2000:]}")
 
   symbols = []
   edges_by_caller = {}
@@ -166,7 +166,7 @@ def run_go_session(package_root, files, heartbeat=None):
   # (or a protocol regression dropped records) — hard failure, never a
   # partial outcome dressed up as success.
   if not seen_done:
-    raise RuntimeError("go extractor stream ended without a done record "
+    raise RuntimeError("Go extractor stream ended without a done record "
                        f"(exit {proc.returncode}); records are incomplete: "
                        f"{proc.stderr[-500:] if proc.stderr else '(no stderr)'}")
 

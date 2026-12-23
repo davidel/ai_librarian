@@ -326,7 +326,7 @@ class GoAdapter(LanguageAdapter):
     reply = self.parse_ctx.run_parse(request)
     if reply.failure is not None:
       from ai_librarian.parsing.base import ParseError
-      raise ParseError(f"go worker failed: {reply.failure.reason}: "
+      raise ParseError(f"Go worker failed: {reply.failure.reason}: "
                        f"{reply.failure.detail}")
     outcome = reply.outcome
     results = {}
