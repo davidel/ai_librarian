@@ -188,8 +188,8 @@ fixtures:
 queries:
 
   demo-go: [
-    ["build the greeting line for a config", "Announce"],
-    ["greeting helper returning hello for a name", "Greeting"],
+    ["build the greeting line for a config", "demo-go::Announce"],
+    ["greeting helper returning hello for a name", "demo-go/util::Greeting"],
   ]
 
   go-cmp: [
@@ -201,8 +201,8 @@ queries:
   ]
 
   demo-js: [
-    ["format a greeting for a visitor count", "buildGreeting"],
-    ["trim input with the lodash package", "loadConfig"],
+    ["format a greeting for a visitor count", "index.buildGreeting"],
+    ["read and parse the configuration file", "index.loadConfig"],
   ]
 
   javapoet: [
